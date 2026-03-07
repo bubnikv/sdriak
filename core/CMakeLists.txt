@@ -1,10 +1,6 @@
 cmake_minimum_required(VERSION 3.13)
 project(sdrpp_core)
 
-if (USE_INTERNAL_LIBCORRECT)
-    add_subdirectory("libcorrect/")
-endif (USE_INTERNAL_LIBCORRECT)
-
 if (USE_BUNDLE_DEFAULTS)
 add_definitions(-DIS_MACOS_BUNDLE)
 endif (USE_BUNDLE_DEFAULTS)
@@ -65,6 +61,7 @@ endif (OPT_BACKEND_ANDROID)
 
 # Link to libcorrect
 if (USE_INTERNAL_LIBCORRECT)
+    add_subdirectory("libcorrect")
     target_include_directories(sdrpp_core PUBLIC "libcorrect/include")
     target_link_libraries(sdrpp_core PUBLIC correct_static)
 endif (USE_INTERNAL_LIBCORRECT)
@@ -75,13 +72,18 @@ endif (OPT_OVERRIDE_STD_FILESYSTEM)
 
 if (MSVC)
     # Lib path
-    target_link_directories(sdrpp_core PUBLIC "C:/Program Files/PothosSDR/lib/")
+#    target_link_directories(sdrpp_core PUBLIC "C:/Program Files/PothosSDR/lib/")
+    target_link_directories(sdrpp_core PUBLIC "D:/src/volk/build/lib/Release")
 
     # Misc headers
-    target_include_directories(sdrpp_core PUBLIC "C:/Program Files/PothosSDR/include/")
+#    target_include_directories(sdrpp_core PUBLIC "C:/Program Files/PothosSDR/include/")
+    target_include_directories(sdrpp_core PUBLIC "D:/src/volk/build/include")
 
     # Volk
     target_link_libraries(sdrpp_core PUBLIC volk)
+#    find_package(volk CONFIG REQUIRED)
+#    target_include_directories(sdrpp_core PUBLIC ${VOLK_INCLUDE_DIRS})
+#    target_link_libraries(sdrpp_core PUBLIC volk)
 
     # OpenGL
     find_package(OpenGL REQUIRED)
