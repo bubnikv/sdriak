@@ -36,7 +36,7 @@ public:
         this->name = name;
 
 #if RTAUDIO_VERSION_MAJOR >= 6
-        audio.setErrorCallback(&errorCallback);
+        //audio.setErrorCallback(&errorCallback);
 #endif
 
         sampleRate = 48000.0;

@@ -89,10 +89,12 @@ namespace spyserver {
     }
 
     void SpyServerClientClass::setSetting(uint32_t setting, uint32_t arg) {
+#if 0
         SpyServerSettingTarget target;
         target.Setting = setting;
         target.Value = arg;
         sendCommand(SPYSERVER_CMD_SET_SETTING, &target, sizeof(SpyServerSettingTarget));
+#endif
     }
 
     int SpyServerClientClass::readSize(int count, uint8_t* buffer) {

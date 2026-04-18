@@ -62,6 +62,45 @@ inline void printAndScale(double freq, char* buf) {
     }
 }
 
+struct FreqTickFormat {
+    double divisor;
+    const char* suffix;
+    int decimals;
+};
+
+inline FreqTickFormat computeFreqTickFormat(double startFreq, double endFreq, double range) {
+    // Choose unit from the largest visible frequency
+    double maxAbs = fmax(fabs(startFreq), fabs(endFreq));
+    FreqTickFormat fmt;
+    if (maxAbs >= 1000000000.0) {
+        fmt.divisor = 1000000000.0;
+        fmt.suffix = "G";
+    }
+    else if (maxAbs >= 1000000.0) {
+        fmt.divisor = 1000000.0;
+        fmt.suffix = "M";
+    }
+    else if (maxAbs >= 1000.0) {
+        fmt.divisor = 1000.0;
+        fmt.suffix = "K";
+    }
+    else {
+        fmt.divisor = 1.0;
+        fmt.suffix = "";
+    }
+
+    // Compute decimal places needed for the step in the chosen unit
+    double rangeInUnit = range / fmt.divisor;
+    fmt.decimals = 0;
+    double v = rangeInUnit;
+    while (fmt.decimals < 6 && fabs(v - round(v)) > 1e-9) {
+        v *= 10.0;
+        fmt.decimals++;
+    }
+
+    return fmt;
+}
+
 inline void doZoom(int offset, int width, int inSize, int outSize, float* in, float* out) {
     // NOTE: REMOVE THAT SHIT, IT'S JUST A HACKY FIX
     if (offset < 0) {
@@ -146,6 +185,7 @@ namespace ImGui {
         double startFreq = ceilf(lowerFreq / range) * range;
         double horizScale = (double)dataWidth / viewBandwidth;
         float scaleVOfsset = 7 * style::uiScale;
+        FreqTickFormat tickFmt = computeFreqTickFormat(startFreq, upperFreq, range);
         for (double freq = startFreq; freq < upperFreq; freq += range) {
             double xPos = fftAreaMin.x + ((freq - lowerFreq) * horizScale);
             window->DrawList->AddLine(ImVec2(roundf(xPos), fftAreaMin.y + 1),
@@ -154,7 +194,7 @@ namespace ImGui {
             window->DrawList->AddLine(ImVec2(roundf(xPos), fftAreaMax.y),
                                       ImVec2(roundf(xPos), fftAreaMax.y + scaleVOfsset),
                                       text, style::uiScale);
-            printAndScale(freq, buf);
+            sprintf(buf, "%.*f%s", tickFmt.decimals, freq / tickFmt.divisor, tickFmt.suffix);
             ImVec2 txtSz = ImGui::CalcTextSize(buf);
             window->DrawList->AddText(ImVec2(roundf(xPos - (txtSz.x / 2.0)), fftAreaMax.y + txtSz.y), text, buf);
         }
