@@ -518,9 +518,11 @@ void MainWindow::draw() {
     // ImGui::EndChild();
 
     // Logo button
-    ImGui::SetCursorPosX(ImGui::GetWindowSize().x - (48 * style::uiScale));
-    ImGui::SetCursorPosY(10.0f * style::uiScale);
-    if (ImGui::ImageButton(icons::LOGO, ImVec2(32 * style::uiScale, 32 * style::uiScale), ImVec2(0, 0), ImVec2(1, 1), 0)) {
+    float logoSize = style::dp(32.0f);
+    float logoInset = style::dp(10.0f);
+    ImGui::SetCursorPosX(ImGui::GetWindowSize().x - logoSize - logoInset);
+    ImGui::SetCursorPosY(logoInset);
+    if (ImGui::ImageButton(icons::LOGO, ImVec2(logoSize, logoSize), ImVec2(0, 0), ImVec2(1, 1), 0)) {
         showCredits = true;
     }
     if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
@@ -578,11 +580,24 @@ void MainWindow::draw() {
     displaymenu::checkKeybinds();
 
     // Left Column
+    const char* waterfallZoomLabel = "Zoom";
+    const char* waterfallMaxLabel = "Max";
+    const char* waterfallMinLabel = "Min";
+    float waterfallSliderWidth = style::dp(20.0f);
+    float waterfallControlsInset = style::dp(6.0f);
+    float waterfallControlsClipMargin = style::dp(4.0f);
+    float waterfallControlsWidth = std::max({
+        waterfallSliderWidth,
+        ImGui::CalcTextSize(waterfallZoomLabel).x,
+        ImGui::CalcTextSize(waterfallMaxLabel).x,
+        ImGui::CalcTextSize(waterfallMinLabel).x
+    }) + 2.0f * (waterfallControlsInset + waterfallControlsClipMargin);
+
     if (showMenu) {
         ImGui::Columns(3, "WindowColumns", false);
         ImGui::SetColumnWidth(0, menuWidth);
-        ImGui::SetColumnWidth(1, std::max<int>(winSize.x - menuWidth - (60.0f * style::uiScale), 100.0f * style::uiScale));
-        ImGui::SetColumnWidth(2, 60.0f * style::uiScale);
+        ImGui::SetColumnWidth(1, std::max<float>(winSize.x - menuWidth - waterfallControlsWidth, style::dp(100.0f)));
+        ImGui::SetColumnWidth(2, waterfallControlsWidth);
         ImGui::BeginChild("Left Column");
 
         if (gui::menu.draw(firstMenuRender)) {
@@ -642,8 +657,8 @@ void MainWindow::draw() {
         // When hiding the menu bar
         ImGui::Columns(3, "WindowColumns", false);
         ImGui::SetColumnWidth(0, 8 * style::uiScale);
-        ImGui::SetColumnWidth(1, winSize.x - ((8 + 60) * style::uiScale));
-        ImGui::SetColumnWidth(2, 60.0f * style::uiScale);
+        ImGui::SetColumnWidth(1, std::max<float>(winSize.x - style::dp(8.0f) - waterfallControlsWidth, style::dp(100.0f)));
+        ImGui::SetColumnWidth(2, waterfallControlsWidth);
     }
 
     // Right Column
@@ -720,10 +735,10 @@ void MainWindow::draw() {
     ImGui::NextColumn();
     ImGui::BeginChild("WaterfallControls");
 
-    ImGui::SetCursorPosX((ImGui::GetWindowSize().x / 2.0) - (ImGui::CalcTextSize("Zoom").x / 2.0));
-    ImGui::TextUnformatted("Zoom");
-    ImGui::SetCursorPosX((ImGui::GetWindowSize().x / 2.0) - 10 * style::uiScale);
-    ImVec2 wfSliderSize(20.0 * style::uiScale, 150.0 * style::uiScale);
+    ImGui::SetCursorPosX((ImGui::GetWindowSize().x / 2.0) - (ImGui::CalcTextSize(waterfallZoomLabel).x / 2.0));
+    ImGui::TextUnformatted(waterfallZoomLabel);
+    ImGui::SetCursorPosX((ImGui::GetWindowSize().x / 2.0) - (waterfallSliderWidth / 2.0f));
+    ImVec2 wfSliderSize(waterfallSliderWidth, 150.0 * style::uiScale);
     bool   sliderSeparators = true;
     if (3.f * wfSliderSize.y > ImGui::GetContentRegionAvail().y - 5.f * ImGui::GetTextLineHeightWithSpacing()) {
         wfSliderSize.y = ImGui::GetContentRegionAvail().y / 3.f - ImGui::GetTextLineHeightWithSpacing();
@@ -745,9 +760,9 @@ void MainWindow::draw() {
 
     if (sliderSeparators) ImGui::NewLine();
 
-    ImGui::SetCursorPosX((ImGui::GetWindowSize().x / 2.0) - (ImGui::CalcTextSize("Max").x / 2.0));
-    ImGui::TextUnformatted("Max");
-    ImGui::SetCursorPosX((ImGui::GetWindowSize().x / 2.0) - 10 * style::uiScale);
+    ImGui::SetCursorPosX((ImGui::GetWindowSize().x / 2.0) - (ImGui::CalcTextSize(waterfallMaxLabel).x / 2.0));
+    ImGui::TextUnformatted(waterfallMaxLabel);
+    ImGui::SetCursorPosX((ImGui::GetWindowSize().x / 2.0) - (waterfallSliderWidth / 2.0f));
     if (ImGui::VSliderFloat("##_8_", wfSliderSize, &fftMax, 0.0, -160.0f, "")) {
         fftMax = std::max<float>(fftMax, fftMin + 10);
         core::configManager.acquire();
@@ -757,9 +772,9 @@ void MainWindow::draw() {
 
     if (sliderSeparators) ImGui::NewLine();
 
-    ImGui::SetCursorPosX((ImGui::GetWindowSize().x / 2.0) - (ImGui::CalcTextSize("Min").x / 2.0));
-    ImGui::TextUnformatted("Min");
-    ImGui::SetCursorPosX((ImGui::GetWindowSize().x / 2.0) - 10 * style::uiScale);
+    ImGui::SetCursorPosX((ImGui::GetWindowSize().x / 2.0) - (ImGui::CalcTextSize(waterfallMinLabel).x / 2.0));
+    ImGui::TextUnformatted(waterfallMinLabel);
+    ImGui::SetCursorPosX((ImGui::GetWindowSize().x / 2.0) - (waterfallSliderWidth / 2.0f));
     ImGui::SetItemUsingMouseWheel();
     if (ImGui::VSliderFloat("##_9_", wfSliderSize, &fftMin, 0.0, -160.0f, "")) {
         fftMin = std::min<float>(fftMax - 10, fftMin);
