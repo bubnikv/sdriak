@@ -9,6 +9,11 @@ SDR++ frequency catalog. It records what each source is authoritative for, how
 sources are layered, and whether a source is shipped, planned, dynamic, or
 research-only.
 
+It is not—and cannot realistically become—an exhaustive list of every
+national table, frequency list, coordination database, or station directory.
+It is exhaustive for sources evaluated by this project as of the date above.
+A new source enters this registry before its data enters the catalog.
+
 It is also the persistent decision record for source precedence. The
 machine-readable registry proposed in roadmap R3c will encode admitted-source
 metadata for tooling; this document remains the human-readable rationale and
@@ -39,7 +44,11 @@ unrelated information merely because both mention the same frequency.
 | Packaged system bookmark | Exact authority channel data when available; otherwise reviewed OpenWebRX+/KiwiSDR data; equal-frequency records coexist |
 | User bookmark | User layer; it replaces a system record only when the user record deliberately has the same typed ID |
 | Shortwave schedule | Current EiBi season; previous EiBi season; a verified AOKI adapter; a verified HFCC adapter; last known good processed cache |
-| Nearby repeater | RepeaterBook for the selected geographic scope; a separately identified fallback only if explicitly implemented |
+| Nearby repeater | An authorized RepeaterBook integration for the selected geographic scope; otherwise an identified national/coordinator/open source whose reuse terms permit the intended cache and distribution |
+| Satellite transmitter | Current SatNOGS transmitter data, with its status and attribution preserved; reviewed curated data only for fields SatNOGS does not claim |
+| Licensed station/site assignment | Current national-authority licensing or transmitter dataset; curated receiver data; community lists |
+| Aviation navigation facility | Current national aeronautical publication such as FAA CIFP for its jurisdiction; curated receiver data |
+| Maritime coast station | Current administration or ITU MARS record, subject to access and redistribution terms; curated receiver data |
 | Runtime static snapshot | Fully validated downloaded normalized snapshot, when R6 is enabled; otherwise the immutable packaged snapshot |
 
 “Highest” does not mean that lower sources are deleted. It means that a
@@ -70,6 +79,34 @@ presented as authoritative over the higher source.
 9. Static data is normalized by maintainer-run scripts, reviewed, and
    committed. The application does not parse mutable upstream formats or
    contact upstream repositories at startup.
+
+### Record classification for mixed sources
+
+Classify every imported record by what it asserts; never classify an entire
+file by its filename or its publisher's use of the word “band”:
+
+1. An **allocation** is a legal or administrative service assignment over a
+   range. It belongs in an authority Plan and may overlap other allocations.
+2. A **Band** is a stable, human-scale tuning identity whose width is useful
+   for navigation and a common spectrum view. Its stable `band_id` is
+   maintained by SDR++ and does not come from a source row number.
+3. A **Segment** is one source-scoped range statement within a Plan. It may
+   describe an allocation, operating subdivision, or application and has its
+   own `segment_id`.
+4. A **channel** is a standardized point frequency, pair, or narrow channel.
+   It belongs to a Band or Segment but is never manufactured into a Band.
+5. A **station** is a real transmitter, network, facility, or satellite
+   transmitter identified by name/call sign and optionally site, coordinates,
+   power, mode, or operator.
+6. A **schedule** adds time, date, language, target, or seasonal validity to a
+   station/channel transmission.
+
+For example, “marine 4 MHz” can be a Band; a Boston WEFAX transmission on
+4317.9 kHz USB is a station Bookmark inside it. NOAA Weather Radio is a Band
+with seven standardized channels; a named NOAA transmitter is a station.
+WWV on 10 MHz and a NOAA-19 APT downlink are station/transmitter Bookmarks,
+not Bands. The stable Band registry is manually reviewed and app-versioned;
+provider stations and schedules may update independently.
 
 ## Sources already in the catalog
 
@@ -126,6 +163,28 @@ promoted to an entire IARU region.
 
 ## Curated SDR and amateur-operation datasets
 
+### SDR-Band-Plans
+
+- [`Arrin-KN1E/SDR-Band-Plans`](https://github.com/Arrin-KN1E/SDR-Band-Plans).
+
+**Role:** high-priority discrepancy and gap source because it directly
+provides SDR++ JSON as well as SDR# XML and covers US, French, and
+international material. Its broad hybrid inventory includes broadcast,
+amateur, satellites, ISM, time standards, aviation, marine, VLF/submarine,
+public-safety, paging, rail, and other services. Some rows are allocation-like
+ranges, some are channels, and some are named stations, so import must use the
+record classification above.
+
+**Strengths:** CC0-1.0 licensing, an active commit history at the time of
+review, formats close to our legacy input, and useful inline provenance notes.
+
+**Limitations:** the README explicitly warns that coverage and applicability
+vary by location. It is a curated compilation, not a regulatory authority, and
+its direct compatibility with SDR++ does not make every record a Band.
+
+**Status:** use for semantic diffing and reviewed gap proposals. Do not import
+wholesale or let its IDs redefine the maintained SDR++ identity registry.
+
 ### KiwiSDR
 
 - Repository:
@@ -158,10 +217,20 @@ stable ID registry and retain the exact upstream input and GPLv3 attribution.
 - [`ham2k/lib-operation-data` bandPlans.json](https://github.com/ham2k/lib-operation-data/blob/main/src/data/bandPlans.json).
 
 **Role:** research and discrepancy detection for amateur band-plan structure,
-names, regional/national variants, and operating subdivisions.
+names, regional/national variants, and operating subdivisions. Its separation
+of regions, countries, sources, modes/submodes, priorities, and overlapping
+segments is useful schema evidence.
 
-**Status:** candidate only. Verify provenance and licensing per field before
-import; do not treat a library’s normalized plan as national legal authority.
+**Limitations:** the reviewed file contains obvious range errors, including a
+60 m range ending at `3406.5` after starting at `5330.5`, and an FT4 range
+ending at `23922` after starting at `24919`. It omits 2200 m and 630 m and
+currently stops at 33 cm. These are validation failures, not merely different
+regional choices.
+
+**Status:** candidate schema and discrepancy source only. Verify provenance
+and licensing per field, reject unordered or implausible ranges
+automatically, and do not treat the normalized library as national legal
+authority.
 
 ### SignalAtlas
 
@@ -170,8 +239,10 @@ import; do not treat a library’s normalized plan as national legal authority.
 **Role:** research lead for signal/service classification and broader spectrum
 coverage.
 
-**Status:** candidate only. Audit its original sources, revision policy,
-format, and license before using any records.
+**Status:** young and incomplete candidate only. Its static JSON and broad
+ITU-region/Europe/US/Asia presentation are useful for discovery, but national
+applicability, original sources, revision policy, format stability, and
+license must be audited before using any records.
 
 ### Community frequency-list gist
 
@@ -179,8 +250,43 @@ format, and license before using any records.
 
 **Role:** discrepancy and vocabulary evidence.
 
-**Status:** research only. A gist is neither a maintained authority nor a
-sufficient provenance chain for distributed system data.
+**Status:** research/import-prototype only. The inspected gist has one revision
+dated 4 March 2025, derives from the Arrin-KN1E CC0 collection rather than
+being an independent source, and GitHub identifies a malformed CSV row. A
+gist is neither a maintained authority nor a sufficient provenance chain for
+distributed system data.
+
+### Reference-only amateur and scanner material
+
+These sources are useful for discovery or human cross-checking, but add no
+machine-import authority by themselves:
+
+- The current
+  [ARRL US amateur band chart](https://www.arrl.org/files/file/Regulatory/Band%20Chart/Hambands4_Color_11x8_5.pdf)
+  is a trusted, readable US amateur reference. The inspected revision is
+  16 January 2026, but FCC/eCFR remains the legal authority. PDF extraction and
+  redistribution require separate review.
+- [DXZone's band-plan page](https://www.dxzone.com/amateur-radio-bands-bandplan/)
+  is a useful directory to IARU and national-society publications, not a data
+  source.
+- The
+  [W8RIT/QSL.net US chart](https://www.qsl.net/w8rit/Reference%20files/Frequency%20Charts/Hambands_color%201.pdf)
+  still refers to “Technician Plus” and is obsolete; retain it only as evidence
+  when explaining old legacy data.
+- [Ham Radio Prep](https://hamradioprep.com/band-plans/) is simplified US
+  educational prose and
+  [Wikipedia's amateur-allocation article](https://en.wikipedia.org/wiki/Amateur_radio_frequency_allocations)
+  is useful for terminology and citations. Both are cross-checks, not import
+  sources.
+- [HAM Radio Apps scanner files](https://ham-radio-apps.com/scanner-files/)
+  advertise broad CB, aviation, repeater, coastguard, railroad, weather,
+  business, and wireless-microphone coverage with online updates. Use that
+  inventory as a coverage checklist unless explicit data access and
+  redistribution terms are obtained.
+- [`MKme/MasterFrequencyList`](https://github.com/MKme/MasterFrequencyList)
+  is a personal spreadsheet of common frequencies and identifiers with no
+  clear data license found during review. Use it for manual gap discovery
+  only.
 
 ### Legacy SDR++ band plans
 
@@ -195,6 +301,32 @@ runtime processing is removed.
 
 **Status:** still used by immediate legacy UI consumers pending R3a; no longer
 owns the native core system layer.
+
+### Routing legacy gaps to suitable evidence
+
+The legacy audit contains many apparent gaps that are actually service-label
+conflicts, obsolete rows, channels, station frequencies, or country-specific
+applications. Route each discrepancy to a source appropriate to the claim:
+
+| Gap class | Preferred evidence | Useful secondary checks |
+|---|---|---|
+| Amateur Band or operating Segment | Current national regulation, then applicable IARU plan | ARRL or the applicable national amateur society; KiwiSDR; SDR-Band-Plans; Ham2K after validation |
+| Broadcast allocation/Band | National allocation table and broadcasting rules | OpenWebRX+; KiwiSDR; SDR-Band-Plans |
+| Named broadcast transmitter | Openly licensed national transmitter dataset | Curated OpenWebRX+/KiwiSDR station entry |
+| Aviation allocation or channel family | National allocation/aeronautical publication and ICAO-defined arrangements | Legacy/curated SDR data for receiver defaults |
+| Named aviation navigation facility | Current national aeronautical dataset such as FAA CIFP | Curated receiver bookmarks |
+| Maritime allocation or channel family | National plan and ITU Appendix 18 where applicable | CHIRP channel lists; KiwiSDR |
+| Named coast station | National administration or ITU MARS, subject to terms | UDXF/curated lists for discovery |
+| Cellular range | Applicable 3GPP operating-band specification plus national assignment | Legacy country plans and SignalAtlas for discrepancy discovery |
+| ISM/RLAN/short-range device range | National licence-exempt rules; CEPT/ERC 70-03 in participating countries; IEEE/3GPP standard as applicable | SDR-Band-Plans; SignalAtlas; CHIRP for named channel plans |
+| Satellite service Band | ITU/national allocation and maintained SDR++ Band registry | OpenWebRX+; KiwiSDR |
+| Named satellite transmitter | SatNOGS | Curated SDR bookmark |
+| Time/frequency station | The operator or responsible national metrology authority | EiBi/UDXF/OpenWebRX+/KiwiSDR for discovery and tuning metadata |
+| Land-mobile/public-safety assignment | National licensing dataset such as FCC ULS or ISED TAFL | RadioReference only under an appropriate access agreement |
+
+A source that fills a station or channel gap does not prove that the parent
+Band is missing. Conversely, an authority allocation fills a legal Segment
+gap but does not prove that any named station is on air.
 
 ## National and multinational authority sources
 
@@ -531,7 +663,7 @@ stability, and reuse conditions before implementing. Do not let it delay EiBi.
 
 ### HFCC
 
-- [HFCC public data](https://www.hfcc.org/data/).
+- [HFCC public data](https://new.hfcc.org/index.php).
 
 **Role:** possible official broadcaster-coordination fallback with power,
 azimuth, and transmitter-site tables.
@@ -548,18 +680,88 @@ joins and cover broadcasters rather than utility stations.
 **Status:** explicitly not an importer source. It combines other databases but
 does not offer a suitable bulk export; do not scrape it.
 
+### SatNOGS
+
+- [SatNOGS DB API documentation](https://db.satnogs.org/api/schema/docs/).
+- [SatNOGS DB licensing and provenance](https://db.satnogs.org/about/).
+
+**Role:** preferred open provider for satellite transmitter Bookmarks. Preserve
+NORAD/catalog identity, transmitter status, frequency range, mode, and
+attribution. Link each transmitter to a reviewed satellite-service Band when
+one exists; do not create a Band for each satellite or channel.
+
+**Status:** high-priority provider candidate. The database exposes a documented
+API and CC BY-SA data, making it substantially more suitable for an auditable
+adapter than ad-hoc satellite frequency lists. Pin API/schema expectations,
+honor attribution/share-alike obligations, bound cache size, and retain a
+last-known-good result.
+
+### National transmitter and licence datasets
+
+These sources can populate jurisdiction-scoped station Bookmarks or verify
+their sites. They describe licensed or published assignments, which do not
+guarantee that a transmitter is receivable or currently on air:
+
+- [Ofcom Broadcast Radio Transmitters: Technical Parameters](https://www.data.gov.uk/dataset/536c7762-762c-4e29-b976-f30aa5bda2a5/broadcast-radio-transmitters-technical-parameters)
+  provides UK MF/VHF/DAB transmitter CSV data under the Open Government
+  Licence.
+- [ACMA's list of transmitters for licence-area broadcasting](https://www.acma.gov.au/list-transmitters-licence-broadcast)
+  publishes Australian transmitter/site data in downloadable database,
+  spreadsheet, and map forms.
+- The
+  [Czech Telecommunication Office radio-transmitter database](https://ctu.gov.cz/en/vyhledavaci-databaze/prehled-rozhlasovych-vysilacu/opravneni)
+  exposes fields such as frequency, programme, coordinates, ERP, and
+  transmitter type with a CSV download.
+- [FCC LMS public database files](https://opendata.fcc.gov/Media/LMS-Public-Database-Files/nsck-y87u)
+  are a US broadcast-station source, while the
+  [FCC Universal Licensing System](https://opendata.fcc.gov/Wireless/FCC-Universal-Licensing-System-ULS-/x28i-i4z4/data)
+  supplies broader call-sign, licence, and location records.
+- [ISED Canada's TAFL extracts](https://open.canada.ca/data/en/dataset/508040d7-6fa9-46e4-afbc-aa61f3ca317e)
+  cover aeronautical, broadcast, fixed, land-mobile, maritime, and satellite
+  assignments in machine-readable files.
+
+**Status:** pilot candidates after R3c has established the source registry and
+authority Plan adapters. Each adapter must retain licence/status/effective-date
+semantics and distinguish a station assignment from a Band or generic channel.
+
+### Aviation and maritime facility data
+
+- [FAA Coded Instrument Flight Procedures](https://www.faa.gov/air_traffic/flight_info/aeronav/digital_products/cifp/)
+  publishes an ARINC 424 dataset on a 28-day cycle with airports and radio
+  navigation facilities. It is a strong US source for VHF/NDB/ILS and related
+  navigation Bookmarks, but requires a format-specific parser.
+- [ITU Maritime mobile Access and Retrieval System](https://www.itu.int/en/itu-r/terrestrial/mars/pages/default.aspx)
+  is an authoritative query source for coast stations, MMSI, transmitting
+  frequencies, and services. Public query access does not imply that bulk
+  download, caching, or redistribution is allowed.
+
+**Status:** adapter candidates. Verify current terms and bulk-access mechanisms
+before retaining data. A facility is a station Bookmark inside a maintained
+aviation or maritime Band, never a Band itself.
+
 ### RepeaterBook
 
 - [RepeaterBook](https://www.repeaterbook.com/).
+- [RepeaterBook API policy](https://www.repeaterbook.com/wiki/doku.php?id=api).
 
-**Role:** planned primary dynamic nearby-repeater provider, scoped by a rounded
-receiver location. Preserve reported capabilities separately from SDR++’s
-chosen tuning mode.
+**Role:** potentially the preferred dynamic nearby-repeater provider when
+SDR++ has an approved integration, scoped by a privacy-conscious receiver
+location. Preserve reported capabilities separately from SDR++’s chosen
+tuning mode.
 
-**Status:** roadmap R5. Before coding, verify the current API, authentication,
-rate limits, attribution, field meanings, caching, and Android distribution
-conditions. Prefer an upstream record ID; retain stale last-good cache after
-network failure. Records remain read-only until copied to a user Bookmark.
+**Policy gate:** the policy inspected in July 2026 says API access became
+restricted to approved clients on 3 March 2026 and export-API access became
+token-based on 31 March 2026. It requires written permission for bulk
+extraction, mirroring, offline bundling, or redistribution and permits approved
+clients only minimal caching. The Android RepeaterBook Connect Data API/content
+provider may be the appropriate Android integration.
+
+**Status:** roadmap R5 is authorization-first. Do not implement a bulk
+downloader, ship a data fixture, or assume weekly/location caches are allowed
+until RepeaterBook approves the exact desktop and Android behavior. Prefer an
+upstream record ID. Records remain read-only until copied to a user Bookmark;
+whether a copied record may retain provider fields is also subject to the
+approved terms.
 
 ### Amateur Radio Digital Communications data
 
@@ -570,6 +772,37 @@ repeater-related data.
 
 **Status:** evaluation only. Never silently merge it as a competing truth with
 RepeaterBook.
+
+### Channel plans and specialist station lists
+
+- [CHIRP stock configurations](https://sources.debian.org/src/chirp/1%3A20221106%2Bpy3-1/stock_configs)
+  provide useful standardized FRS/GMRS, NOAA, marine, and similar channel
+  lists. They are channel-plan evidence, not station instances or Bands.
+- [Priyom](https://priyom.org/) records numbers-station frequencies, modes,
+  times, and targets. It could feed specialist schedule Bookmarks, but explicit
+  permission is required before distributing or caching its data.
+- [Utility DXers Forum](https://www.udxf.nl/) is a strong discovery/reference
+  source for 0–30 MHz aeronautical, maritime, military, beacon, fax, numbers,
+  radar, time-standard, and ALE stations. Treat it as research unless a
+  machine-access and redistribution agreement is established.
+- [RadioReference's database API](https://support.radioreference.com/hc/en-us/articles/18844460198932-Database-Web-Service-API)
+  is rich in conventional and trunked public-safety data, but normal access is
+  tied to per-user premium authentication and broader redistribution requires
+  a commercial agreement. It is not a bundled-data source.
+
+**Status:** optional adapters or gap checklists. Their records must be
+classified as channels, stations, or schedules and attached to maintained
+Bands; none should mint `band_id` values automatically.
+
+### Service-definition standards
+
+For cellular, RLAN, and short-range-device gaps, use the applicable technical
+standard and national implementation rather than a scanner list: 3GPP TS
+36.101/38.101 for LTE/NR operating bands, IEEE 802.11 plus national RLAN rules,
+CEPT/ERC Recommendation 70-03 for European short-range devices, and ITU Radio
+Regulations Appendix 18 plus national arrangements for maritime VHF channels.
+These define ranges or channels; they do not provide named transmitter
+Bookmarks.
 
 ## Community requirements and research leads
 
@@ -615,10 +848,17 @@ For every static source admitted to the catalog:
 7. Produce a semantic diff for human review. Changes to a range do not reset
    `(band_id, plan_id)` band-stack memories.
 8. Check redistribution rights source by source. Government publication does
-   not by itself prove an open license.
+   not by itself prove an open license. Record separately whether terms permit
+   maintainer-side import, application redistribution, runtime querying,
+   caching, derived records, and user-created copies; permission for one does
+   not imply the others.
 9. Ship a last-known-good offline snapshot. Online static updates, if enabled
    in R6, download only our versioned normalized bundle, validate it
    completely, and retain the packaged rollback.
+10. For a mixed source, classify every row as allocation, Band, Segment,
+    channel, station, or schedule before normalization. Reject inverted bounds,
+    implausible units, orphan channels, and accidental Bands before comparing
+    coverage.
 
 ## Recommended implementation order
 
@@ -634,7 +874,15 @@ For every static source admitted to the catalog:
 5. Add Czech, Mexican, and Brazilian application-level data only after
    deciding whether it belongs in regulatory Segments, a separate application
    layer, or both.
-6. Treat PDF-only national tables as reviewed snapshots until repeatable
+6. Pilot station Bookmarks from one openly licensed broadcast-transmitter
+   dataset and satellite transmitter Bookmarks from SatNOGS. Keep provider
+   identities separate from stable Band identities.
+7. Treat PDF-only national tables as reviewed snapshots until repeatable
    extraction and validation have demonstrated low churn.
-7. Continue EiBi as the first live provider, then verify RepeaterBook. Keep
-   online static-system updates last.
+8. Continue EiBi as the first live provider. Make RepeaterBook an explicit
+   authorization/terms decision; use its API or Android Connect interface only
+   if the approved behavior fits our cache, privacy, and distribution design.
+9. Use SDR-Band-Plans, KiwiSDR, Ham2K, SignalAtlas, CHIRP, specialist lists,
+   and legacy SDR++ data as discrepancy inputs. Promote records only after
+   entity classification, provenance, licence, and higher-authority checks.
+10. Keep online static-system updates last.
