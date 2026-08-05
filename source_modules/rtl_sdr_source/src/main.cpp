@@ -7,6 +7,7 @@
 #include <config.h>
 #include <gui/smgui.h>
 #include <rtl-sdr.h>
+#include "device_selection.h"
 
 #ifdef __ANDROID__
 #include <android_backend.h>
@@ -83,10 +84,12 @@ public:
 
         {
             auto configAccess = config.edit();
-            configAccess.ensure("device", "");
-            configAccess.tryGet("device", selectedDevName);
+            configAccess.ensure("selectedDevice", "");
+            std::string preferredDeviceKey;
+            configAccess.tryGet("selectedDevice", preferredDeviceKey);
+            deviceSelection.restorePreference(std::move(preferredDeviceKey));
         }
-        selectByName(selectedDevName);
+        selectByKey(deviceSelection.preferredKey());
 
         sigpath::sourceManager.registerSource("RTL-SDR", &handler);
     }
@@ -112,6 +115,7 @@ public:
 
     void refresh() {
         devNames.clear();
+        devKeys.clear();
         devListTxt = "";
 
 #ifndef __ANDROID__
@@ -123,6 +127,9 @@ public:
         for (int i = 0; i < devCount; i++) {
             // Gather device info
             const char* devName = rtlsdr_get_device_name(i);
+            venBuf[0] = '\0';
+            prodBuf[0] = '\0';
+            snBuf[0] = '\0';
             int snErr = rtlsdr_get_device_usb_strings(i, venBuf, prodBuf, snBuf);
 
             // Build name
@@ -135,6 +142,14 @@ public:
 
             // Add device to list
             devNames.push_back(buf);
+            if (!snErr && snBuf[0]) {
+                devKeys.push_back("serial:" + std::string(snBuf));
+            }
+            else {
+                // Devices without a serial cannot have a stable physical
+                // identity; keep an explicit deterministic fallback.
+                devKeys.push_back("index:" + std::to_string(i) + ":" + devName);
+            }
             devListTxt += buf;
             devListTxt += '\0';
         }
@@ -147,6 +162,7 @@ public:
         devCount = 1;
         std::string fakeName = "RTL-SDR Dongle USB";
         devNames.push_back(fakeName);
+        devKeys.push_back("android-usb");
         devListTxt += fakeName;
         devListTxt += '\0';
 #endif
@@ -154,30 +170,28 @@ public:
 
     void selectFirst() {
         if (devCount > 0) {
-            selectById(0);
+            selectById(0, rtl_sdr_source::DeviceSelection::PreferenceAction::Preserve);
             return;
         }
-        selectedDevName.clear();
-        devId = 0;
+        deviceSelection.clearActive();
     }
 
-    void selectByName(std::string name) {
+    void selectByKey(std::string_view key) {
         for (int i = 0; i < devCount; i++) {
-            if (name == devNames[i]) {
-                selectById(i);
+            if (key == devKeys[i]) {
+                selectById(i, rtl_sdr_source::DeviceSelection::PreferenceAction::RememberActive);
                 return;
             }
         }
         selectFirst();
     }
 
-    void selectById(int id) {
-        selectedDevName = devNames[id];
+    void selectById(int id, rtl_sdr_source::DeviceSelection::PreferenceAction preferenceAction) {
+        deviceSelection.clearActive();
 
 #ifdef __ANDROID__
         backend::UsbDeviceLease usbHandle(backend::RTL_SDR_VIDPIDS);
         if (!usbHandle.valid()) {
-            selectedDevName.clear();
             return;
         }
 #endif
@@ -188,10 +202,11 @@ public:
 #endif
         
         if (oret < 0) {
-            selectedDevName = "";
             flog::error("Could not open RTL-SDR: {0}", oret);
             return;
         }
+
+        deviceSelection.setActive(id, devKeys[id], preferenceAction);
 
         gainList.clear();
         int gains[256];
@@ -201,7 +216,15 @@ public:
 
         {
             auto configAccess = config.edit();
-            ConfigManager::EditSection dev = configAccess.section("devices", selectedDevName);
+            ConfigManager::EditSection dev =
+                configAccess.section("devices", deviceSelection.activeKey());
+
+            if (preferenceAction == rtl_sdr_source::DeviceSelection::PreferenceAction::RememberActive) {
+                // Only a matched remembered device or an explicit menu choice may
+                // replace the preference. An automatic fallback must not forget
+                // a temporarily unplugged dongle.
+                configAccess.set("selectedDevice", deviceSelection.preferredKey());
+            }
 
             // Seed whatever this device is missing, which for a device never seen
             // before is the whole block.
@@ -245,14 +268,14 @@ private:
     // nothing when no device is selected, since there'd be nowhere to put it.
     template <class T>
     void saveDeviceSetting(std::string_view key, const T& value) {
-        if (selectedDevName.empty()) { return; }
-        config.edit().section("devices", selectedDevName).set(key, value);
+        if (!deviceSelection.hasActive()) { return; }
+        config.edit().section("devices", deviceSelection.activeKey()).set(key, value);
     }
 
 #ifdef __ANDROID__
     void refreshAndroidSelection() {
         refresh();
-        selectByName(selectedDevName);
+        selectByKey(deviceSelection.preferredKey());
         core::setInputSampleRate(sampleRate);
         lastAndroidUsbHotplugGeneration = backend::usbHotplugGeneration.load(std::memory_order_relaxed);
     }
@@ -306,13 +329,13 @@ private:
 #ifdef __ANDROID__
         _this->refreshAndroidSelectionIfNeeded();
 #endif
-        if (_this->selectedDevName == "") {
+        if (!_this->deviceSelection.hasActive()) {
             flog::error("No device selected");
             return;
         }
 
 #ifndef __ANDROID__
-        int oret = rtlsdr_open(&_this->openDev, _this->devId);
+        int oret = rtlsdr_open(&_this->openDev, _this->deviceSelection.activeId());
 #else
         if (!_this->androidUsbHandle.acquire(backend::RTL_SDR_VIDPIDS)) {
             flog::error("Tried to start RTL-SDR source without a valid USB handle");
@@ -397,12 +420,12 @@ private:
         if (_this->running) { SmGui::BeginDisabled(); }
         SmGui::FillWidth();
         SmGui::ForceSync();
-        if (SmGui::Combo(CONCAT("##_rtlsdr_dev_sel_", _this->name), &_this->devId, _this->devListTxt.c_str())) {
-            _this->selectById(_this->devId);
+        int selectedDeviceId = _this->deviceSelection.activeId();
+        if (SmGui::Combo(CONCAT("##_rtlsdr_dev_sel_", _this->name), &selectedDeviceId, _this->devListTxt.c_str())) {
+            _this->selectById(
+                selectedDeviceId,
+                rtl_sdr_source::DeviceSelection::PreferenceAction::RememberActive);
             core::setInputSampleRate(_this->sampleRate);
-            if (_this->selectedDevName != "") {
-                config.edit().set("device", _this->selectedDevName);
-            }
         }
 
         if (SmGui::Combo(CONCAT("##_rtlsdr_sr_sel_", _this->name), &_this->srId, _this->sampleRateListTxt.c_str())) {
@@ -419,7 +442,7 @@ private:
             _this->refreshAndroidSelection();
 #else
             _this->refresh();
-            _this->selectByName(_this->selectedDevName);
+            _this->selectByKey(_this->deviceSelection.preferredKey());
             core::setInputSampleRate(_this->sampleRate);
 #endif
         }
@@ -549,8 +572,7 @@ private:
     SourceManager::SourceHandler handler;
     bool running = false;
     double freq;
-    std::string selectedDevName = "";
-    int devId = 0;
+    rtl_sdr_source::DeviceSelection deviceSelection;
     int srId = 0;
     int devCount = 0;
     std::thread workerThread;
@@ -580,6 +602,7 @@ private:
     char dbTxt[128];
 
     std::vector<std::string> devNames;
+    std::vector<std::string> devKeys;
     std::string devListTxt;
     std::string sampleRateListTxt;
 };
@@ -587,7 +610,7 @@ private:
 MOD_EXPORT void _INIT_() {
     json def = json({});
     def["devices"] = json({});
-    def["device"] = 0;
+    def["selectedDevice"] = "";
     config.setPath(core::args["root"].s() + "/rtl_sdr_config.json");
     config.load(def);
     config.enableAutoSave();
