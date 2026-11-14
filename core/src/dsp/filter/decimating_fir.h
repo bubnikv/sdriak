@@ -36,6 +36,7 @@ namespace dsp::filter {
 
         // Same delay line as FIR::process(), but only every _decimation-th
         // output is computed; offset carries the phase over.
+        // IN-PLACE: safe (in == out).
         inline int process(int count, const D* in, D* out) {
             const TapView<T>& taps = base_type::m_taps;
             const D* window = base_type::m_hist.push(in, count);

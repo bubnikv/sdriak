@@ -104,6 +104,9 @@ namespace dsp::channel {
             filter.reset();
         }
 
+        // IN-PLACE: safe in practice (in == out). FrequencyXlator relies on
+        // undocumented VOLK aliasing behavior; RationalResampler and FIR are
+        // in-place safe and then run on out.
         inline int process(int count, const complex_t* in, complex_t* out) {
             xlator.process(count, in, out);
             count = resamp.process(count, out, out);
@@ -199,6 +202,7 @@ namespace dsp::channel {
             kernel.setBandwidth(bandwidth);
         }
 
+        // IN-PLACE: safe (in == out). Delegates to RxVFOKernel above.
         inline int process(int count, const complex_t* in, complex_t* out) {
             return kernel.process(count, in, out);
         }

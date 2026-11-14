@@ -86,6 +86,7 @@ namespace dsp::loop {
             _gain = std::min<float>(_initGain, _maxGain);
         }
 
+        // IN-PLACE: safe (in == out).
         inline int process(int count, const T* in, T* out) {
             for (int i = 0; i < count; i++) {
                 // Get signal amplitude

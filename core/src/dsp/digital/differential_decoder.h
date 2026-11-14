@@ -32,10 +32,12 @@ namespace dsp::digital {
             last = _initSym;
         }
 
+        // IN-PLACE: safe (in == out).
         inline int process(int count, const uint8_t* in, uint8_t* out) {
             for (int i = 0; i < count; i++) {
-                out[i] = (in[i] - last + _modulus) % _modulus;
-                last = in[i];
+                uint8_t sym = in[i];
+                out[i] = (sym - last + _modulus) % _modulus;
+                last = sym;
             }
             return count;
         }

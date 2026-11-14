@@ -60,6 +60,7 @@ namespace dsp::filter {
             }
         }
 
+        // IN-PLACE: safe (in == out).
         inline int process(int count, const T* in, T* out) {
             if constexpr (std::is_same_v<T, float>) {
                 out[0] = (alpha * in[0]) + ((1 - alpha) * lastOut);

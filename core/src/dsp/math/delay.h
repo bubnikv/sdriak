@@ -40,8 +40,8 @@ namespace dsp::math {
             hist.clear();
         }
 
+        // IN-PLACE: safe (in == out).
         inline int process(int count, const T* in, T* out) {
-            // in is copied in first, so in == out is fine.
             const T* window = hist.push(in, count);
             memcpy(out, window, count * sizeof(T));
             hist.advance(count);

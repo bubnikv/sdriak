@@ -102,6 +102,7 @@ namespace dsp::clock_recovery {
             pcl.freq = _omega;
         }
 
+        // IN-PLACE: safe (in == out).
         inline int process(int count, const float* in, float* out) {
             const float* window = hist.push(in, count);
 

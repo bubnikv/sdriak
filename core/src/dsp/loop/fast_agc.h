@@ -56,6 +56,7 @@ namespace dsp::loop {
             _gain = _initGain;
         }
 
+        // IN-PLACE: safe (in == out).
         inline int process(int count, const T* in, T* out) {
             for (int i = 0; i < count; i++) {
                 // Output scaled input
@@ -121,6 +122,7 @@ namespace dsp::loop {
             kernel.reset();
         }
 
+        // IN-PLACE: safe (in == out). Delegates to the kernel above.
         inline int process(int count, const T* in, T* out) { return kernel.process(count, in, out); }
 
         int run() {

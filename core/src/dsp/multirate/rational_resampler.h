@@ -76,6 +76,8 @@ namespace dsp::multirate {
             reconfigure();
         }
 
+        // IN-PLACE: safe (in == out). DecimatingFIR and PolyphaseResampler are
+        // both in-place safe, and the pass-through skips the copy when out == in.
         inline int process(int count, const T* in, T* out) {
             switch(mode) {
                 case Mode::BOTH:
@@ -330,6 +332,7 @@ namespace dsp::multirate {
         void setRates(double inSamplerate, double outSamplerate) { reconf([&]{ kernel.setRates(inSamplerate, outSamplerate); }); }
         void reset() { reconf([&]{ kernel.reset(); }); }
 
+        // IN-PLACE: safe (in == out). Delegates to the kernel above.
         inline int process(int count, const T* in, T* out) { return kernel.process(count, in, out); }
 
         int run() {

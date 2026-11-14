@@ -42,11 +42,9 @@ public:
         // `maxBlock`, which the caller derived from BroadcastFM's RDS
         // decimation ratio -- none of them is STREAM_BUFFER_SIZE any more, and
         // process() bound-checks none of them. see doc/design/buffer-size-requirements.md 2.6
-        diffScratch.allocate(maxBlock);
-
-        // Two scratch buffers in place of the costas.out read/write ping-pong
-        scratchA.allocate(maxBlock);
-        scratchB.allocate(maxBlock);
+        // One complex scratch: the AGC copies out of the input stream, and every
+        // later complex stage (costas, fir, costas2) runs in place on it.
+        scratch.allocate(maxBlock);
 
         // Both output streams carry at most one input block: `soft` one sample
         // per input sample, `out` one symbol per ~4.2. Sized before anything is
@@ -78,14 +76,14 @@ public:
     }
 
     inline int process(int count, dsp::complex_t* in, float* softOut, uint8_t* hardOut) {
-        count = agc.process(count, in, scratchA);
-        count = costas.process(count, scratchA, scratchB);
-        count = fir.process(count, scratchB, scratchB);
-        count = costas2.process(count, scratchB, scratchA);
-        count = dsp::convert::ComplexToReal::process(count, scratchA, softOut);
+        count = agc.process(count, in, scratch);
+        count = costas.process(count, scratch, scratch);
+        count = fir.process(count, scratch, scratch);
+        count = costas2.process(count, scratch, scratch);
+        count = dsp::convert::ComplexToReal::process(count, scratch, softOut);
         count = recov.process(count, softOut, softOut);
-        count = dsp::digital::BinarySlicer::process(count, softOut, diffScratch);
-        count = diff.process(count, diffScratch, hardOut);
+        count = dsp::digital::BinarySlicer::process(count, softOut, hardOut);
+        count = diff.process(count, hardOut, hardOut);
         return count;
     }
 
@@ -108,9 +106,7 @@ public:
 private:
     bool enableSoft = false;
     
-    dsp::buffer::Buffer<uint8_t> diffScratch;
-    dsp::buffer::Buffer<dsp::complex_t> scratchA;
-    dsp::buffer::Buffer<dsp::complex_t> scratchB;
+    dsp::buffer::Buffer<dsp::complex_t> scratch;
 
     dsp::loop::FastAGC<dsp::complex_t> agc;
     dsp::loop::Costas<2> costas;

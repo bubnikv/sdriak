@@ -79,6 +79,7 @@ namespace dsp::filter {
 
         // The delay line keeps the last taps-1 input samples; see
         // buffer::HistoryBuffer for the layout and why the input is copied.
+        // IN-PLACE: safe (in == out).
         inline int process(int count, const D* in, D* out) {
             const D* window = m_hist.push(in, count);
 
@@ -197,6 +198,7 @@ namespace dsp::filter {
             kernel.reset();
         }
 
+        // IN-PLACE: safe (in == out). Delegates to the kernel above.
         inline int process(int count, const D* in, D* out) {
             return kernel.process(count, in, out);
         }

@@ -119,6 +119,8 @@ namespace dsp::demod {
             recov.reset();
         }
 
+        // IN-PLACE: safe (in == out). The RRC FIR, AGC, Costas loop and MM
+        // clock recovery are all in-place safe.
         inline int process(int count, const complex_t* in, complex_t* out) {
             rrc.process(count, in, out);
             agc.process(count, out, out);

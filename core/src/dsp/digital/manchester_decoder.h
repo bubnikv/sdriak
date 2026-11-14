@@ -16,6 +16,7 @@ namespace dsp::digital {
             offset = 0;
         }
 
+        // IN-PLACE: safe (in == out).
         inline int process(int count, const uint8_t* in, uint8_t* out) {
             // TODO: NOT THIS BULLSHIT
             int outCount = 0;

@@ -46,6 +46,9 @@ namespace dsp::channel {
             phase = lv_cmake(1.0f, 0.0f);
         }
 
+        // IN-PLACE: safe in practice (in == out). The VOLK rotator is
+        // element-wise (it loads and stores the same index), and GNU Radio
+        // relies on that, but VOLK does not document it as a guarantee.
         inline int process(int count, const complex_t* in, complex_t* out) {
             // Snapshot the atomically-published phaseDelta once per buffer. The
             // rotator only reads the increment (it advances 'phase'), so a local

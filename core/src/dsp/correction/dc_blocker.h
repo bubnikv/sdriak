@@ -56,6 +56,7 @@ namespace dsp::correction {
         }
 
         // TODO: Add back the const
+        // IN-PLACE: safe (in == out).
         int process(int count, T* in, T* out) {
             for (int i = 0; i < count; i++) {
                 out[i] = in[i] - offset;

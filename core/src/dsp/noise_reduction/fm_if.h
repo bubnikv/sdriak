@@ -42,6 +42,7 @@ namespace dsp::noise_reduction {
             buffer::clear<complex_t>(backFFTIn, _bins);
         }
 
+        // IN-PLACE: safe (in == out).
         int process(int count, const complex_t* in, complex_t* out) {
             // Pass through if the buffers are gone. setBins() releases them and
             // rethrows when an allocation fails, and ~TempStop restarts the

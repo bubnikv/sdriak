@@ -229,6 +229,7 @@ namespace dsp::noise_reduction {
             return currentTone;
         }
 
+        // IN-PLACE: safe (in == out).
         inline int process(int count, const stereo_t* in, stereo_t* out) {
             // Shift and resample to the correct samplerate
             int ddcOutCount = ddc.process(count, (complex_t*)in, ddcOut);
@@ -313,7 +314,7 @@ namespace dsp::noise_reduction {
                 memset(out, 0, count * sizeof(stereo_t));
             }
             else {
-                memcpy(out, in, count * sizeof(stereo_t));
+                if (out != in) { memcpy(out, in, count * sizeof(stereo_t)); }
             }
 
             return count;

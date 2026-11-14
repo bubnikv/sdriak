@@ -45,6 +45,7 @@ namespace dsp::multirate {
             resamp.reset();
         }
 
+        // IN-PLACE: safe (in == out). Delegates to PolyphaseResampler, which is.
         inline int process(int count, const T* in, T* out) {
             return resamp.process(count, in, out);
         }

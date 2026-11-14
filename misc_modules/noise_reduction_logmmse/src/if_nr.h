@@ -54,6 +54,7 @@ namespace dsp {
             shouldReset = true;
         }
 
+        // IN-PLACE: safe (in == out).
         void process(complex_t* in, int count, complex_t* out, int& outCount) {
             // Detect sample rate / decimation changes: the noise profile is
             // only valid for the rate it was sampled at.

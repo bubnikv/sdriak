@@ -55,10 +55,12 @@ namespace dsp::loop {
             pcl.freq = _initFreq;
         }
 
+        // IN-PLACE: safe (in == out).
         virtual inline int process(int count, complex_t* in, complex_t* out) {
             for (int i = 0; i < count; i++) {
+                float inPhase = in[i].phase();
                 out[i] = math::phasor(pcl.phase);
-                pcl.advance(math::normalizePhase(in[i].phase() - pcl.phase));
+                pcl.advance(math::normalizePhase(inPhase - pcl.phase));
             }
             return count;
         }

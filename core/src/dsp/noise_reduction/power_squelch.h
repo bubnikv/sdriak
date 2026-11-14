@@ -39,6 +39,7 @@ namespace dsp::noise_reduction {
             updateHoldSamples();
         }
 
+        // IN-PLACE: safe (in == out).
         inline int process(int count, const complex_t* in, complex_t* out) {
             // Compute the amplitude of each sample
             volk_32fc_magnitude_32f(normBuffer, (lv_32fc_t*)in, count);
@@ -65,7 +66,7 @@ namespace dsp::noise_reduction {
             }
 
             if (!_muted) {
-                memcpy(out, in, count * sizeof(complex_t));
+                if (out != in) { memcpy(out, in, count * sizeof(complex_t)); }
             }
             else {
                 memset(out, 0, count * sizeof(complex_t));

@@ -70,6 +70,7 @@ namespace dsp::multirate {
             offset = 0;
         }
 
+        // IN-PLACE: safe (in == out).
         inline int process(int count, const T* in, T* out) {
             int outCount = 0;
 

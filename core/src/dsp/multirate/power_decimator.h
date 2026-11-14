@@ -43,6 +43,8 @@ namespace dsp::multirate {
             }
         }
 
+        // IN-PLACE: safe (in == out). Every stage is an in-place-safe
+        // DecimatingFIR, and the ratio-1 copy is skipped when out == in.
         inline int process(int count, const T* in, T* out) {
             // If the ratio is 1, no need to decimate
             if (_ratio == 1) {
@@ -152,6 +154,7 @@ namespace dsp::multirate {
             kernel.reset();
         }
 
+        // IN-PLACE: safe (in == out). Delegates to the kernel above.
         inline int process(int count, const T* in, T* out) { return kernel.process(count, in, out); }
 
         int run() {

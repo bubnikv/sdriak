@@ -91,6 +91,7 @@ namespace dsp::clock_recovery {
             _c_0T = { 0.0f, 0.0f }; _c_1T = { 0.0f, 0.0f }; _c_2T = { 0.0f, 0.0f };
         }
 
+        // IN-PLACE: safe (in == out).
         inline int process(int count, const T* in, T* out) {
             const T* window = hist.push(in, count);
 
