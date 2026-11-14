@@ -28,10 +28,10 @@ namespace dsp::loop {
             if constexpr (ORDER == 2) {
                 err = val.re * val.im;
             }
-            if constexpr (ORDER == 4) {
+            else if constexpr (ORDER == 4) {
                 err = (math::step(val.re) * val.im) - (math::step(val.im) * val.re);
             }
-            if constexpr (ORDER == 8) {
+            else if constexpr (ORDER == 8) {
                 // The way this works is it compresses order 4 constellations into the quadrants
                 const float K = sqrtf(2.0) - 1.0;
                 if (fabsf(val.re) >= fabsf(val.im)) {
@@ -40,6 +40,9 @@ namespace dsp::loop {
                 else {
                     err = (math::step(val.re) * val.im * K) - (math::step(val.im) * val.re);
                 }
+            }
+            else {
+                static_assert(dependent_false_v<std::integral_constant<int, ORDER>>, "Unsupported Costas loop order");
             }
             return std::clamp<float>(err, -1.0f, 1.0f);
         }

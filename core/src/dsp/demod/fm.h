@@ -27,8 +27,7 @@ namespace dsp::demod {
             _lowPass = lowPass;
 
             demod.init(bandwidth / 2.0, _samplerate);
-            loadDummyTaps();
-            fir.init(filterTaps);
+            fir.init(dummyTaps());
 
             // Initialize taps
             updateFilter(lowPass);
@@ -82,13 +81,16 @@ namespace dsp::demod {
                     fir.process(count, out, out);
                 }
             }
-            if constexpr (std::is_same_v<T, stereo_t>) {
+            else if constexpr (std::is_same_v<T, stereo_t>) {
                 demod.process(count, in, demodOut);
                 if (_lowPass) {
                     std::lock_guard<std::mutex> lck(filterMtx);
                     fir.process(count, demodOut, demodOut);
                 }
                 convert::MonoToStereo::process(count, demodOut, out);
+            }
+            else {
+                static_assert(dependent_false_v<T>, "Unsupported sample type");
             }
             return count;
         }
@@ -111,24 +113,19 @@ namespace dsp::demod {
             // Update values
             _lowPass = lowPass;
 
-            // Free filter taps
-
             // Generate filter depending on the low pass settings
             if (_lowPass) {
-                filterTaps = dsp::taps::lowPass(_bandwidth / 2.0, (_bandwidth / 2.0) * 0.1, _samplerate);
+                fir.setTaps(dsp::taps::lowPass(_bandwidth / 2.0, (_bandwidth / 2.0) * 0.1, _samplerate));
             }
             else {
-                loadDummyTaps();
+                fir.setTaps(dummyTaps());
             }
-
-            // Set filter to use new taps
-            fir.setTaps(filterTaps);
             fir.reset();
         }
 
-        void loadDummyTaps() {
+        static tap<float> dummyTaps() {
             float dummyTap = 1.0f;
-            filterTaps = dsp::taps::fromArray<float>(1, &dummyTap);
+            return dsp::taps::fromArray<float>(1, &dummyTap);
         }
 
         double _samplerate;
@@ -138,7 +135,6 @@ namespace dsp::demod {
 
         Quadrature demod;
         buffer::Buffer<float> demodOut;   // scratch, stereo path only
-        OwnedTap<float> filterTaps;
         filter::FIR<float, float> fir;
         std::mutex filterMtx;
     };

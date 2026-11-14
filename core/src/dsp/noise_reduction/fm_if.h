@@ -2,6 +2,7 @@
 #include "../processor.h"
 #include "../window/nuttall.h"
 #include "../buffer/fftw.h"
+#include "../buffer/history_buffer.h"
 
 namespace dsp::noise_reduction {
     class FMIF : public Processor<complex_t, complex_t> {
@@ -36,8 +37,8 @@ namespace dsp::noise_reduction {
             assert(base_type::_block_init);
             std::lock_guard<std::recursive_mutex> lck(base_type::ctrlMtx);
             dsp::block::TempStop guard(this);
-            if (!bufferStart) { return; }
-            buffer::clear<complex_t>(buffer, _bins - 1);
+            if (!configured) { return; }
+            hist.clear();
             buffer::clear<complex_t>(backFFTIn, _bins);
         }
 
@@ -47,18 +48,18 @@ namespace dsp::noise_reduction {
             // worker on its way out -- so this runs with everything NULL while
             // the OOM exception is still unwinding. Faulting here would bury
             // the diagnostic that exception carries.
-            if (!bufferStart) {
+            if (!configured) {
                 if (out != in) { memcpy(out, in, count * sizeof(complex_t)); }
                 return count;
             }
 
-            // Write new input data to buffer buffer
-            memcpy(bufferStart, in, count * sizeof(complex_t));
+            // Sliding window of the last bins-1 samples plus this block
+            const complex_t* window = hist.push(in, count);
             
             // Iterate the FFT
             for (int i = 0; i < count; i++) {
                 // Apply windows
-                volk_32fc_32f_multiply_32fc((lv_32fc_t*)forwFFTIn.get(), (lv_32fc_t*)&buffer[i], fftWin, _bins);
+                volk_32fc_32f_multiply_32fc((lv_32fc_t*)forwFFTIn.get(), (const lv_32fc_t*)&window[i], fftWin, _bins);
 
                 // Do forward FFT
                 fftwf_execute(forwardPlan);
@@ -79,8 +80,7 @@ namespace dsp::noise_reduction {
                 backFFTIn[idx] = { 0, 0 };
             }
 
-            // Move buffer buffer
-            memmove(buffer, &buffer[count], (_bins - 1) * sizeof(complex_t));
+            hist.advance(count);
 
             return count;
         }
@@ -127,9 +127,9 @@ namespace dsp::noise_reduction {
             backFFTIn.allocate(_bins);
             backFFTOut.allocate(_bins);
 
-            // Allocate and clear delay buffer
-            buffer.allocate(STREAM_BUFFER_SIZE + 64000);
-            buffer::clear<complex_t>(buffer, _bins - 1);
+            // Delay line: the last bins-1 samples. The input is a stream block,
+            // so STREAM_BUFFER_SIZE bounds it.
+            hist.init(STREAM_BUFFER_SIZE, _bins - 1);
 
             // Clear backward FFT input since only one value is changed and reset at a time
             buffer::clear<complex_t>(backFFTIn, _bins);
@@ -145,10 +145,9 @@ namespace dsp::noise_reduction {
             forwardPlan.planDFT1D(_bins, (fftwf_complex*)forwFFTIn.get(), (fftwf_complex*)forwFFTOut.get(), FFTW_FORWARD);
             backwardPlan.planDFT1D(_bins, (fftwf_complex*)backFFTIn.get(), (fftwf_complex*)backFFTOut.get(), FFTW_BACKWARD);
 
-            // Committed last: process() reads a null bufferStart as "not
-            // configured" and passes through, so it must not become non-null
-            // until everything above has succeeded.
-            bufferStart = &buffer[_bins - 1];
+            // Committed last: process() passes through while not configured,
+            // so this must not be set until everything above has succeeded.
+            configured = true;
         }
 
         void releaseBuffers() {
@@ -158,10 +157,10 @@ namespace dsp::noise_reduction {
             forwFFTOut.release();
             backFFTIn.release();
             backFFTOut.release();
-            buffer.release();
+            hist.release();
             ampBuf.release();
             fftWin.release();
-            bufferStart = NULL;
+            configured = false;
         }
 
         buffer::FFTWBuffer<complex_t> forwFFTIn;
@@ -172,8 +171,9 @@ namespace dsp::noise_reduction {
         buffer::FFTWPlan forwardPlan;
         buffer::FFTWPlan backwardPlan;
 
-        buffer::Buffer<complex_t> buffer;
-        complex_t* bufferStart = NULL;
+        // [ history: bins-1 | block: <= STREAM_BUFFER_SIZE ]
+        buffer::HistoryBuffer<complex_t> hist;
+        bool configured = false;
 
         buffer::Buffer<float> fftWin;
 

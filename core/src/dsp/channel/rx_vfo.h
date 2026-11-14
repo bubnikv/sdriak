@@ -43,10 +43,8 @@ namespace dsp::channel {
             // The xlator and the resampler see a full block; the filter runs
             // *after* the resampler and only ever sees what it emits.
             resamp.init(_inSamplerate, _outSamplerate, _maxBlock);
-            OwnedTap<float> newTaps = generateTaps();
             // [RATE-SIZED] see doc/design/buffer-size-requirements.md 2.6
-            filter.init(newTaps, filterMaxBlock());
-            ftaps = std::move(newTaps);
+            filter.init(generateTaps(), filterMaxBlock());
 
             _init = true;
         }
@@ -60,7 +58,9 @@ namespace dsp::channel {
             // bound moved with it. Safe to resize here: the caller has stopped
             // the worker, and unlike a stream this delay line has no external
             // reader. see doc/design/buffer-size-requirements.md 2.6
-            if (filterNeeded) { filter.setTaps(ftaps, filterMaxBlock()); }
+            // While the filter is bypassed the resize is deferred to
+            // setBandwidth(), which switches it back on.
+            if (filterNeeded) { filter.setMaxBlock(filterMaxBlock()); }
         }
 
         void setOutSamplerate(double outSamplerate, double bandwidth) {
@@ -70,11 +70,8 @@ namespace dsp::channel {
             filterNeeded = (_bandwidth != _outSamplerate);
             resamp.setOutSamplerate(_outSamplerate);
             if (filterNeeded) {
-                // Local until the FIR owns it -- see generateTaps().
-                OwnedTap<float> newTaps = generateTaps();
                 // [RATE-SIZED] see doc/design/buffer-size-requirements.md 2.6
-                filter.setTaps(newTaps, filterMaxBlock());
-                ftaps = std::move(newTaps);
+                filter.setTaps(generateTaps(), filterMaxBlock());
             }
         }
 
@@ -84,12 +81,13 @@ namespace dsp::channel {
             _bandwidth = bandwidth;
             filterNeeded = (_bandwidth != _outSamplerate);
             if (filterNeeded) {
-                // Local until the FIR owns it -- see generateTaps(). This path
-                // never resizes, so setTaps() cannot throw, but keeping the
-                // shape uniform costs nothing.
-                OwnedTap<float> newTaps = generateTaps();
-                filter.setTaps(newTaps);
-                ftaps = std::move(newTaps);
+                // Passing the bound resizes the delay line only if it changed,
+                // which happens only when a rate moved while the filter was
+                // bypassed; otherwise the setters above kept it current.
+                // filterMtx keeps process() out while it reallocates, and a
+                // failed allocation leaves the filter on its old taps.
+                // [RATE-SIZED] see doc/design/buffer-size-requirements.md 2.6
+                filter.setTaps(generateTaps(), filterMaxBlock());
             }
         }
 
@@ -120,29 +118,18 @@ namespace dsp::channel {
         }
 
     protected:
-        // Returned rather than assigned straight into ftaps: the assignment
-        // frees the array filter._taps still points at, and setTaps() allocates
-        // before it publishes the replacement. Callers keep the new set local
-        // until the FIR has adopted it, then move it in.
-        OwnedTap<float> generateTaps() const {
+        tap<float> generateTaps() const {
             double filterWidth = _bandwidth / 2.0;
             return taps::lowPass(filterWidth, filterWidth * 0.1, _outSamplerate);
         }
 
-        // Largest block the filter can be handed: what the resampler emits for
-        // a full input block. Not clamped down when the VFO interpolates
-        // (outSamplerate > inSamplerate) -- under-sizing would overflow, and
-        // nothing rejects that configuration today. + 64 for the resampler's
-        // retained phase state.
-        // [RATE-SIZED] ASSUMED ratio: _outSamplerate / _inSamplerate, both of
-        // which the owner can change at runtime. The filter's delay line is
-        // sized from this, and process() writes count samples into it with no
-        // bound check -- a wrong assumption here is a heap overflow, not a
-        // glitch. see doc/design/buffer-size-requirements.md 2.6
+        // Largest block the filter can be handed: the bound computed from the
+        // ratio the resampler actually selected. Using the requested rates is
+        // unsafe because the capped rational approximation can round upward or
+        // select passthrough for a near-unity ratio.
+        // [RATE-SIZED] see doc/design/buffer-size-requirements.md 2.6
         int filterMaxBlock() const {
-            if (!(_inSamplerate > 0.0) || _maxBlock <= 0) { return _maxBlock; }
-            double n = std::ceil((double)_maxBlock * _outSamplerate / _inSamplerate) + 64.0;
-            return (int)(std::max)(1.0, n);
+            return resamp.maxOutputBlock();
         }
 
         bool _init = false;
@@ -151,7 +138,6 @@ namespace dsp::channel {
         FrequencyXlator xlator;
         multirate::RationalResampler<complex_t> resamp;
         filter::FIR<complex_t, float> filter;
-        OwnedTap<float> ftaps;
         // Guarded by filterMtx: written by setBandwidth() from the UI thread,
         // read by process() on the worker.
         bool filterNeeded = false;

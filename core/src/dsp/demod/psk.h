@@ -27,8 +27,7 @@ namespace dsp::demod {
             _rrcTapCount = rrcTapCount;
             _rrcBeta = rrcBeta;
             
-            rrcTaps = taps::rootRaisedCosine<float>(_rrcTapCount, _rrcBeta, _symbolrate, _samplerate);
-            rrc.init(rrcTaps);
+            rrc.init(taps::rootRaisedCosine<float>(_rrcTapCount, _rrcBeta, _symbolrate, _samplerate));
             agc.init(1.0, 10e6, agcRate);
             costas.init(costasBandwidth);
             recov.init(_samplerate / _symbolrate,  omegaGain, muGain, omegaRelLimit);
@@ -42,8 +41,7 @@ namespace dsp::demod {
             std::lock_guard<std::recursive_mutex> lck(base_type::ctrlMtx);
             dsp::block::TempStop guard(this);
             _symbolrate = symbolrate;
-            rrcTaps = taps::rootRaisedCosine<float>(_rrcTapCount, _rrcBeta, _symbolrate, _samplerate);
-            rrc.setTaps(rrcTaps);
+            rrc.setTaps(taps::rootRaisedCosine<float>(_rrcTapCount, _rrcBeta, _symbolrate, _samplerate));
             recov.setOmega(_samplerate / _symbolrate);
         }
 
@@ -52,8 +50,7 @@ namespace dsp::demod {
             std::lock_guard<std::recursive_mutex> lck(base_type::ctrlMtx);
             dsp::block::TempStop guard(this);
             _samplerate = samplerate;
-            rrcTaps = taps::rootRaisedCosine<float>(_rrcTapCount, _rrcBeta, _symbolrate, _samplerate);
-            rrc.setTaps(rrcTaps);
+            rrc.setTaps(taps::rootRaisedCosine<float>(_rrcTapCount, _rrcBeta, _symbolrate, _samplerate));
             recov.setOmega(_samplerate / _symbolrate);
         }
 
@@ -63,8 +60,7 @@ namespace dsp::demod {
             dsp::block::TempStop guard(this);
             _rrcTapCount = rrcTapCount;
             _rrcBeta = rrcBeta;
-            rrcTaps = taps::rootRaisedCosine<float>(_rrcTapCount, _rrcBeta, _symbolrate, _samplerate);
-            rrc.setTaps(rrcTaps);
+            rrc.setTaps(taps::rootRaisedCosine<float>(_rrcTapCount, _rrcBeta, _symbolrate, _samplerate));
         }
 
         void setRRCTapCount(int rrcTapCount) {
@@ -150,7 +146,6 @@ namespace dsp::demod {
         int _rrcTapCount;
         double _rrcBeta;
 
-        OwnedTap<float> rrcTaps;
         filter::FIR<complex_t, float> rrc;
         loop::FastAGC<complex_t> agc;
         loop::Costas<ORDER> costas;

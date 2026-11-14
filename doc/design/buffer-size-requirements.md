@@ -244,20 +244,19 @@ byproducts of the kernel split rather than deliberate repairs:
   calling `genTaps()`, which therefore read an indeterminate value. The
   assignment now precedes the call (`rrc_interpolator.h:20-23`).
 * The class had no destructor freeing `rrcTaps`, so its final tap allocation
-  leaked. `rrcTaps` is now a `dsp::OwnedTap<float>` (§6.1) and is declared
-  before `resamp`, so it outlives the resampler that indexes into the bank
-  built from it.
+  leaked. The member is gone: the taps are a temporary that
+  `PolyphaseResampler` copies into its own phase bank (§6.1).
 
 `RationalResampler::Mode::NONE` now skips the copy when `out == in` rather than
 relying on identical-pointer `memcpy` behaviour — which it had to, because the
 fused `RxVFOKernel` passes the same pointer for both.
 
-**Test coverage is unchanged and is still the blocker.** No repository tests
-exercise resampler output counts, capacity boundaries, large interpolation
-ratios, near-coprime rate reconfiguration, or the RRC initializer. The fixes
-above were reasoned from the code, not demonstrated by a failing-then-passing
-test. These tests are required before a smaller global capacity can be treated
-as safe.
+`rational_resampler_tests` now exercises output counts against the configured
+bound across retained phase state, including decimation, interpolation,
+fractional conversion, and the near-unity approximation that can select
+passthrough. Large interpolation ratios, rate reconfiguration, and the RRC
+initializer remain uncovered. Those tests are still required before a smaller
+global capacity can be treated as safe.
 
 The modules in §3.3 clamp against the constant themselves and so track it
 automatically. Everything else in §3.1, §3.2 and §4 does not.
@@ -613,6 +612,10 @@ wrong:
                                                 per-stage ratios
     RationalResampler::reconfigure()          predecRatio, the power of two
       resampMax                                 the decimator above applies
+    RationalResampler::maxOutputBlock()       predecRatio plus the selected
+                                                resampInterp / resampDecim
+    RxVFOKernel::filterMaxBlock()             RationalResampler's actual
+                                                configured output bound
     Reshaper::init() maxKeep                  `keep`; bufferWorker() publishes
                                                 exactly that many samples
 
@@ -622,8 +625,6 @@ flat ratio predicts, these overflow:
 
     site                          ratio                        writes into
     ---------------------------   --------------------------   ------------------
-    RxVFOKernel::filterMaxBlock   _outSamplerate /             the post-resample
-                                    _inSamplerate                FIR delay line
     BroadcastFM::rdsBlockFor      RDS_SAMPLERATE / samplerate  rdsOut, and every
                                                                  buffer in RDSDemod
     CTCSSSquelch::decodeBlockFor  CTCSS_DECODE_SAMPLERATE /    ddcOut, fmOut
@@ -631,17 +632,18 @@ flat ratio predicts, these overflow:
     vor::Receiver::outBlockFor    VOR_OUT_SR / VOR_IN_SR       amvOut, fmvOut, out
     POCSAGDSP::symbolBlockFor     baudrate / samplerate        soft, out
 
-Each adds **64 samples of slack** over the flat ratio, for the phase state a
-polyphase resampler or a clock-recovery loop retains across blocks. That figure
-is a guess that has not been derived from the loops' actual behaviour, and it is
-the single most likely thing in this section to be wrong.
+Each remaining assumed bound adds **64 samples of slack** over the flat ratio,
+for the phase state a polyphase resampler or a clock-recovery loop retains
+across blocks. That figure is a guess that has not been derived from the loops'
+actual behaviour, and it is the single most likely thing in this section to be
+wrong.
 
 Three properties worth checking explicitly when this is reviewed:
 
-1. **`RxVFOKernel::filterMaxBlock()` is the only one whose inputs change at
-   runtime** — `setInSamplerate()` and `setOutSamplerate()` both move it, and
-   both re-derive the bound. The others read constants (`VOR_*`,
-   `CTCSS_DECODE_SAMPLERATE`) or a rate fixed at `init()`.
+1. **`RxVFOKernel::filterMaxBlock()` now follows the resampler's selected
+   ratio**, including upward approximation and near-unity passthrough.
+   `setInSamplerate()` and `setOutSamplerate()` both reconfigure the resampler
+   before resizing the filter delay line.
 2. **`BroadcastFM::rdsBlockFor()` leaves the object.** `getRDSMaxBlock()` hands
    it to `RDSDemod::init()`, which sizes two streams and four buffers from it.
    It is the only one of these bounds that crosses a module boundary, and
@@ -858,7 +860,7 @@ matters for the allocations, because **member destructors run regardless of that
 guard**, and even when the owning constructor itself throws. The raw-pointer
 members this section used to list have owners (§6.1): `FIR::buffer`,
 `Delay::buffer` and `RealToComplex::nullBuf` are `dsp::buffer::Buffer<T>`,
-`BroadcastFM`'s `pilotFirTaps`/`audioFirTaps` are `dsp::OwnedTap<T>`, and the
+`BroadcastFM`'s `pilotFirTaps`/`audioFirTaps` are owning `dsp::tap<T>`, and the
 `lmr`/`l`/`r` buffers are scratch `Buffer<float>`. An `init()` that throws
 part-way now releases what it had taken, at the moment memory is scarcest.
 
@@ -987,8 +989,11 @@ raw-pointer-plus-destructor pattern is what §5.2 had to unwind.
     ----------------------------------   ----------------   ---------------------
     dsp::buffer::Buffer<T>               volk_malloc        SIMD scratch and
                                                             working buffers
-    dsp::OwnedTap<T>                     volk_malloc        a generated tap set
-    dsp::multirate::OwnedPolyphaseBank   volk_malloc        a phase bank
+    dsp::buffer::HistoryBuffer<T>        volk_malloc        a delay line: the
+                                                            last H samples plus
+                                                            one block <= maxBlock
+    dsp::tap<T>                          volk_malloc        a generated tap set
+    dsp::multirate::PolyphaseBank<T>     volk_malloc        a phase bank
     dsp::buffer::FFTWBuffer<T>           fftwf_malloc       FFT working buffers
     dsp::buffer::FFTWPlan                fftwf_plan_*       an FFT plan
 
@@ -1001,9 +1006,17 @@ Four properties they share, each of which was a defect before:
   not left with a dangling derived pointer. Recompute any `bufStart`-style
   pointer after it returns.
 * **They are move-only, with the move operations declared explicitly.**
-  Declaring copy operations suppresses the implicit moves, and for
-  `OwnedTap`/`OwnedPolyphaseBank` a `std::move` would then bind to the
-  base-adopting `operator=` — a shallow copy followed by a double free.
+  Declaring copy operations suppresses the implicit moves. `tap<T>` and
+  `PolyphaseBank<T>` used to be plain structs with separate `Owned*` wrappers
+  deriving from them; they are now the owners themselves, so there is no
+  plain-struct `operator=` left for a `std::move` to bind to by mistake.
+  The FIR family (`FIR`, `DecimatingFIR`, `FIRBlock`) owns the taps it is
+  given as an rvalue — every call site in the tree passes a generator result
+  or `std::move` — and frees the previous set only after the replacement is
+  published. An lvalue is borrowed instead, for a set shared with something
+  else; the FIR tracks which case it is in. `PolyphaseResampler` copies the
+  taps into its phase bank and keeps no reference, so its callers hold none
+  either.
 * **The allocator is part of the type.** `FFTWBuffer` exists separately from
   `Buffer` because an FFT plan records the *alignment* of the arrays it was
   built against: reallocating a buffer invalidates the plan, so
@@ -1019,9 +1032,9 @@ silent bug. And template argument deduction does not consider user conversions
 either, so `buffer::clear(buf, n)` must name the type: `buffer::clear<T>(buf, n)`.
 
 Ownership must also be declared **before** whatever reads it, since members are
-destroyed in reverse order. `rx_vfo.h`, `rational_resampler.h` and
-`power_decimator.h` currently declare the tap owner after the filter that points
-into it; harmless only because no `~FIR` touches `_taps`.
+destroyed in reverse order. With the FIRs owning their taps this no longer
+applies to tap sets; it still applies to any borrowed set a future caller
+hands a FIR by lvalue.
 
 ---
 
@@ -1042,7 +1055,7 @@ into it; harmless only because no `~FIR` touches `_taps`.
    derived exactly in 64-bit and the phase count is capped at 512 by continued
    fraction, and non-positive rates are rejected before the GCD (§1.4).
 4. **Test the RRC interpolator.** The two defects are fixed — `_rrcBeta` is
-   assigned before `genTaps()` and `rrcTaps` is an `OwnedTap` — but they were
+   assigned before `genTaps()` and the taps no longer outlive their use — but they were
    reasoned from the code, not caught by a test. Output counts and
    reconfiguration are still uncovered (§1.5).
 5. **Bound or fragment the §4 producers** — network (TCP), SpyServer,

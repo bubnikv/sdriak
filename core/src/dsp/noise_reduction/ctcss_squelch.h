@@ -170,10 +170,6 @@ namespace dsp::noise_reduction {
             _samplerate = samplerate;
             _maxBlock = maxBlock;
 
-            // Create dummy taps just for initialization
-            float dummy[1] = { 1.0f };
-            auto dummyTaps = dsp::taps::fromArray(1, dummy);
-
             // Initialize the DDC and FM demod
             ddc.init(samplerate, CTCSS_DECODE_SAMPLERATE, CTCSS_DECODE_BANDWIDTH, CTCSS_DECODE_OFFSET, _maxBlock);
             fm.init(1.0, CTCSS_DECODE_SAMPLERATE);

@@ -67,15 +67,14 @@ namespace dsp::demod {
             // variables for handing data to a thread that does not exist. They
             // get a plain scratch buffer and an explicit block bound instead.
             demod.init(_deviation, _samplerate);
-            pilotFirTaps = taps::bandPass<complex_t>(18750.0, 19250.0, 3000.0, _samplerate, true);
-            pilotFir.init(pilotFirTaps, _maxBlock);
+            pilotFir.init(taps::bandPass<complex_t>(18750.0, 19250.0, 3000.0, _samplerate, true), _maxBlock);
             rtoc.init();
             pilotPLL.init(25000.0 / _samplerate, 0.0, math::hzToRads(19000.0, _samplerate), math::hzToRads(18750.0, _samplerate), math::hzToRads(19250.0, _samplerate));
-            lprDelay.init(((pilotFirTaps.size - 1) / 2) + 1, _maxBlock);
-            lmrDelay.init(((pilotFirTaps.size - 1) / 2) + 1, _maxBlock);
-            audioFirTaps = taps::lowPass(15000.0, 4000.0, _samplerate);
-            alFir.init(audioFirTaps, _maxBlock);
-            arFir.init(audioFirTaps, _maxBlock);
+            lprDelay.init(((pilotFir.tapCount() - 1) / 2) + 1, _maxBlock);
+            lmrDelay.init(((pilotFir.tapCount() - 1) / 2) + 1, _maxBlock);
+            // Both channels use one tap set: alFir owns it, arFir borrows it.
+            alFir.init(taps::lowPass(15000.0, 4000.0, _samplerate), _maxBlock);
+            arFir.init(alFir.ownedTaps(), _maxBlock);
             xlator.init(-57000.0, samplerate);
             rdsResamp.init(samplerate, RDS_SAMPLERATE, _maxBlock);
 
@@ -116,17 +115,17 @@ namespace dsp::demod {
             _samplerate = samplerate;
 
             demod.setDeviation(_deviation, _samplerate);
-            pilotFirTaps = taps::bandPass<complex_t>(18750.0, 19250.0, 3000.0, samplerate, true);
-            pilotFir.setTaps(pilotFirTaps);
+            pilotFir.setTaps(taps::bandPass<complex_t>(18750.0, 19250.0, 3000.0, samplerate, true));
             
             pilotPLL.setFrequencyLimits(math::hzToRads(18750.0, _samplerate), math::hzToRads(19250.0, _samplerate));
             pilotPLL.setInitialFreq(math::hzToRads(19000.0, _samplerate));
-            lprDelay.setDelay(((pilotFirTaps.size - 1) / 2) + 1);
-            lmrDelay.setDelay(((pilotFirTaps.size - 1) / 2) + 1);
+            lprDelay.setDelay(((pilotFir.tapCount() - 1) / 2) + 1);
+            lmrDelay.setDelay(((pilotFir.tapCount() - 1) / 2) + 1);
 
-            audioFirTaps = taps::lowPass(15000.0, 4000.0, _samplerate);
-            alFir.setTaps(audioFirTaps);
-            arFir.setTaps(audioFirTaps);
+            // arFir points at the set alFir has just freed until it is
+            // re-pointed on the next line; the worker is stopped meanwhile.
+            alFir.setTaps(taps::lowPass(15000.0, 4000.0, _samplerate));
+            arFir.setTaps(alFir.ownedTaps());
 
             xlator.setOffset(-57000.0, samplerate);
             rdsResamp.setInSamplerate(samplerate);
@@ -287,16 +286,16 @@ namespace dsp::demod {
         bool _rdsOut;
 
         Quadrature demod;
-        OwnedTap<complex_t> pilotFirTaps;
         filter::FIR<complex_t, complex_t> pilotFir;
         convert::RealToComplex rtoc;
         channel::FrequencyXlator xlator;
         loop::PLL pilotPLL;
         math::Delay<float> lprDelay;
         math::Delay<complex_t> lmrDelay;
-        OwnedTap<float> audioFirTaps;
-        filter::FIR<float, float> arFir;
+        // alFir owns the audio taps and arFir borrows them, so alFir is
+        // declared first and outlives it.
         filter::FIR<float, float> alFir;
+        filter::FIR<float, float> arFir;
         multirate::RationalResampler<dsp::complex_t> rdsResamp;
 
         // Scratch for the fused stages, in place of their (unused) out streams.

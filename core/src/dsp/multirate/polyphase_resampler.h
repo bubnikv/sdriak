@@ -3,6 +3,7 @@
 #include <string.h>
 #include "../types.h"
 #include "../buffer/buffer.h"
+#include "../buffer/history_buffer.h"
 #include "../stream.h"
 #include "../taps/tap.h"
 #include "polyphase_bank.h"
@@ -17,21 +18,17 @@ namespace dsp::multirate {
     public:
         PolyphaseResampler() {}
 
-        PolyphaseResampler(int interp, int decim, tap<float> taps, int maxBlock = STREAM_BUFFER_SIZE) { init(interp, decim, taps, maxBlock); }
+        PolyphaseResampler(int interp, int decim, const tap<float>& taps, int maxBlock = STREAM_BUFFER_SIZE) { init(interp, decim, taps, maxBlock); }
 
-        void init(int interp, int decim, tap<float> taps, int maxBlock = STREAM_BUFFER_SIZE) {
+        void init(int interp, int decim, const tap<float>& taps, int maxBlock = STREAM_BUFFER_SIZE) {
             _interp = interp;
             _decim = decim;
-            _taps = taps;
 
-            // Build filter bank
-            phases = buildPolyphaseBank(_interp, _taps);
+            // Build filter bank. The bank is a copy, so the taps are not kept.
+            phases = buildPolyphaseBank(_interp, taps);
 
-            // Allocate delay buffer
-            _maxBlock = maxBlock;
-            buffer.allocate(_maxBlock + 64000);
-            bufStart = &buffer[phases.tapsPerPhase - 1];
-            buffer::clear<T>(buffer, phases.tapsPerPhase - 1);
+            // Delay line: the last tapsPerPhase-1 input samples.
+            hist.init(maxBlock, phases.tapsPerPhase() - 1);
 
             _init = true;
         }
@@ -40,40 +37,35 @@ namespace dsp::multirate {
         // a value when the caller's own block bound has changed -- a resampler
         // that sits behind a decimator sees a fraction of the block the owner
         // was sized for, and the delay line is the expensive part.
-        void setRatio(int interp, int decim, tap<float>& taps, int maxBlock = -1) {
+        void setRatio(int interp, int decim, const tap<float>& taps, int maxBlock = -1) {
             assert(_init);
 
             // Build first, commit second. Committing _interp/_decim up front and
             // then throwing would leave the new phase arithmetic running against
             // the old bank, eventually indexing past it.
-            // Owned, not a bare PolyphaseBank: the buffer allocation below can
-            // throw, and a bare one would leak every phase allocation in it.
-            OwnedPolyphaseBank<float> fresh = buildPolyphaseBank(interp, taps);
+            // Held in a local first: the buffer allocation below can throw, and
+            // the old bank must survive that.
+            PolyphaseBank<float> fresh = buildPolyphaseBank(interp, taps);
 
             // Both acquisitions are strong, and both happen before anything is
             // committed: a throw here leaves the resampler on its existing bank
             // and delay line, and `fresh` is released on the way out.
             // [RATE-SIZED] maxBlock is what the stage in front of this one
             // emits, not a constant. see doc/design/buffer-size-requirements.md 2.6
-            if (maxBlock > 0 && maxBlock != _maxBlock) {
-                buffer.allocate(maxBlock + 64000);
-                _maxBlock = maxBlock;
-            }
+            // The history is discarded (the phase arithmetic restarts), and
+            // resize() reallocates only if the bound or the room changed.
+            hist.resize((maxBlock > 0) ? maxBlock : hist.maxBlock(), fresh.tapsPerPhase() - 1);
 
             _interp = interp;
             _decim = decim;
-            _taps = taps;
             phases = std::move(fresh);
 
-            // Reset buffer
-            bufStart = &buffer[phases.tapsPerPhase - 1];
             reset();
-
         }
 
         void reset() {
             assert(_init);
-            buffer::clear<T>(buffer, phases.tapsPerPhase - 1);
+            hist.clear();
             phase = 0;
             offset = 0;
         }
@@ -81,16 +73,18 @@ namespace dsp::multirate {
         inline int process(int count, const T* in, T* out) {
             int outCount = 0;
 
-            // Copy input to buffer
-            memcpy(bufStart, in, count * sizeof(T));
+            const T* window = hist.push(in, count);
 
             while (offset < count) {
                 // Do convolution
                 if constexpr (std::is_same_v<T, float>) {
-                    volk_32f_x2_dot_prod_32f(&out[outCount++], &buffer[offset], phases.phases[phase], phases.tapsPerPhase);
+                    volk_32f_x2_dot_prod_32f(&out[outCount++], &window[offset], phases.phase(phase), phases.tapsPerPhase());
                 }
-                if constexpr (std::is_same_v<T, complex_t> || std::is_same_v<T, stereo_t>) {
-                    volk_32fc_32f_dot_prod_32fc((lv_32fc_t*)&out[outCount++], (lv_32fc_t*)&buffer[offset], phases.phases[phase], phases.tapsPerPhase);
+                else if constexpr (std::is_same_v<T, complex_t> || std::is_same_v<T, stereo_t>) {
+                    volk_32fc_32f_dot_prod_32fc((lv_32fc_t*)&out[outCount++], (const lv_32fc_t*)&window[offset], phases.phase(phase), phases.tapsPerPhase());
+                }
+                else {
+                    static_assert(dependent_false_v<T>, "Unsupported sample type");
                 }
 
                 // Increment phase
@@ -104,8 +98,7 @@ namespace dsp::multirate {
             }
             offset -= count;
 
-            // Move delay
-            memmove(buffer, &buffer[count], (phases.tapsPerPhase - 1) * sizeof(T));
+            hist.advance(count);
 
             return outCount;
         }
@@ -113,15 +106,13 @@ namespace dsp::multirate {
 
     protected:
         bool _init = false;
-        int _maxBlock = 0;
         int _interp;
         int _decim;
-        tap<float> _taps;
-        OwnedPolyphaseBank<float> phases;
+        PolyphaseBank<float> phases;
         int phase = 0;
         int offset = 0;
-        buffer::Buffer<T> buffer;
-        T* bufStart = NULL;
+        // [ history: tapsPerPhase-1 | block: <= maxBlock ]
+        buffer::HistoryBuffer<T> hist;
 
     };
 }

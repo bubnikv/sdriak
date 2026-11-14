@@ -1,133 +1,95 @@
 #pragma once
-#include <vector>
+#include <assert.h>
 #include <string.h>
+#include <volk/volk.h>
 #include "../taps/tap.h"
 #include "../buffer/buffer.h"
 
 namespace dsp::multirate {
+    // Owning, move-only polyphase bank. All phases live in one aligned
+    // allocation, row after row: phase i starts at m_data + i * m_stride.
+    //
+    // m_stride is tapsPerPhase rounded up to the volk alignment, so every row
+    // starts on an aligned boundary.
     template<class T>
-    struct PolyphaseBank {
-        int phaseCount = 0;
-        int tapsPerPhase = 0;
-        T** phases = NULL;
-    };
-
-    template<class T>
-    inline void freePolyphaseBank(PolyphaseBank<T>& bank);
-
-    template<class T>
-    inline PolyphaseBank<T> buildPolyphaseBank(int phaseCount, tap<T>& taps) {
-        // Allocate bank
-        PolyphaseBank<T> pb;
-        pb.phaseCount = phaseCount;
-        pb.tapsPerPhase = (taps.size + phaseCount - 1) / phaseCount;
-        pb.phases = buffer::alloc<T*>(phaseCount);
-
-        // alloc() throws on OOM, so the table has to be null-filled before the
-        // first phase allocation: otherwise a throw part-way through the loop
-        // leaks the table plus every phase already built, and the cleanup below
-        // would walk uninitialised pointers.
-        memset(pb.phases, 0, (size_t)phaseCount * sizeof(T*));
-
-        // Allocate phases
-        try {
-            for (int i = 0; i < phaseCount; i++) {
-                pb.phases[i] = buffer::alloc<T>(pb.tapsPerPhase);
-                buffer::clear<T>(pb.phases[i], pb.tapsPerPhase);
-            }
-        }
-        catch (...) {
-            freePolyphaseBank(pb);
-            throw;
-        }
-
-        // Fill phases
-        int totTapCount = phaseCount * pb.tapsPerPhase;
-        for (int i = 0; i < totTapCount; i++) {
-            pb.phases[(phaseCount - 1) - (i % phaseCount)][i / phaseCount] = (i < taps.size) ? taps.taps[i] : 0;
-        }
-
-        // int currentTap = 0;
-        // for (int tap = 0; tap < pb.tapsPerPhase; tap++) {
-        //     for (int phase = 0; phase < phaseCount; phase++) {
-        //         if (currentTap < taps.size) {
-        //             pb.phases[(phaseCount - 1) - phase][tap] = taps.taps[currentTap++];
-        //         }
-        //         else {
-        //             pb.phases[(phaseCount - 1) - phase][tap] = 0;
-        //         }
-        //     }
-        // }
-
-        return pb;
-    }
-
-    template<class T>
-    inline void freePolyphaseBank(PolyphaseBank<T>& bank) {
-        if (!bank.phases) { return; }
-        for (int i = 0; i < bank.phaseCount; i++) {
-            if (!bank.phases[i]) { continue; }
-            buffer::free(bank.phases[i]);
-        }
-        buffer::free(bank.phases);
-        bank.phases = NULL;
-        bank.phaseCount = 0;
-        bank.tapsPerPhase = 0;
-    }
-
-    // RAII owner for a polyphase bank. Derives from PolyphaseBank<T> so every
-    // field access keeps working, and assigning a newly built bank frees the
-    // previous one -- which is what MM and PolyphaseResampler were doing by
-    // hand, in an order that leaked the bank if the following allocation threw.
-    template<class T>
-    class OwnedPolyphaseBank : public PolyphaseBank<T> {
+    class PolyphaseBank {
     public:
-        OwnedPolyphaseBank() {}
+        PolyphaseBank() = default;
 
-        OwnedPolyphaseBank(const PolyphaseBank<T>& b) {
-            this->phaseCount = b.phaseCount;
-            this->tapsPerPhase = b.tapsPerPhase;
-            this->phases = b.phases;
+        // Splits taps into phaseCount phases, the layout the polyphase
+        // resamplers and interpolators index: tap i goes to phase
+        // (phaseCount - 1) - (i % phaseCount), position i / phaseCount.
+        PolyphaseBank(int phaseCount, const tap<T>& taps) {
+            assert(phaseCount > 0);
+            const int tapsPerPhase = (taps.size() + phaseCount - 1) / phaseCount;
+            const int align = (int)(volk_get_alignment() / sizeof(T));
+            const int stride = (align > 1) ? ((tapsPerPhase + align - 1) / align) * align : tapsPerPhase;
+
+            // One allocation: it either succeeds whole or throws with nothing
+            // to clean up.
+            T* data = buffer::alloc<T>(phaseCount * stride);
+            buffer::clear<T>(data, phaseCount * stride);
+            for (unsigned int i = 0; i < taps.size(); i++)
+                data[((phaseCount - 1) - (i % phaseCount)) * stride + (i / phaseCount)] = taps[i];
+
+            m_data = data;
+            m_phaseCount = phaseCount;
+            m_tapsPerPhase = tapsPerPhase;
+            m_stride = stride;
         }
 
-        ~OwnedPolyphaseBank() { freePolyphaseBank(*this); }
+        ~PolyphaseBank() { release(); }
 
-        OwnedPolyphaseBank(const OwnedPolyphaseBank&) = delete;
-        OwnedPolyphaseBank& operator=(const OwnedPolyphaseBank&) = delete;
+        PolyphaseBank(const PolyphaseBank&) = delete;
+        PolyphaseBank& operator=(const PolyphaseBank&) = delete;
 
-        // Must be explicit: declaring the copy operations suppresses the
-        // implicit move ones, which would leave std::move() binding to the
-        // base-adopting operator= below -- a shallow copy, then a double free.
-        OwnedPolyphaseBank(OwnedPolyphaseBank&& other) noexcept {
-            this->phaseCount = other.phaseCount;
-            this->tapsPerPhase = other.tapsPerPhase;
-            this->phases = other.phases;
-            other.phaseCount = 0;
-            other.tapsPerPhase = 0;
-            other.phases = NULL;
+        PolyphaseBank(PolyphaseBank&& other) noexcept :
+            m_data(other.m_data), m_phaseCount(other.m_phaseCount),
+            m_tapsPerPhase(other.m_tapsPerPhase), m_stride(other.m_stride) {
+            other.reset();
         }
 
-        OwnedPolyphaseBank& operator=(OwnedPolyphaseBank&& other) noexcept {
+        PolyphaseBank& operator=(PolyphaseBank&& other) noexcept {
             if (this != &other) {
-                freePolyphaseBank(*this);
-                this->phaseCount = other.phaseCount;
-                this->tapsPerPhase = other.tapsPerPhase;
-                this->phases = other.phases;
-                other.phaseCount = 0;
-                other.tapsPerPhase = 0;
-                other.phases = NULL;
+                release();
+                m_data = other.m_data;
+                m_phaseCount = other.m_phaseCount;
+                m_tapsPerPhase = other.m_tapsPerPhase;
+                m_stride = other.m_stride;
+                other.reset();
             }
             return *this;
         }
 
-        OwnedPolyphaseBank& operator=(const PolyphaseBank<T>& b) {
-            if (this->phases != b.phases) {
-                freePolyphaseBank(*this);
-                this->phaseCount = b.phaseCount;
-                this->tapsPerPhase = b.tapsPerPhase;
-                this->phases = b.phases;
-            }
-            return *this;
+        const T* phase(int i) const {
+            assert(i >= 0 && i < m_phaseCount);
+            return m_data + (size_t)i * m_stride;
         }
+
+        int phaseCount() const { return m_phaseCount; }
+        int tapsPerPhase() const { return m_tapsPerPhase; }
+
+        void release() {
+            if (m_data) { buffer::free(m_data); }
+            reset();
+        }
+
+    private:
+        void reset() {
+            m_data = nullptr;
+            m_phaseCount = 0;
+            m_tapsPerPhase = 0;
+            m_stride = 0;
+        }
+
+        T* m_data = nullptr;
+        int m_phaseCount = 0;
+        int m_tapsPerPhase = 0;
+        int m_stride = 0;
     };
+
+    template<class T>
+    inline PolyphaseBank<T> buildPolyphaseBank(int phaseCount, const tap<T>& taps) {
+        return PolyphaseBank<T>(phaseCount, taps);
+    }
 }

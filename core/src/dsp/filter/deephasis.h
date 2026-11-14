@@ -21,8 +21,11 @@ namespace dsp::filter {
             if constexpr (std::is_same_v<T, float>) {
                 lastOut = 0;
             }
-            if constexpr (std::is_same_v<T, stereo_t>) {
+            else if constexpr (std::is_same_v<T, stereo_t>) {
                 lastOut = { 0, 0 };
+            }
+            else {
+                static_assert(dependent_false_v<T>, "Unsupported sample type");
             }
 
             base_type::init(in);
@@ -49,8 +52,11 @@ namespace dsp::filter {
             if constexpr (std::is_same_v<T, float>) {
                 lastOut = 0;
             }
-            if constexpr (std::is_same_v<T, stereo_t>) {
+            else if constexpr (std::is_same_v<T, stereo_t>) {
                 lastOut = { 0, 0 };
+            }
+            else {
+                static_assert(dependent_false_v<T>, "Unsupported sample type");
             }
         }
 
@@ -62,7 +68,7 @@ namespace dsp::filter {
                 }
                 lastOut = out[count - 1];
             }
-            if constexpr (std::is_same_v<T, stereo_t>) {
+            else if constexpr (std::is_same_v<T, stereo_t>) {
                 out[0].l = (alpha * in[0].l) + ((1 - alpha) * lastOut.l);
                 out[0].r = (alpha * in[0].r) + ((1 - alpha) * lastOut.r);
                 for (int i = 1; i < count; i++) {
@@ -71,6 +77,9 @@ namespace dsp::filter {
                 }
                 lastOut.l = out[count - 1].l;
                 lastOut.r = out[count - 1].r;
+            }
+            else {
+                static_assert(dependent_false_v<T>, "Unsupported sample type");
             }
             return count;
         }

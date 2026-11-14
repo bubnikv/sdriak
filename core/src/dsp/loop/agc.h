@@ -93,8 +93,11 @@ namespace dsp::loop {
                 if constexpr (std::is_same_v<T, complex_t>) {
                     inAmp = in[i].amplitude();
                 }
-                if constexpr (std::is_same_v<T, float>) {
+                else if constexpr (std::is_same_v<T, float>) {
                     inAmp = fabsf(in[i]);
+                }
+                else {
+                    static_assert(dependent_false_v<T>, "Unsupported sample type");
                 }
 
                 if (_enabled) {
@@ -115,8 +118,11 @@ namespace dsp::loop {
                             if constexpr (std::is_same_v<T, complex_t>) {
                                 lookAmp = in[j].amplitude();
                             }
-                            if constexpr (std::is_same_v<T, float>) {
+                            else if constexpr (std::is_same_v<T, float>) {
                                 lookAmp = fabsf(in[j]);
+                            }
+                            else {
+                                static_assert(dependent_false_v<T>, "Unsupported sample type");
                             }
                             if (lookAmp > maxAmp) { maxAmp = lookAmp; }
                         }

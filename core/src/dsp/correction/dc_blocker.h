@@ -17,8 +17,11 @@ namespace dsp::correction {
             if constexpr (std::is_same_v<T, float>) {
                 offset = 0.0f;
             }
-            if constexpr (std::is_same_v<T, complex_t> || std::is_same_v<T, stereo_t>) {
+            else if constexpr (std::is_same_v<T, complex_t> || std::is_same_v<T, stereo_t>) {
                 offset = { 0.0f, 0.0f };
+            }
+            else {
+                static_assert(dependent_false_v<T>, "Unsupported sample type");
             }
             base_type::init(in);
         }
@@ -44,8 +47,11 @@ namespace dsp::correction {
             if constexpr (std::is_same_v<T, float>) {
                 offset = 0.0f;
             }
-            if constexpr (std::is_same_v<T, complex_t> || std::is_same_v<T, stereo_t>) {
+            else if constexpr (std::is_same_v<T, complex_t> || std::is_same_v<T, stereo_t>) {
                 offset = { 0.0f, 0.0f };
+            }
+            else {
+                static_assert(dependent_false_v<T>, "Unsupported sample type");
             }
         }
 

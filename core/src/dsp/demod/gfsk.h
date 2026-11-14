@@ -28,8 +28,7 @@ namespace dsp::demod {
             _rrcBeta = rrcBeta;
             
             demod.init(_deviation, _samplerate);
-            rrcTaps = taps::rootRaisedCosine<float>(_rrcTapCount, _rrcBeta, _symbolrate, _samplerate);
-            rrc.init(rrcTaps);
+            rrc.init(taps::rootRaisedCosine<float>(_rrcTapCount, _rrcBeta, _symbolrate, _samplerate));
             recov.init(_samplerate / _symbolrate,  omegaGain, muGain, omegaRelLimit);
 
 
@@ -41,8 +40,7 @@ namespace dsp::demod {
             std::lock_guard<std::recursive_mutex> lck(base_type::ctrlMtx);
             dsp::block::TempStop guard(this);
             _symbolrate = symbolrate;
-            rrcTaps = taps::rootRaisedCosine<float>(_rrcTapCount, _rrcBeta, _symbolrate, _samplerate);
-            rrc.setTaps(rrcTaps);
+            rrc.setTaps(taps::rootRaisedCosine<float>(_rrcTapCount, _rrcBeta, _symbolrate, _samplerate));
             recov.setOmega(_samplerate / _symbolrate);
         }
 
@@ -52,8 +50,7 @@ namespace dsp::demod {
             dsp::block::TempStop guard(this);
             _samplerate = samplerate;
             demod.setDeviation(_deviation, _samplerate);
-            rrcTaps = taps::rootRaisedCosine<float>(_rrcTapCount, _rrcBeta, _symbolrate, _samplerate);
-            rrc.setTaps(rrcTaps);
+            rrc.setTaps(taps::rootRaisedCosine<float>(_rrcTapCount, _rrcBeta, _symbolrate, _samplerate));
             recov.setOmega(_samplerate / _symbolrate);
         }
 
@@ -70,8 +67,7 @@ namespace dsp::demod {
             dsp::block::TempStop guard(this);
             _rrcTapCount = rrcTapCount;
             _rrcBeta = rrcBeta;
-            rrcTaps = taps::rootRaisedCosine<float>(_rrcTapCount, _rrcBeta, _symbolrate, _samplerate);
-            rrc.setTaps(rrcTaps);
+            rrc.setTaps(taps::rootRaisedCosine<float>(_rrcTapCount, _rrcBeta, _symbolrate, _samplerate));
         }
 
         void setRRCTapCount(int rrcTapCount) {
@@ -145,7 +141,6 @@ namespace dsp::demod {
         double _rrcBeta;
 
         Quadrature demod;
-        OwnedTap<float> rrcTaps;
         filter::FIR<float, float> rrc;
         clock_recovery::MM<float> recov;
     };

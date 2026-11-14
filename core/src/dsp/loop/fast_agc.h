@@ -66,8 +66,11 @@ namespace dsp::loop {
                 if constexpr (std::is_same_v<T, float>) {
                     amp = fabsf(out[i]);
                 }
-                if constexpr (std::is_same_v<T, complex_t>) {
+                else if constexpr (std::is_same_v<T, complex_t>) {
                     amp = out[i].amplitude();
+                }
+                else {
+                    static_assert(dependent_false_v<T>, "Unsupported sample type");
                 }
 
                 // Update and clamp gain

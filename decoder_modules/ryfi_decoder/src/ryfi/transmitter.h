@@ -60,7 +60,6 @@ namespace ryfi {
         ConvEncoder conv;
         Framer framer;
         dsp::multirate::RationalResamplerBlock<dsp::complex_t> resamp;
-        dsp::OwnedTap<float> rrcTaps;
         dsp::filter::FIRBlock<dsp::complex_t, float> rrc;
 
         bool running = false;

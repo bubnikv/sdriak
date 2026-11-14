@@ -73,7 +73,6 @@ namespace dsp::multirate {
         // _init is still false at that point.
         void reconfigure(unsigned int ratio) {
             std::vector<std::unique_ptr<filter::DecimatingFIR<T, float>>> newFirs;
-            std::vector<OwnedTap<float>> newTaps;
             int newStageCount = 0;
 
             if (ratio > 1) {
@@ -81,7 +80,6 @@ namespace dsp::multirate {
                 decim::plan plan = decim::plans[planId];
                 newStageCount = plan.stageCount;
                 newFirs.reserve(newStageCount);
-                newTaps.reserve(newStageCount);
                 // Only the first stage sees a full block. Each one emits at
                 // most ceil(in / decimation), so sizing them all for _maxBlock
                 // -- which is what this used to do -- pays for the whole chain
@@ -93,16 +91,14 @@ namespace dsp::multirate {
                 int stageMax = _maxBlock;
                 for (int i = 0; i < newStageCount; i++) {
                     const int dec = plan.stages[i].decimation;
-                    // OwnedTap adopts the tap set immediately, so a throw from
-                    // the FIR allocation below releases it.
-                    newTaps.emplace_back(taps::fromArray<float>(plan.stages[i].tapcount, plan.stages[i].taps));
-                    newFirs.emplace_back(new filter::DecimatingFIR<T, float>(newTaps.back(), dec, stageMax));
+                    // The FIR adopts the tap set; if its allocation throws,
+                    // the temporary releases it.
+                    newFirs.emplace_back(new filter::DecimatingFIR<T, float>(taps::fromArray<float>(plan.stages[i].tapcount, plan.stages[i].taps), dec, stageMax));
                     stageMax = (stageMax + dec - 1) / dec;
                 }
             }
 
             decimFirs = std::move(newFirs);
-            decimTaps = std::move(newTaps);
             stageCount = newStageCount;
             _ratio = ratio;
         }
@@ -113,7 +109,6 @@ namespace dsp::multirate {
         }
 
         std::vector<std::unique_ptr<filter::DecimatingFIR<T, float>>> decimFirs;
-        std::vector<OwnedTap<float>> decimTaps;
         unsigned int _ratio;
         int stageCount;
     };

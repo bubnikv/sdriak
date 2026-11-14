@@ -2,6 +2,7 @@
 #include <dsp/processor.h>
 #include <utils/flog.h>
 #include <dsp/buffer/fftw.h>
+#include <dsp/buffer/history_buffer.h>
 #include "dab_phase_sym.h"
 
 namespace dab {
@@ -25,16 +26,14 @@ namespace dab {
             symbolSamps = round(samplerate * symbolLength);
             prefixSamps = round(samplerate * cyclicPrefixLength);
 
-            // Allocate and clear the delay buffer
-            delayBuf.allocate(STREAM_BUFFER_SIZE + 64000);
-            dsp::buffer::clear<dsp::complex_t>(delayBuf, symbolSamps);
+            // Delay line: the last symbolSamps samples, so each sample can be
+            // correlated with the one a symbol earlier. The input is a stream
+            // block, bounded by STREAM_BUFFER_SIZE.
+            delayBuf.init(STREAM_BUFFER_SIZE, symbolSamps);
 
             // Allocate and clear the history buffer
             histBuf.allocate(prefixSamps);
             dsp::buffer::clear<dsp::complex_t>(histBuf, prefixSamps);
-
-            // Compute the delay input addresses
-            delayBufInput = &delayBuf[symbolSamps];
 
             // Compute the correlation AGC configuration
             this->agcRate = agcRate;
@@ -54,8 +53,8 @@ namespace dab {
             int count = base_type::_in->read();
             if (count < 0) { return -1; }
 
-            // Copy the data into the normal delay buffer
-            memcpy(delayBufInput, base_type::_in->readBuf, count * sizeof(dsp::complex_t));
+            // Copy the data into the delay line
+            const dsp::complex_t* window = delayBuf.push(base_type::_in->readBuf, count);
 
             // Flush the input stream
             base_type::_in->flush();
@@ -72,8 +71,8 @@ namespace dab {
                 corr -= *slot;
 
                 // Save input value and compute the new prodct
-                dsp::complex_t val = delayBuf[i];
-                dsp::complex_t prod = val.conj()*delayBuf[i+symbolSamps];
+                dsp::complex_t val = window[i];
+                dsp::complex_t prod = val.conj()*window[i+symbolSamps];
 
                 // Add the new value to the correlation
                 *slot = prod;
@@ -115,8 +114,7 @@ namespace dab {
                 avgCorr = agcRate*rcorr + agcRateInv*avgCorr;
             }
 
-            // Move unused data
-            memmove(delayBuf, &delayBuf[count], symbolSamps * sizeof(dsp::complex_t));
+            delayBuf.advance(count);
 
             return count;
         }
@@ -128,8 +126,8 @@ namespace dab {
         int histId = 0;
         dsp::buffer::Buffer<dsp::complex_t> histBuf;
 
-        dsp::buffer::Buffer<dsp::complex_t> delayBuf;
-        dsp::complex_t* delayBufInput = NULL;
+        // history: symbolSamps + block <= STREAM_BUFFER_SIZE
+        dsp::buffer::HistoryBuffer<dsp::complex_t> delayBuf;
 
         dsp::complex_t corr = { 0.0f, 0.0f };
 

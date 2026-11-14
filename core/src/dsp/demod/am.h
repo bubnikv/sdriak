@@ -36,8 +36,7 @@ namespace dsp::demod {
             audioAgc.init(1.0, agcAttack, agcDecay, 10e6, 10.0, INFINITY);
             carrierAgcOut.allocate(STREAM_BUFFER_SIZE);
             dcBlock.init(NULL, dcBlockRate);
-            lpfTaps = taps::lowPass(bandwidth / 2.0, (bandwidth / 2.0) * 0.1, samplerate);
-            lpf.init(lpfTaps);
+            lpf.init(taps::lowPass(bandwidth / 2.0, (bandwidth / 2.0) * 0.1, samplerate));
 
             audioAgc.setEnabled(_agcMode == AGCMode::AUDIO);
 
@@ -85,8 +84,7 @@ namespace dsp::demod {
             if (bandwidth == _bandwidth) { return; }
             _bandwidth = bandwidth;
             std::lock_guard<std::mutex> lck2(lpfMtx);
-            lpfTaps = taps::lowPass(_bandwidth / 2.0, (_bandwidth / 2.0) * 0.1, _samplerate);
-            lpf.setTaps(lpfTaps);
+            lpf.setTaps(taps::lowPass(_bandwidth / 2.0, (_bandwidth / 2.0) * 0.1, _samplerate));
         }
 
         void setAGCAttack(double attack) {
@@ -138,7 +136,7 @@ namespace dsp::demod {
                     lpf.process(count, out, out);
                 }
             }
-            if constexpr (std::is_same_v<T, stereo_t>) {
+            else if constexpr (std::is_same_v<T, stereo_t>) {
                 volk_32fc_magnitude_32f(audioAgcOut, (lv_32fc_t*)in, count);
                 dcBlock.process(count, audioAgcOut, audioAgcOut);
                 if (_agcMode != AGCMode::CARRIER) {
@@ -149,6 +147,9 @@ namespace dsp::demod {
                     lpf.process(count, audioAgcOut, audioAgcOut);
                 }
                 convert::MonoToStereo::process(count, audioAgcOut, out);
+            }
+            else {
+                static_assert(dependent_false_v<T>, "Unsupported sample type");
             }
 
             return count;
@@ -176,7 +177,6 @@ namespace dsp::demod {
         loop::AGC<float> audioAgc;
         buffer::Buffer<float> audioAgcOut;         // scratch, stereo path only
         correction::DCBlocker<float> dcBlock;
-        OwnedTap<float> lpfTaps;
         filter::FIR<float, float> lpf;
         std::mutex lpfMtx;
 

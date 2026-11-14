@@ -113,8 +113,7 @@ public:
 
         ctcss.init(NULL, 50000.0);
         resamp.init(NULL, 250000.0, 48000.0);
-        hpTaps = dsp::taps::highPass(300.0, 100.0, 48000.0);
-        hpf.init(NULL, hpTaps);
+        hpf.init(NULL, dsp::taps::highPass(300.0, 100.0, 48000.0));
         deemp.init(NULL, 50e-6, 48000.0);
 
         afChain.addBlock(&ctcss, false);
@@ -616,8 +615,7 @@ private:
         resamp.setOutSamplerate(audioSampleRate);
 
         // Configure the HPF sample rate
-        hpTaps = dsp::taps::highPass(300.0, 100.0, audioSampleRate);
-        hpf.setTaps(hpTaps);
+        hpf.setTaps(dsp::taps::highPass(300.0, 100.0, audioSampleRate));
 
         // Configure deemphasis sample rate
         deemp.setSamplerate(audioSampleRate);
@@ -883,7 +881,6 @@ private:
     dsp::chain<dsp::stereo_t> afChain;
     dsp::noise_reduction::CTCSSSquelch ctcss;
     dsp::multirate::RationalResamplerBlock<dsp::stereo_t> resamp;
-    dsp::OwnedTap<float> hpTaps;
     dsp::filter::FIRBlock<dsp::stereo_t, float> hpf;
     dsp::filter::Deemphasis<dsp::stereo_t> deemp;
 

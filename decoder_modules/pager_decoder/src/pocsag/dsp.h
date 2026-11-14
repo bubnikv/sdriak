@@ -45,8 +45,7 @@ public:
         demod.init(-4500.0, samplerate);
         demodOut.allocate(_maxBlock);
         float taps[] = { 0.1f, 0.1f, 0.1f, 0.1f, 0.1f, 0.1f, 0.1f, 0.1f, 0.1f, 0.1f };
-        shape = dsp::taps::fromArray<float>(10, taps);
-        fir.init(shape, _maxBlock);
+        fir.init(dsp::taps::fromArray<float>(10, taps), _maxBlock);
         recov.init(samplerate/baudrate, 1e-4, 1.0, 0.05, 128, 8, _maxBlock);
 
         // [RATE-SIZED] Both output streams carry symbols, not samples, and
@@ -94,7 +93,6 @@ public:
 private:
     dsp::demod::Quadrature demod;
     dsp::buffer::Buffer<float> demodOut;   // scratch, in place of demod's old out stream
-    dsp::OwnedTap<float> shape;
     dsp::filter::FIR<float, float> fir;
     dsp::clock_recovery::MM<float> recov;
 

@@ -3,6 +3,8 @@
 #include <numeric>
 #include <cstdint>
 #include <cmath>
+#include <limits>
+#include <stdexcept>
 #include "../../utils/flog.h"
 #include "../processor.h"
 #include "../filter/decimating_fir.h"
@@ -31,9 +33,8 @@ namespace dsp::multirate {
             _maxBlock = maxBlock;
             
             // Dummy initialization since only used for processing
-            rtaps = taps::lowPass(0.25, 0.1, 1.0);
             decim.init(2, _maxBlock);
-            resamp.init(1, 1, rtaps, _maxBlock);
+            resamp.init(1, 1, taps::lowPass(0.25, 0.1, 1.0), _maxBlock);
 
             // Proper configuration
             reconfigure();
@@ -45,6 +46,15 @@ namespace dsp::multirate {
             assert(_init);
             decim.reset();
             resamp.reset();
+        }
+
+        // Largest block process() can emit for the maxBlock supplied to init().
+        // This is derived from the ratios the resampler actually selected, not
+        // from the requested rates: MAX_INTERP approximation can round upward
+        // or even select passthrough for a near-unity ratio.
+        int maxOutputBlock() const {
+            assert(_init);
+            return _maxOutputBlock;
         }
 
         void setInSamplerate(double inSamplerate) {
@@ -97,7 +107,7 @@ namespace dsp::multirate {
         };
 
         // Largest polyphase bank we are willing to build. The bank costs
-        // interp * tapsPerPhase coefficients in interp separate allocations,
+        // interp * tapsPerPhase coefficients (one allocation, rows padded to the SIMD alignment),
         // while tapsPerPhase -- and therefore the cost and the quality of each
         // output sample -- does not depend on interp at all. A large interp
         // therefore buys nothing, and is worth trading for a tiny rate error.
@@ -166,6 +176,15 @@ namespace dsp::multirate {
             }
         }
 
+        static int boundedOutput(int input, int interp, int decim, int extra = 0) {
+            if (input <= 0) { return input; }
+            const int64_t output = (((int64_t)input * interp) + decim - 1) / decim + extra;
+            if (output > (int64_t)(std::numeric_limits<int>::max)()) {
+                throw std::runtime_error("RationalResampler output block size exceeds INT_MAX");
+            }
+            return (int)output;
+        }
+
         void reconfigure() {
             // A non-positive rate yields interp == 0, which reaches
             // buildPolyphaseBank() as a zero phase count: a division by zero
@@ -175,6 +194,7 @@ namespace dsp::multirate {
                 flog::warn("Resampler configured with a non-positive rate ({0} -> {1}), passing through",
                            _inSamplerate, _outSamplerate);
                 mode = Mode::NONE;
+                _maxOutputBlock = _maxBlock;
                 return;
             }
 
@@ -200,6 +220,7 @@ namespace dsp::multirate {
             // mode running new phase arithmetic against an old bank indexes out
             // of bounds. mode is committed again at each exit below.
             mode = Mode::NONE;
+            _maxOutputBlock = _maxBlock;
 
             bool useDecim = (_inSamplerate > _outSamplerate && predecPower > 0);
             if (useDecim) {
@@ -239,6 +260,7 @@ namespace dsp::multirate {
 
             // If the power decimator already did all the work, don't use the resampler
             if (resampInterp == resampDecim) {
+                _maxOutputBlock = useDecim ? boundedOutput(_maxBlock, 1, predecRatio) : _maxBlock;
                 mode = useDecim ? Mode::DECIM_ONLY : Mode::NONE;
                 return;
             }
@@ -247,29 +269,35 @@ namespace dsp::multirate {
             double tapSamplerate = intSamplerate * (double)resampInterp;
             double tapBandwidth = std::min<double>(_inSamplerate, _outSamplerate) / 2.0;
             double tapTransWidth = tapBandwidth * 0.1;
-            rtaps = taps::lowPass(tapBandwidth, tapTransWidth, tapSamplerate);
-            for (int i = 0; i < rtaps.size; i++) { rtaps.taps[i] *= (float)resampInterp; }
+            // Local: the resampler builds its phase bank from it and keeps no reference.
+            tap<float> rtaps = taps::lowPass(tapBandwidth, tapTransWidth, tapSamplerate);
+            // Interpolating by N spreads the energy over N phases; restore the gain.
+            rtaps.scale((float)resampInterp);
             // The polyphase stage only ever sees what the power decimator in
             // front of it emits, so its delay line is sized for that and not
             // for the block the owner was configured with.
             // [RATE-SIZED] Exact: predecRatio is a power of two applied by
             // the decimator above, so this is its true output bound. see doc/design/buffer-size-requirements.md 2.6
-            const int resampMax = useDecim ? ((_maxBlock + predecRatio - 1) / predecRatio) : _maxBlock;
+            const int resampMax = useDecim ? boundedOutput(_maxBlock, 1, predecRatio) : _maxBlock;
+            // At an arbitrary retained phase a block can produce one sample
+            // beyond the flat ceil(input * interp / decim) ratio.
+            const int outputMax = boundedOutput(resampMax, resampInterp, resampDecim, 1);
             resamp.setRatio(resampInterp, resampDecim, rtaps, resampMax);
 
             flog::debug("[Resamp] predec: {0}, interp: {1}, decim: {2}, inacc: {3}%, taps: {4}",
-                        predecRatio, resampInterp, resampDecim, error, rtaps.size);
+                        predecRatio, resampInterp, resampDecim, error, rtaps.size());
 
+            _maxOutputBlock = outputMax;
             mode = useDecim ? Mode::BOTH : Mode::RESAMP_ONLY;
         }
         
         PowerDecimator<T> decim;
         PolyphaseResampler<T> resamp;
-        OwnedTap<float> rtaps;
         int _maxBlock = STREAM_BUFFER_SIZE;
+        int _maxOutputBlock = STREAM_BUFFER_SIZE;
         double _inSamplerate;
         double _outSamplerate;
-        Mode mode;
+        Mode mode = Mode::NONE;
     };
 
     // Threaded adapter around the kernel, for the resamplers that really are

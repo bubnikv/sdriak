@@ -34,8 +34,7 @@ namespace vor {
             amr2c.init();
             fmr2c.init();
             fmx.init(-9960, VOR_IN_SR);
-            fmfTaps = dsp::taps::fromArray(FM_TAPS_COUNT, fm_taps);
-            fmf.init(fmfTaps, _maxBlock);
+            fmf.init(dsp::taps::fromArray(FM_TAPS_COUNT, fm_taps), _maxBlock);
             fmd.init(600, VOR_IN_SR);
             amde.init(FM_TAPS_COUNT / 2, _maxBlock);
 
@@ -49,8 +48,6 @@ namespace vor {
             magOut.allocate(_maxBlock);
             amr2cOut.allocate(_maxBlock);
             fmxOut.allocate(_maxBlock);
-            fmdOut.allocate(_maxBlock);
-            fmr2cOut.allocate(_maxBlock);
 
             // The two 30 Hz detectors decimate 25:1, and everything from their
             // output onward -- including this block's own output stream -- runs
@@ -88,16 +85,18 @@ namespace vor {
             fmx.process(count, amr2cOut, fmxOut);
             fmf.process(count, fmxOut, fmxOut);
 
-            // Demodulate the FM subcarrier
-            fmd.process(count, fmxOut, fmdOut);
-            fmr2c.process(count, fmdOut, fmr2cOut);
+            // Demodulate the FM subcarrier. magOut is free once amr2c has
+            // consumed it, and fmxOut once fmd has, so the two stages
+            // ping-pong between them instead of owning buffers of their own.
+            fmd.process(count, fmxOut, magOut);
+            fmr2c.process(count, magOut, fmxOut);
 
             // Delay the AM signal by the same amount as the FM one
             amde.process(count, amr2cOut, amr2cOut);
 
             // Isolate the 30Hz component on both the AM and FM channels
             int rcount = amv.process(count, amr2cOut, amvOut);
-            fmv.process(count, fmr2cOut, fmvOut);
+            fmv.process(count, fmxOut, fmvOut);
 
             // If no data was returned, we're done for this round
             if (!rcount) { return 0; }
@@ -131,11 +130,10 @@ namespace vor {
     private:
         int _maxBlock = STREAM_BUFFER_SIZE;
         int _outMaxBlock = STREAM_BUFFER_SIZE;
-        dsp::buffer::Buffer<float> magOut;   // AM envelope, in place of a whole AM demod
+        dsp::buffer::Buffer<float> magOut;   // AM envelope, in place of a whole AM demod; later reused for the FM discriminator output
         dsp::convert::RealToComplex amr2c;
         dsp::convert::RealToComplex fmr2c;
         dsp::channel::FrequencyXlator fmx;
-        dsp::OwnedTap<float> fmfTaps;
         dsp::filter::FIR<dsp::complex_t, float> fmf;
         dsp::demod::Quadrature fmd;
         dsp::math::Delay<dsp::complex_t> amde;
@@ -144,10 +142,8 @@ namespace vor {
         dsp::buffer::Buffer<dsp::complex_t> amvOut;
         dsp::buffer::Buffer<dsp::complex_t> fmvOut;
 
-        // Scratch for the fused kernels
-        dsp::buffer::Buffer<dsp::complex_t> amr2cOut;
-        dsp::buffer::Buffer<dsp::complex_t> fmxOut;
-        dsp::buffer::Buffer<float> fmdOut;
-        dsp::buffer::Buffer<dsp::complex_t> fmr2cOut;
+        // Scratch buffers for the fused kernels (full rate, VOR_IN_SR)
+        dsp::buffer::Buffer<dsp::complex_t> amr2cOut;  // AM path, held until amv
+        dsp::buffer::Buffer<dsp::complex_t> fmxOut;    // FM path: xlate/filter, then the real-to-complex output
     };
 }

@@ -17,8 +17,9 @@ namespace dsp::multirate {
             _samplerate = samplerate;
             _rrcTapCount = rrcTapCount;
 
-            rrcTaps = taps::rootRaisedCosine<float>(_rrcTapCount, rrcBeta, _symbolrate, _samplerate);
-            resamp.init(1, 1, rrcTaps);
+            // The resampler builds its phase bank from the taps, so they are
+            // not kept.
+            resamp.init(1, 1, taps::rootRaisedCosine<float>(_rrcTapCount, rrcBeta, _symbolrate, _samplerate));
             _rrcBeta = rrcBeta;
             genTaps();
 
@@ -62,8 +63,7 @@ namespace dsp::multirate {
 
             // Configure resampler
             double tapSamplerate = _symbolrate * (double)interp;
-            rrcTaps = taps::rootRaisedCosine<float>(_rrcTapCount * interp, _rrcBeta, _symbolrate, tapSamplerate);
-            resamp.setRatio(interp, decim, rrcTaps);
+            resamp.setRatio(interp, decim, taps::rootRaisedCosine<float>(_rrcTapCount * interp, _rrcBeta, _symbolrate, tapSamplerate));
         }
 
         double _symbolrate;
@@ -71,7 +71,6 @@ namespace dsp::multirate {
         double _rrcBeta;
         int _rrcTapCount;
 
-        OwnedTap<float> rrcTaps;
         multirate::PolyphaseResampler<T> resamp;
 
     };

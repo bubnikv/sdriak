@@ -32,8 +32,7 @@ public:
         // Initialize the DSP
         agc.init(1.0, 1e6, 0.1);
         costas.init(0.005f);
-        taps = dsp::taps::bandPass<dsp::complex_t>(0, 2375, 100, 5000);
-        fir.init(taps, maxBlock);   // [RATE-SIZED]
+        fir.init(dsp::taps::bandPass<dsp::complex_t>(0, 2375, 100, 5000), maxBlock);   // [RATE-SIZED]
         double baudfreq = dsp::math::hzToRads(2375.0/2.0, 5000);
         costas2.init(0.01, 0.0, baudfreq, baudfreq - (baudfreq*0.1), baudfreq + (baudfreq*0.1));
         recov.init(5000.0 / (2375.0 / 2.0), 1e-6, 0.01, 0.01, 128, 8, maxBlock);
@@ -115,7 +114,6 @@ private:
 
     dsp::loop::FastAGC<dsp::complex_t> agc;
     dsp::loop::Costas<2> costas;
-    dsp::OwnedTap<dsp::complex_t> taps;
     dsp::filter::FIR<dsp::complex_t, dsp::complex_t> fir;
     dsp::loop::Costas<2> costas2;
     dsp::clock_recovery::MM<float> recov;

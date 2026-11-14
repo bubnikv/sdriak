@@ -89,10 +89,13 @@ namespace dsp::demod {
                 dsp::convert::ComplexToReal::process(count, xlatorOut, out);
                 agc.process(count, out, out);
             }
-            if constexpr (std::is_same_v<T, stereo_t>) {
+            else if constexpr (std::is_same_v<T, stereo_t>) {
                 dsp::convert::ComplexToReal::process(count, xlatorOut, agcOut);
                 agc.process(count, agcOut, agcOut);
                 convert::MonoToStereo::process(count, agcOut, out);
+            }
+            else {
+                static_assert(dependent_false_v<T>, "Unsupported sample type");
             }
             return count;
         }

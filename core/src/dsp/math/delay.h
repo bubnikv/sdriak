@@ -2,7 +2,7 @@
 #include <string.h>
 #include <assert.h>
 #include "../types.h"
-#include "../buffer/buffer.h"
+#include "../buffer/history_buffer.h"
 // Only for the STREAM_BUFFER_SIZE default below. When block sizes become
 // explicit (chunking), maxBlock becomes a required argument and this goes.
 #include "../stream.h"
@@ -21,47 +21,36 @@ namespace dsp::math {
 
         Delay(int delay, int maxBlock = STREAM_BUFFER_SIZE) { init(delay, maxBlock); }
 
+        // The delay line is a HistoryBuffer whose history is the delay: the
+        // output block is the first count samples of the window.
         void init(int delay, int maxBlock = STREAM_BUFFER_SIZE) {
-            _delay = delay;
-            _maxBlock = maxBlock;
-
-            buffer.allocate(_maxBlock + 64000);
-            bufStart = &buffer[_delay];
-            buffer::clear<T>(buffer, _delay);
-
+            hist.init(maxBlock, delay);
             _init = true;
         }
 
+        // Clears the delay line. Reallocates only when the new delay no
+        // longer fits; a throw leaves the old delay in place.
         void setDelay(int delay) {
             assert(_init);
-            _delay = delay;
-            bufStart = &buffer[_delay];
-            reset();
+            hist.resize(hist.maxBlock(), delay);
         }
 
         void reset() {
             assert(_init);
-            buffer::clear<T>(buffer, _delay);
+            hist.clear();
         }
 
         inline int process(int count, const T* in, T* out) {
-            // Copy data into delay buffer
-            memcpy(bufStart, in, count * sizeof(T));
-
-            // Copy data out of the delay buffer
-            memcpy(out, buffer, count * sizeof(T));
-
-            // Move end of the delay buffer to the front
-            memmove(buffer, &buffer[count], _delay * sizeof(T));
+            // in is copied in first, so in == out is fine.
+            const T* window = hist.push(in, count);
+            memcpy(out, window, count * sizeof(T));
+            hist.advance(count);
 
             return count;
         }
 
     private:
         bool _init = false;
-        int _delay = 0;
-        int _maxBlock = 0;
-        buffer::Buffer<T> buffer;
-        T* bufStart = NULL;
+        buffer::HistoryBuffer<T> hist;
     };
 }
