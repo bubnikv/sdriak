@@ -86,17 +86,14 @@ namespace dsp::demod {
             // stream member of the same name.
             this->rdsOut.setBufferSize(_rdsMaxBlock);
 
-            // Scratch for the fused stages. lprDelay, alFir, arFir, xlator and
-            // rdsResamp need none: they write into a buffer owned by an earlier
-            // stage, or into the caller's RDS output.
+            // Scratch for the fused stages. Every stage that can runs in place
+            // on a buffer owned by an earlier one; see process() for who holds
+            // what when.
             demodOut.allocate(_maxBlock);
             rtocOut.allocate(_maxBlock);
-            pilotFirOut.allocate(_maxBlock);
-            pilotPLLOut.allocate(_maxBlock);
-            lmrDelayOut.allocate(_maxBlock);
+            pilotOut.allocate(_maxBlock);
             lmr.allocate(_maxBlock);
             l.allocate(_maxBlock);
-            r.allocate(_maxBlock);
 
             base_type::init(in);
         }
@@ -190,40 +187,51 @@ namespace dsp::demod {
             // Demodulate
             demod.process(count, in, demodOut);
             if (_stereo) {
+                // Two complex buffers carry the whole stereo path:
+                //   rtocOut  -- the MPX as complex, later delayed and mixed
+                //               down in place into L-R
+                //   pilotOut -- first the RDS branch's translated copy, then
+                //               the filtered pilot and the PLL reference
+                // The RDS branch runs first so that rtocOut is still the
+                // undelayed MPX and pilotOut is still free. The stages keep
+                // their own state, so the order within a block changes nothing.
+
                 // Convert to complex
                 rtoc.process(count, demodOut, rtocOut);
-
-                // Filter out pilot and run through PLL
-                pilotFir.process(count, rtocOut, pilotFirOut);
-                pilotPLL.process(count, pilotFirOut, pilotPLLOut);
-
-                // Delay
-                lprDelay.process(count, demodOut, demodOut);
-                lmrDelay.process(count, rtocOut, lmrDelayOut);
-
-                // conjugate PLL output to down convert twice the L-R signal
-                math::Conjugate::process(count, pilotPLLOut, pilotPLLOut);
-                math::Multiply<dsp::complex_t>::process(count, lmrDelayOut, pilotPLLOut, lmrDelayOut);
-                math::Multiply<dsp::complex_t>::process(count, lmrDelayOut, pilotPLLOut, lmrDelayOut);
 
                 // Do RDS demod
                 if (_rdsOut) {
                     // Translate to 0Hz
-                    xlator.process(count, rtocOut, rtocOut);
+                    xlator.process(count, rtocOut, pilotOut);
 
                     // Resample to the output samplerate
-                    rdsOutCount = rdsResamp.process(count, rtocOut, rdsout);
+                    rdsOutCount = rdsResamp.process(count, pilotOut, rdsout);
                 }
 
+                // Filter out pilot and run through PLL
+                pilotFir.process(count, rtocOut, pilotOut);
+                pilotPLL.process(count, pilotOut, pilotOut);
+
+                // Delay
+                lprDelay.process(count, demodOut, demodOut);
+                lmrDelay.process(count, rtocOut, rtocOut);
+
+                // conjugate PLL output to down convert twice the L-R signal
+                math::Conjugate::process(count, pilotOut, pilotOut);
+                math::Multiply<dsp::complex_t>::process(count, rtocOut, pilotOut, rtocOut);
+                math::Multiply<dsp::complex_t>::process(count, rtocOut, pilotOut, rtocOut);
+
                 // Convert output back to real for further processing
-                convert::ComplexToReal::process(count, lmrDelayOut, lmr);
+                convert::ComplexToReal::process(count, rtocOut, lmr);
 
                 // Amplify by 2x
                 volk_32f_s32f_multiply_32f(lmr, lmr, 2.0f, count);
 
-                // Do L = (L+R) + (L-R), R = (L+R) - (L-R)
+                // Do L = (L+R) + (L-R), R = (L+R) - (L-R). R overwrites L-R,
+                // which is no longer needed once L has been formed.
                 math::Add<float>::process(count, demodOut, lmr, l);
-                math::Subtract<float>::process(count, demodOut, lmr, r);
+                math::Subtract<float>::process(count, demodOut, lmr, lmr);
+                float* r = lmr;
 
                 // Filter if needed
                 if (_lowPass) {
@@ -300,14 +308,11 @@ namespace dsp::demod {
 
         // Scratch for the fused stages, in place of their (unused) out streams.
         buffer::Buffer<float> demodOut;
-        buffer::Buffer<complex_t> rtocOut;
-        buffer::Buffer<complex_t> pilotFirOut;
-        buffer::Buffer<complex_t> pilotPLLOut;
-        buffer::Buffer<complex_t> lmrDelayOut;
+        buffer::Buffer<complex_t> rtocOut;   // MPX as complex, then L-R in place
+        buffer::Buffer<complex_t> pilotOut;  // RDS translate, then pilot / PLL reference
 
-        buffer::Buffer<float> lmr;
+        buffer::Buffer<float> lmr;           // L-R, then R in place
         buffer::Buffer<float> l;
-        buffer::Buffer<float> r;
         
     };
 }

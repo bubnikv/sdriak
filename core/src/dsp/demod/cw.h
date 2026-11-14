@@ -28,12 +28,15 @@ namespace dsp::demod {
             _samplerate = samplerate;
             
             xlator.init(tone, samplerate);
-            xlatorOut.allocate(STREAM_BUFFER_SIZE);
             agc.init(1.0, agcAttack, agcDecay, 10e6, 10.0, INFINITY);
 
-            // Only the stereo path needs an AGC scratch buffer; the float
-            // path works directly in the caller's output.
-            if constexpr (std::is_same_v<T, stereo_t>) {
+            // The float path needs a complex scratch for the translator; the
+            // stereo path translates into the caller's output instead (see
+            // process()) and only needs the mono AGC scratch.
+            if constexpr (std::is_same_v<T, float>) {
+                xlatorOut.allocate(STREAM_BUFFER_SIZE);
+            }
+            else if constexpr (std::is_same_v<T, stereo_t>) {
                 agcOut.allocate(STREAM_BUFFER_SIZE);
             }
 
@@ -84,13 +87,27 @@ namespace dsp::demod {
         }
 
         inline int process(int count, const complex_t* in, T* out) {
-            xlator.process(count, in, xlatorOut);
             if constexpr (std::is_same_v<T, float>) {
+                xlator.process(count, in, xlatorOut);
                 dsp::convert::ComplexToReal::process(count, xlatorOut, out);
                 agc.process(count, out, out);
             }
             else if constexpr (std::is_same_v<T, stereo_t>) {
-                dsp::convert::ComplexToReal::process(count, xlatorOut, agcOut);
+                // `out` holds `count` stereo samples, which is exactly the room
+                // `count` complex samples need, and nothing else writes it until
+                // MonoToStereo at the end. So the translator borrows it as scratch.
+                // No sample is read or written through complex_t here: the
+                // translator, ComplexToReal and MonoToStereo all touch this
+                // memory only inside VOLK, as lv_32fc_t, the same way
+                // MonoToStereo has always written the stereo output. Keep it
+                // that way: a plain C++ loop over `xlated` would break strict
+                // aliasing.
+                static_assert(sizeof(stereo_t) == sizeof(complex_t) && alignof(stereo_t) == alignof(complex_t),
+                              "CW borrows the stereo output as complex scratch");
+                complex_t* xlated = reinterpret_cast<complex_t*>(out);
+
+                xlator.process(count, in, xlated);
+                dsp::convert::ComplexToReal::process(count, xlated, agcOut);
                 agc.process(count, agcOut, agcOut);
                 convert::MonoToStereo::process(count, agcOut, out);
             }
@@ -116,7 +133,7 @@ namespace dsp::demod {
         double _samplerate;
 
         dsp::channel::FrequencyXlator xlator;
-        buffer::Buffer<complex_t> xlatorOut;   // scratch, in place of xlator's old out stream
+        buffer::Buffer<complex_t> xlatorOut;   // scratch, float path only
         dsp::loop::AGC<float> agc;
         buffer::Buffer<float> agcOut;   // scratch, stereo path only
 

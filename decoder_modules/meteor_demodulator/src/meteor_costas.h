@@ -19,6 +19,7 @@ namespace dsp::loop {
             _broken = enabled;
         }
 
+        // IN-PLACE: safe (in == out).
         inline int process(int count, complex_t* in, complex_t* out) {
             for (int i = 0; i < count; i++) {
                 out[i] = in[i] * math::phasor(-pcl.phase);

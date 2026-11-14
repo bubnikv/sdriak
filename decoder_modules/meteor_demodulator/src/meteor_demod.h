@@ -131,6 +131,7 @@ namespace dsp::demod {
             recov.reset();
         }
 
+        // IN-PLACE: safe (in == out).
         inline int process(int count, const complex_t* in, complex_t* out) {
             rrc.process(count, in, out);
             agc.process(count, out, out);

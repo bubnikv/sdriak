@@ -34,7 +34,6 @@ namespace dsp::demod {
 
             carrierAgc.init(1.0, agcAttack, agcDecay, 10e6, 10.0, INFINITY);
             audioAgc.init(1.0, agcAttack, agcDecay, 10e6, 10.0, INFINITY);
-            carrierAgcOut.allocate(STREAM_BUFFER_SIZE);
             dcBlock.init(NULL, dcBlockRate);
             lpf.init(taps::lowPass(bandwidth / 2.0, (bandwidth / 2.0) * 0.1, samplerate));
 
@@ -118,15 +117,19 @@ namespace dsp::demod {
             dcBlock.reset();
         }
 
+        // The carrier AGC runs on the envelope rather than on the complex IQ.
+        // Its gain is computed from |in[i]| either way, and |in[i] * g| equals
+        // |in[i]| * g, so scaling the magnitudes gives the same samples (up to
+        // float rounding) without a complex-sized scratch buffer. The
+        // equivalence holds for finite, normalized IQ. If |in[i]| overflows
+        // to inf, the old path output 0 and the new one outputs NaN, but
+        // both leave the AGC permanently broken until reset().
         int process(int count, complex_t* in, T* out) {
-            // Apply carrier AGC if needed
-            if (_agcMode == AGCMode::CARRIER) {
-                carrierAgc.process(count, in, carrierAgcOut);
-                in = carrierAgcOut;
-            }
-
             if constexpr (std::is_same_v<T, float>) {
                 volk_32fc_magnitude_32f(out, (lv_32fc_t*)in, count);
+                if (_agcMode == AGCMode::CARRIER) {
+                    carrierAgc.process(count, out, out);
+                }
                 dcBlock.process(count, out, out);
                 if (_agcMode != AGCMode::CARRIER) {
                     audioAgc.process(count, out, out);
@@ -138,6 +141,9 @@ namespace dsp::demod {
             }
             else if constexpr (std::is_same_v<T, stereo_t>) {
                 volk_32fc_magnitude_32f(audioAgcOut, (lv_32fc_t*)in, count);
+                if (_agcMode == AGCMode::CARRIER) {
+                    carrierAgc.process(count, audioAgcOut, audioAgcOut);
+                }
                 dcBlock.process(count, audioAgcOut, audioAgcOut);
                 if (_agcMode != AGCMode::CARRIER) {
                     audioAgc.process(count, audioAgcOut, audioAgcOut);
@@ -172,8 +178,7 @@ namespace dsp::demod {
         double _samplerate;
         double _bandwidth;
 
-        loop::AGC<complex_t> carrierAgc;
-        buffer::Buffer<complex_t> carrierAgcOut;   // scratch, in place of its old out stream
+        loop::AGC<float> carrierAgc;               // on the envelope, before the DC block
         loop::AGC<float> audioAgc;
         buffer::Buffer<float> audioAgcOut;         // scratch, stereo path only
         correction::DCBlocker<float> dcBlock;
