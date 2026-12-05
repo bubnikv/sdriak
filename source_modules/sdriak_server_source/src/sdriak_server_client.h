@@ -5,11 +5,13 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <utils/latest_value.h>
 #include <queue>
 #include <server_protocol.h>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <condition_variable>
 #include <string>
 #include <vector>
@@ -26,7 +28,7 @@ namespace server {
 
     void deriveAuthKey(const std::string& password, AuthKey& authKey);
 
-    // One-shot ACK rendezvous between the GUI thread and the network worker.
+    // One-shot ACK rendezvous between a command owner and the receive worker.
     // The worker copies the ACK payload into the waiter, so the waiter stays
     // valid on its own: notify() never blocks and the worker never has to
     // pause to keep its receive buffer intact for the awaiting thread.
@@ -107,24 +109,49 @@ namespace server {
         Client(std::shared_ptr<net::Socket> sock, dsp::stream<dsp::complex_t>* out, const AuthKey& authKey, const std::atomic<bool>* cancellation = nullptr);
         ~Client();
 
-        void showMenu();
+        struct MenuAction {
+            std::string id;
+            SmGui::DrawListElem value;
+            bool syncRequired = false;
+        };
+        std::optional<MenuAction> drawMenu(bool waitingForSync);
+        bool takeMenuInvalidation() { return menuInvalidated.exchange(false); }
 
-        void setFrequency(double freq);
-        double getSampleRate();
+        // Control worker only. There is at most one outstanding request for
+        // each ACK command because the wire protocol has no request IDs.
+        std::shared_ptr<PacketWaiter> sendFrequency(double freq);
+        std::shared_ptr<PacketWaiter> sendMenuAction(MenuAction action);
+        std::shared_ptr<PacketWaiter> requestMenu();
+        bool applyMenu(const std::vector<uint8_t>& payload);
 
         void setSampleType(dsp::compression::PCMType type);
         void setCompression(bool enabled);
         void setRxPrebufferMsec(int msec);
         int getRxPrebufferPercent();
 
-        void start();
-        void stop();
+        void prepareStream();
+        void startStream();
+        void stopStream();
+        uint64_t iqBlocks() const { return receivedIq.load(); }
+        const std::string* upstreamError() const { return hasUpstreamError ? &upstreamErrorMessage : nullptr; }
 
-        // GUI thread only. Apply the server-pushed state (samplerate, tuning
-        // limits) cached by the network worker. With force, re-apply even if
-        // nothing new arrived — used on re-selection, when another local
-        // source may have overwritten the samplerate or limits.
-        void syncRemoteState(bool force = false);
+        struct TuningLimits {
+            double minimum;
+            double maximum;
+
+            bool operator==(const TuningLimits& other) const {
+                return minimum == other.minimum && maximum == other.maximum;
+            }
+        };
+
+        struct RemoteState {
+            double sampleRate = 1000000.0;
+            std::optional<TuningLimits> limits;
+        };
+        using StateRead = LatestValue<RemoteState>::Read;
+
+        // The source owner consumes snapshots and applies them to its graph.
+        StateRead pollRemoteState(RemoteState& state) { return pendingState.poll(state); }
 
         void close();
         bool isOpen();
@@ -141,16 +168,17 @@ namespace server {
     private:
         void init(std::shared_ptr<net::Socket> sock, dsp::stream<dsp::complex_t>* out, const AuthKey* authKey, const std::atomic<bool>* cancellation);
         void worker();
+        bool publishIq(size_t size);
         void applyRxPrebufferModeLocked(bool resetBuffer);
 
         int hello(const AuthKey* authKey, const std::atomic<bool>* cancellation);
         int authenticate(const AuthKey& authKey, const std::atomic<bool>* cancellation);
         int getUI(const std::atomic<bool>* cancellation = nullptr);
 
-        void sendPacketLocked(PacketType type, int len);
-        void sendCommandLocked(Command cmd, int len);
+        bool sendPacketLocked(PacketType type, int len);
+        bool sendCommandLocked(Command cmd, int len);
         void sendCommandAckLocked(Command cmd, int len);
-        void sendCommand(Command cmd, int len);
+        bool sendCommand(Command cmd, int len);
         void sendCommandAck(Command cmd, int len);
 
         std::shared_ptr<PacketWaiter> awaitCommandAck(Command cmd);
@@ -194,30 +222,31 @@ namespace server {
         uint8_t* s_cmd_data = NULL;
         std::mutex sendMtx;
 
-        SmGui::DrawList dl;
-        std::mutex dlMtx;
+        SmGui::DrawList displayedMenu;
+        LatestValue<SmGui::DrawList> pendingMenu;
+        std::atomic<bool> menuInvalidated{false};
 
         std::unique_ptr<ZSTD_DCtx, ZstdDCtxDeleter> dctx;
 
         std::thread workerThread;
+        std::atomic<bool> acceptIq{false};
+        std::atomic<uint64_t> receivedIq{0};
+        std::atomic<bool> hasUpstreamError{false};
+        std::string upstreamErrorMessage;
 
-        // Server-pushed state: the network worker only caches it here; the
-        // GUI thread applies it via syncRemoteState().
-        std::mutex pushedStateMtx;
+        // The receiver assembles a complete record from the wire updates.
+        RemoteState receivedState;
+        LatestValue<RemoteState> pendingState;
+        // Rate changes from the receive worker and playback changes from
+        // the control worker share the link; neither holds the mailbox lock.
+        std::mutex bufferMtx;
         // Upper bounds on server-pushed rate and user prebuffer duration.
         // Their product bounds the prebuffer ring (about 1.1 x 64 M complex
         // samples, ~560 MB, at both limits). 64 MS/s at 8-bit IQ already
         // saturates a gigabit link.
         static constexpr double MAX_SERVER_SAMPLERATE = 64e6;
         static constexpr int MAX_RX_PREBUFFER_MSEC = 1000;
-        double currentSampleRate = 1000000.0;
         int rxPrebufferMsec = 100;
-        // Remote tuning limits (native domain), last received from the server.
-        bool remoteTuningLimitsEnabled = false;
-        double remoteTuningLimitMin = 0.0;
-        double remoteTuningLimitMax = 0.0;
-        std::atomic<bool> samplerateDirty{false};
-        std::atomic<bool> tuningLimitsDirty{false};
     };
 
     // timeoutMS bounds DNS resolution and the TCP connect (NO_TIMEOUT for the

@@ -1,4 +1,4 @@
-#include "sdriak_server_client.h"
+#include "sdriak_server_session.h"
 #include <imgui.h>
 #include <utils/flog.h>
 #include <module.h>
@@ -9,7 +9,6 @@
 #include <config.h>
 #include <gui/widgets/stepped_slider.h>
 #include <utils/optionlist.h>
-#include <utils/async_connector.h>
 #include <gui/dialogs/dialog_box.h>
 #include <gui/remote/recent.h>
 #include <gui/remote/tcp_probe.h>
@@ -17,7 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
-#include <cstring>
+#include <cmath>
 
 #define CONCAT(a, b) ((std::string(a) + b).c_str())
 
@@ -60,23 +59,18 @@ public:
         handler.startHandler = start;
         handler.stopHandler = stop;
         handler.tuneHandler = tune;
-        handler.stream = &stream;
+        handler.uiTickHandler = uiTick;
+        handler.stream = stream.get();
 
         // Load config
         {
             auto configAccess = config.read();
             std::string hostStr;
-            if (configAccess.tryGet("hostname", hostStr)) { strcpy(hostname, hostStr.c_str()); }
+            if (configAccess.tryGet("hostname", hostStr)) { std::snprintf(hostname, sizeof hostname, "%s", hostStr.c_str()); }
             configAccess.tryGet("port", port);
             configAccess.tryGet("viaProxy", viaProxy);
         }
         loadPasswordForServer();
-
-        // Per-frame GUI-thread pump for server-pushed state (samplerate,
-        // tuning limits) cached by the client's network worker. Bound in
-        // menuSelected, unbound in menuDeselected.
-        frameDrawHandler.ctx = this;
-        frameDrawHandler.handler = frameDraw;
 
         sigpath::sourceManager.registerSource("SDRIAK Server", &handler);
 
@@ -91,7 +85,7 @@ public:
             };
             remoteHandler.connect = [this](const remote::RemoteEntry& entry) { connectRemote(entry); };
             remoteHandler.connectBlockedReason = [this] {
-                return connector.connecting() ? "Wait for the current connection attempt" : "";
+                return connecting() ? "Wait for the current connection attempt" : "";
             };
             sigpath::remoteRegistry.registerHandler(remoteHandler);
         }
@@ -100,12 +94,9 @@ public:
     ~SDRIAKServerSourceModule() {
         // Server mode: the constructor returned before registering.
         if (core::args["server"].b()) { return; }
-        // If still selected, unregisterSource fires menuDeselected, which
-        // unbinds frameDrawHandler.
-        stop(this);
-        // Stop the connect worker before members it uses are destroyed.
-        connector.shutdown();
-        if (!core::args["server"].b()) { sigpath::remoteRegistry.unregisterHandler(remote::RemoteKind::SDRIAKServer); }
+        if (running) { gui::mainWindow.setPlayState(false); }
+        retireSession();
+        sigpath::remoteRegistry.unregisterHandler(remote::RemoteKind::SDRIAKServer);
         sigpath::sourceManager.unregisterSource("SDRIAK Server");
     }
 
@@ -116,6 +107,7 @@ public:
     }
 
     void disable() {
+        if (running) { gui::mainWindow.setPlayState(false); }
         enabled = false;
     }
 
@@ -139,87 +131,84 @@ private:
     }
 
     static void menuSelected(void* ctx) {
-        SDRIAKServerSourceModule* _this = (SDRIAKServerSourceModule*)ctx;
-        // Select/deselect only ever runs on the GUI thread, outside
-        // onFrameDraw.emit() (source combo, startup, module unregister), so
-        // mutating the handler list here is safe. SourceManager strictly
-        // pairs the two calls, keeping bind/unbind balanced.
-        gui::mainWindow.onFrameDraw.bindHandler(&_this->frameDrawHandler);
-        if (_this->client) {
-            // Force re-apply of samplerate and tuning limits; another local
-            // source may have overwritten them while it was selected.
-            _this->client->syncRemoteState(true);
+        auto& source = *static_cast<SDRIAKServerSourceModule*>(ctx);
+        if (source.connected()) {
+            source.remoteStateNeedsApply = true;
+            source.applyRemoteState();
         }
-        gui::mainWindow.playButtonLocked = !(_this->client && _this->client->isOpen());
-        flog::info("SDRIAKServerSourceModule '{0}': Menu Select!", _this->name);
+        gui::mainWindow.playButtonLocked = !source.connected();
     }
 
     static void menuDeselected(void* ctx) {
-        SDRIAKServerSourceModule* _this = (SDRIAKServerSourceModule*)ctx;
-        _this->connector.cancel();
-        gui::mainWindow.onFrameDraw.unbindHandler(&_this->frameDrawHandler);
+        auto& source = *static_cast<SDRIAKServerSourceModule*>(ctx);
+        if (source.connecting()) { source.retireSession(); }
         gui::mainWindow.playButtonLocked = false;
-        // Release the remote limits so they don't leak into the next source.
         sigpath::sourceManager.clearTuningLimits();
-        flog::info("SDRIAKServerSourceModule '{0}': Menu Deselect!", _this->name);
     }
 
-    static void frameDraw(MainWindow::FrameDrawArgs, void* ctx) {
-        SDRIAKServerSourceModule* _this = (SDRIAKServerSourceModule*)ctx;
-        // Only bound while this source is selected, so this can't stomp
-        // another source's samplerate or tuning limits.
-        if (_this->connected()) {
-            _this->client->syncRemoteState();
+    static void uiTick(void* ctx) {
+        static_cast<SDRIAKServerSourceModule*>(ctx)->serviceConnection();
+    }
+
+    void serviceConnection() {
+        if (session) {
+            if (const auto* error = session->error()) { connectionFailed(*error); return; }
+            if (client && !client->isOpen()) {
+                const auto* upstreamError = client->upstreamError();
+                connectionFailed(upstreamError ? *upstreamError : "Disconnected from the SDRIAK server");
+                return;
+            }
+            if (!client) {
+                if (auto* connectedClient = session->client()) {
+                    client = connectedClient;
+                    deviceInit();
+                    remoteStateNeedsApply = true;
+                    remote::recordRecent(remote::manualEntry(remote::RemoteKind::SDRIAKServer, {"tcp", hostname, port, ""}));
+                }
+            }
         }
+        gui::mainWindow.playButtonLocked = !connected();
+        if (!connected()) {
+            if (running && !session) { connectionFailed(connectionError); }
+            return;
+        }
+        // A pending rate must reach the local graph before new playback.
+        if (!applyRemoteState()) { return; }
+        if (!running) { return; }
+        const double frequency = freq.load();
+        if (!playRequest) { playRequest = session->play(frequency); }
+        else { session->tune(frequency); }
+        if (session->receivedFirstIq(playRequest)) { gui::mainWindow.confirmPlaybackStarted(); }
     }
 
     static void start(void* ctx) {
-        SDRIAKServerSourceModule* _this = (SDRIAKServerSourceModule*)ctx;
-        if (_this->running) { return; }
-
-        // Try to connect if not already connected (Play button is locked anyway so not sure why I put this here)
-        if (!_this->connected()) {
-            _this->tryConnect();
-            if (!_this->connected()) { return; }
-        }
-
-        // Set configuration
-        _this->client->setFrequency(_this->freq);
-        _this->client->start();
-
-        _this->running = true;
-        flog::info("SDRIAKServerSourceModule '{0}': Start!", _this->name);
+        auto& source = *static_cast<SDRIAKServerSourceModule*>(ctx);
+        if (source.running) { return; }
+        source.running = true;
+        gui::mainWindow.deferPlaybackStart();
+        if (!source.session) { source.tryConnect(); }
     }
 
     static void stop(void* ctx) {
-        SDRIAKServerSourceModule* _this = (SDRIAKServerSourceModule*)ctx;
-        if (!_this->running) { return; }
-
-        if (_this->connected()) { _this->client->stop(); }
-
-        _this->running = false;
-        flog::info("SDRIAKServerSourceModule '{0}': Stop!", _this->name);
+        auto& source = *static_cast<SDRIAKServerSourceModule*>(ctx);
+        if (!source.running) { return; }
+        source.running = false;
+        source.playRequest = 0;
+        if (source.connecting()) { source.retireSession(); }
+        else if (source.session) { source.session->stop(); }
     }
 
     static void tune(double freq, void* ctx) {
-        SDRIAKServerSourceModule* _this = (SDRIAKServerSourceModule*)ctx;
-        if (_this->running && _this->connected()) {
-            _this->client->setFrequency(freq);
-        }
-        _this->freq = freq;
-        flog::info("SDRIAKServerSourceModule '{0}': Tune: {1}!", _this->name, freq);
+        if (std::isfinite(freq)) { static_cast<SDRIAKServerSourceModule*>(ctx)->freq = freq; }
     }
 
     static void menuHandler(void* ctx) {
         SDRIAKServerSourceModule* _this = (SDRIAKServerSourceModule*)ctx;
 
-        _this->pollConnection();
-
         float menuWidth = ImGui::GetContentRegionAvail().x;
 
         bool connected = _this->connected();
-        const bool connecting = _this->connector.connecting();
-        gui::mainWindow.playButtonLocked = !connected;
+        const bool connecting = _this->connecting();
 
         ImGui::GenericDialog("##sdrpp_srv_src_err_dialog", _this->serverBusy, GENERIC_DIALOG_BUTTONS_OK, [=](){
             ImGui::TextUnformatted("This server is already in use.");
@@ -261,24 +250,25 @@ private:
             _this->tryConnect();
         }
         else if (connected && ImGui::Button("Disconnect##sdrpp_srv_source", ImVec2(menuWidth, 0))) {
-            _this->client->close();
+            _this->retireSession();
         }
         if (connecting) { style::endDisabled(); }
         if (_this->running) { style::endDisabled(); }
 
 
+        connected = _this->connected();
         if (connected) {
             ImGui::LeftLabel("Sample type");
             ImGui::FillWidth();
             if (ImGui::Combo("##sdrpp_srv_source_samp_type", &_this->sampleTypeId, _this->sampleTypeList.txt)) {
-                _this->client->setSampleType(_this->sampleTypeList[_this->sampleTypeId]);
+                _this->submitOptions();
 
                 // Save config
                 config.edit().section("servers", _this->devConfName).set("sampleType", _this->sampleTypeList.key(_this->sampleTypeId));
             }
             
             if (ImGui::Checkbox("Compression", &_this->compression)) {
-                _this->client->setCompression(_this->compression);
+                _this->submitOptions();
 
                 // Save config
                 config.edit().section("servers", _this->devConfName).set("compression", _this->compression);
@@ -288,7 +278,7 @@ private:
             ImGui::FillWidth();
             if (ImGui::Combo("##sdrpp_srv_source_rx_prebuf", &_this->rxPrebufferId, _this->prebufferList.txt)) {
                 int prebufferMsec = _this->prebufferList[_this->rxPrebufferId];
-                _this->client->setRxPrebufferMsec(prebufferMsec);
+                _this->submitOptions();
                 config.edit().section("servers", _this->devConfName).set("rxPrebuffer", prebufferMsec);
             }
 
@@ -306,7 +296,7 @@ private:
 
             ImGui::TextUnformatted("Status:");
             ImGui::SameLine();
-            int bufferPercent = _this->client->getRxPrebufferPercent();
+            int bufferPercent = _this->session->bufferPercent();
             if (bufferPercent >= 0) {
                 ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "Connected (%.3f Mbit/s, %d%% buffer)", _this->datarate, bufferPercent);
             }
@@ -317,25 +307,69 @@ private:
 
             ImGui::CollapsingHeader("Source [REMOTE]", ImGuiTreeNodeFlags_DefaultOpen);
 
-            _this->client->showMenu();
+            const bool busy = _this->session->remoteMenuBusy();
+            auto action = _this->client->drawMenu(busy);
+            if (action) { _this->menuQueueFull = !_this->session->queueMenuAction(std::move(*action)); }
+            if (_this->menuQueueFull) { ImGui::TextUnformatted("Remote menu busy. Try the action again."); }
         }
         else {
             ImGui::TextUnformatted("Status:");
             ImGui::SameLine();
             ImGui::TextUnformatted(connecting ? "Connecting..." : "Not connected (--.--- Mbit/s)");
-            if (!connecting && !_this->connector.lastError().empty()) {
-                ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "Connection failed: %s", _this->connector.lastError().c_str());
+            if (!connecting && !_this->connectionError.empty()) {
+                ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "Connection failed: %s", _this->connectionError.c_str());
             }
         }
     }
 
-    bool connected() {
-        return client && client->isOpen();
+    bool connected() const { return client && client->isOpen(); }
+    bool connecting() const { return session && !client; }
+
+    bool applyRemoteState() {
+        auto latest = remoteState;
+        const auto read = client->pollRemoteState(latest);
+        if (read == server::Client::StateRead::Busy) { return false; }
+        if (read == server::Client::StateRead::Empty && !remoteStateNeedsApply) { return true; }
+
+        if (remoteStateNeedsApply || latest.sampleRate != remoteState.sampleRate) {
+            core::setInputSampleRate(latest.sampleRate);
+        }
+        if (remoteStateNeedsApply || !(latest.limits == remoteState.limits)) {
+            if (latest.limits) {
+                // SourceManager converts the native span to the local tuning domain.
+                sigpath::sourceManager.setTuningLimits(latest.limits->minimum, latest.limits->maximum);
+            } else {
+                sigpath::sourceManager.clearTuningLimits();
+            }
+        }
+        remoteState = latest;
+        remoteStateNeedsApply = false;
+        return true;
+    }
+
+    void retireSession() {
+        client = nullptr;
+        remoteState = {};
+        remoteStateNeedsApply = false;
+        if (session) { session->retire(); session.reset(); }
+        playRequest = 0;
+        menuQueueFull = false;
+    }
+
+    void connectionFailed(std::string error) {
+        if (error.empty()) { error = "Could not connect to the SDRIAK server"; }
+        if (running) { gui::mainWindow.reportPlaybackFailure(error); }
+        retireSession();
+        connectionError = std::move(error);
+        serverBusy = connectionError == "Server busy";
+        authFailed = connectionError == "Authentication failed";
+        gui::mainWindow.playButtonLocked = true;
     }
 
     // The remote browser's Connect: the browser has selected this source.
     void connectRemote(const remote::RemoteEntry& entry) {
-        if (client && client->isOpen()) { client->close(); }
+        if (running) { gui::mainWindow.setPlayState(false); }
+        retireSession();
         std::snprintf(hostname, sizeof hostname, "%s", entry.target.host.c_str());
         port = entry.target.port;
         {
@@ -348,69 +382,23 @@ private:
     }
 
     void tryConnect() {
-        if (connector.connecting()) { return; }
-
+        if (connecting()) { return; }
+        retireSession();
+        connectionError.clear();
         if (port <= 0 || port > 65535) {
-            connector.setError("Port must be between 1 and 65535");
+            connectionError = "Port must be between 1 and 65535";
             return;
-        }
-
-        if (client) {
-            client->close();
-            client.reset();
         }
         serverBusy = false;
         authFailed = false;
-
-        const std::string host = hostname;
-        const int targetPort = port;
-        auto authKey = std::make_shared<server::AuthKey>();
-        const bool useAuth = savedAuthKeyValid || password[0] != 0;
-        if (savedAuthKeyValid) {
-            *authKey = savedAuthKey;
-        }
-        else if (useAuth) {
-            server::deriveAuthKey(std::string(password), *authKey);
-        }
-
-        const bool throughProxy = viaProxy;
-        connector.begin([this, host, targetPort, authKey, useAuth, throughProxy]() {
-            // Zero the key however the factory exits.
-            struct KeyGuard {
-                std::shared_ptr<server::AuthKey> key;
-                ~KeyGuard() { std::fill(key->begin(), key->end(), 0); }
-            } keyGuard{ authKey };
-
-            return useAuth
-                ? server::connect(host, targetPort, &stream, *authKey, 3000, connector.cancelToken(), throughProxy)
-                : server::connect(host, targetPort, &stream, std::string(), 3000, connector.cancelToken(), throughProxy);
-        });
-    }
-
-    void pollConnection() {
-        std::shared_ptr<server::Client> newClient;
-        auto res = connector.poll(newClient);
-        if (res == ServerConnector::Result::FAILED) {
-            const std::string& error = connector.lastError();
-            flog::error("Could not connect to SDR: {}", error);
-            if (error == "Server busy") { serverBusy = true; }
-            if (error == "Authentication failed") { authFailed = true; }
-            return;
-        }
-        if (res != ServerConnector::Result::CONNECTED) { return; }
-
+        std::optional<server::AuthKey> auth;
+        if (savedAuthKeyValid) { auth = savedAuthKey; }
+        else if (password[0]) { server::deriveAuthKey(password, auth.emplace()); }
         try {
-            client = std::move(newClient);
-            deviceInit();
-            if (!core::args["server"].b()) {
-                remote::recordRecent(remote::manualEntry(remote::RemoteKind::SDRIAKServer, remote::RemoteTarget{ "tcp", hostname, port, "" }));
-            }
+            session = server::Session::open(hostname, static_cast<uint16_t>(port), viaProxy, auth, stream);
         }
-        catch (const std::exception& e) {
-            flog::error("Could not initialize SDR connection: {}", e.what());
-            connector.setError(e.what());
-            client.reset();
-        }
+        catch (const std::exception& e) { connectionError = e.what(); }
+        if (auth) { std::fill(auth->begin(), auth->end(), 0); }
     }
 
     void deviceInit() {
@@ -431,10 +419,11 @@ private:
             if (srv.tryGet("rxPrebuffer", prebufferMsec) && prebufferList.valueExists(prebufferMsec)) { rxPrebufferId = prebufferList.valueId(prebufferMsec); }
         }
 
-        // Set settings
-        client->setSampleType(sampleTypeList[sampleTypeId]);
-        client->setCompression(compression);
-        client->setRxPrebufferMsec(prebufferList[rxPrebufferId]);
+        submitOptions();
+    }
+
+    void submitOptions() {
+        session->setOptions({sampleTypeList[sampleTypeId], compression, prebufferList[rxPrebufferId]});
     }
 
     static std::string makeServerConfigName(const char* host, int port) {
@@ -558,14 +547,19 @@ private:
     bool enabled = true;
     bool running = false;
 
-    double freq;
+    std::atomic<double> freq{7100000.0};
+    server::Client::RemoteState remoteState;
+    bool remoteStateNeedsApply = false;
+    uint64_t playRequest = 0;
+    std::string connectionError;
+    bool menuQueueFull = false;
     bool serverBusy = false;
     bool authFailed = false;
 
     float datarate = 0;
     float frametimeCounter = 0;
 
-    char hostname[1024];
+    char hostname[1024] = "localhost";
     char password[256] = {};
     server::AuthKey savedAuthKey{};
     bool savedAuthKeyValid = false;
@@ -573,9 +567,8 @@ private:
     bool viaProxy = false;
     std::string devConfName = "";
 
-    dsp::stream<dsp::complex_t> stream;
-    SourceManager::SourceHandler handler;
-    EventHandler<MainWindow::FrameDrawArgs> frameDrawHandler;
+    const std::shared_ptr<server::Session::Stream> stream = std::make_shared<server::Session::Stream>();
+    SourceManager::SourceHandler handler{};
 
     OptionList<std::string, dsp::compression::PCMType> sampleTypeList;
     OptionList<std::string, int> prebufferList;
@@ -583,11 +576,9 @@ private:
     int rxPrebufferId;
     bool compression = false;
 
-    std::shared_ptr<server::Client> client;
-    // Declared after every member its factory uses (stream, client), so its
-    // destructor joins the connect worker before those are destroyed.
-    using ServerConnector = AsyncConnector<std::shared_ptr<server::Client>>;
-    ServerConnector connector;
+    std::shared_ptr<server::Session> session;
+    server::Client* client = nullptr;
+
 };
 
 MOD_EXPORT void _INIT_() {

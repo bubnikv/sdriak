@@ -1,0 +1,358 @@
+#include "sdriak_server_session.h"
+#include "test_support.h"
+
+#include <cstring>
+#include <thread>
+
+namespace {
+    using namespace std::chrono_literals;
+    using Clock = std::chrono::steady_clock;
+    using namespace server;
+    using test_support::expect;
+
+    template<class Predicate>
+    bool waitFor(Predicate ready, std::chrono::milliseconds limit = 2s) {
+        const auto deadline = Clock::now() + limit;
+        while (!ready() && Clock::now() < deadline) { std::this_thread::sleep_for(2ms); }
+        return ready();
+    }
+
+    struct Peer {
+        std::shared_ptr<net::Socket> socket;
+
+        void read(void* destination, size_t size) {
+            const auto deadline = Clock::now() + 2s;
+            auto* data = static_cast<uint8_t*>(destination);
+            while (size) {
+                const int count = socket->recv(data, size, false, 25);
+                expect(socket->isOpen() && Clock::now() < deadline, "expected a command from the client");
+                if (count > 0) { data += count; size -= count; }
+            }
+        }
+
+        void send(const void* source, size_t size) {
+            const auto deadline = Clock::now() + 2s;
+            auto* data = static_cast<const uint8_t*>(source);
+            while (size) {
+                const int count = socket->send(data, size);
+                expect(socket->isOpen() && Clock::now() < deadline, "could not send the loopback response");
+                if (count > 0) { data += count; size -= count; }
+                else { std::this_thread::sleep_for(2ms); }
+            }
+        }
+
+        std::vector<uint8_t> expectCommand(Command expected, PacketType kind = PACKET_TYPE_COMMAND) {
+            PacketHeader header;
+            read(&header, sizeof header);
+            expect(header.type == kind && header.size >= sizeof header + sizeof(CommandHeader)
+                   && header.size < 1024, "unexpected packet header");
+            CommandHeader command;
+            read(&command, sizeof command);
+            if (command.cmd != expected) {
+                throw std::runtime_error("Expected command " + std::to_string(expected) + ", received " + std::to_string(command.cmd));
+            }
+            std::vector<uint8_t> payload(header.size - sizeof header - sizeof command);
+            read(payload.data(), payload.size());
+            return payload;
+        }
+
+        void expectTune(double frequency) {
+            const auto payload = expectCommand(COMMAND_SET_FREQUENCY);
+            expect(payload.size() == sizeof(double), "incorrect tune payload size");
+            double actual;
+            std::memcpy(&actual, payload.data(), sizeof actual);
+            expect(actual == frequency, "the client sent a superseded frequency");
+        }
+
+        void expectQuiet() {
+            uint8_t data;
+            expect(socket->recv(&data, 1, false, 80) == 0 && socket->isOpen(), "unexpected traffic while an ACK was pending");
+        }
+
+        void command(PacketType type, Command cmd, const void* payload = nullptr, uint32_t size = 0) {
+            const PacketHeader header{static_cast<uint32_t>(type), static_cast<uint32_t>(sizeof(PacketHeader) + sizeof(CommandHeader)) + size};
+            const CommandHeader code{static_cast<uint32_t>(cmd)};
+            send(&header, sizeof header);
+            send(&code, sizeof code);
+            send(payload, size);
+        }
+
+        void ack(Command cmd) { command(PACKET_TYPE_COMMAND_ACK, cmd); }
+
+        void greet(bool sendRate = true, uint32_t capabilities = 0) {
+            const auto payload = expectCommand(COMMAND_HELLO);
+            expect(payload.size() == sizeof(HelloPayload), "incorrect hello size");
+            HelloPayload client{};
+            std::memcpy(&client, payload.data(), sizeof client);
+            expect((client.capabilities & capabilities) == capabilities, "the client did not advertise the test capability");
+            const auto hello = makeHelloPayload(capabilities);
+            command(PACKET_TYPE_COMMAND_ACK, COMMAND_HELLO, &hello, sizeof hello);
+            const double rate = 48000.0;
+            if (sendRate) { pushRate(rate); }
+            expectCommand(COMMAND_GET_UI);
+            ack(COMMAND_GET_UI);
+        }
+
+        void pushRate(double rate) {
+            command(PACKET_TYPE_COMMAND, COMMAND_SET_SAMPLERATE, &rate, sizeof rate);
+        }
+
+        void pushLimits(bool enabled, double low, double high) {
+            std::array<uint8_t, 1 + 2 * sizeof(double)> payload{};
+            payload[0] = enabled;
+            std::memcpy(payload.data() + 1, &low, sizeof low);
+            std::memcpy(payload.data() + 1 + sizeof low, &high, sizeof high);
+            command(PACKET_TYPE_COMMAND, COMMAND_SET_TUNING_LIMITS, payload.data(), payload.size());
+        }
+
+        void receiverBarrier() {
+            const uint32_t counter = 1;
+            command(PACKET_TYPE_COMMAND, COMMAND_HEARTBEAT, &counter, sizeof counter);
+            const auto echo = expectCommand(COMMAND_HEARTBEAT, PACKET_TYPE_COMMAND_ACK);
+            expect(echo.size() == sizeof counter && std::memcmp(echo.data(), &counter, sizeof counter) == 0,
+                   "the receiver did not reach the barrier");
+        }
+
+        void sendIq() {
+            constexpr int count = 64;
+            std::array<uint8_t, 8 + count * sizeof(dsp::complex_t)> bytes{};
+            const uint16_t pcm = dsp::compression::PCM_TYPE_F32;
+            std::memcpy(bytes.data() + 2, &pcm, sizeof pcm);
+            const PacketHeader header{PACKET_TYPE_BASEBAND, sizeof(PacketHeader) + bytes.size()};
+            send(&header, sizeof header);
+            send(bytes.data(), bytes.size());
+        }
+
+        void sourceError(std::string reason) {
+            const PacketHeader header{PACKET_TYPE_ERROR, static_cast<uint32_t>(sizeof(PacketHeader) + 1 + reason.size())};
+            const uint8_t error = ERROR_UPSTREAM_SOURCE_FAILED;
+            send(&header, sizeof header);
+            send(&error, sizeof error);
+            send(reason.data(), reason.size());
+        }
+    };
+
+    struct Fixture {
+        uint16_t port = 25030;
+        std::shared_ptr<net::Listener> listener;
+
+        Fixture() {
+            for (; port < 25050; ++port) {
+                try { listener = net::listen("127.0.0.1", port); return; }
+                catch (const std::exception&) {}
+            }
+            throw std::runtime_error("could not reserve a loopback port");
+        }
+
+        Peer accept() {
+            auto socket = listener->accept(nullptr, 4000);
+            expect(bool(socket), "the session did not reach the fixture");
+            return {std::move(socket)};
+        }
+    };
+
+    struct Owner {
+        std::shared_ptr<Session> session;
+        ~Owner() { if (session) { session->retire(); } }
+    };
+
+    void testPlayback() {
+        Fixture fixture;
+        auto output = std::make_shared<Session::Stream>(8192);
+        Owner owner{Session::open("127.0.0.1", fixture.port, false, std::nullopt, output)};
+        auto peer = fixture.accept();
+        peer.greet(true, SERVER_PROTOCOL_CAP_SOURCE_ERROR | SERVER_PROTOCOL_CAP_MENU_INVALIDATION);
+        auto& session = *owner.session;
+        expect(waitFor([&] { return session.client() != nullptr; }), "the handshake was not published");
+        session.setOptions({dsp::compression::PCM_TYPE_F32, false, 0});
+        peer.expectCommand(COMMAND_SET_SAMPLE_TYPE);
+        peer.expectCommand(COMMAND_SET_COMPRESSION);
+
+        const uint64_t first = session.play(7100000.0);
+        peer.expectTune(7100000.0);
+        session.tune(7110000.0);
+        session.tune(7120000.0);
+        session.tune(7130000.0);
+        peer.expectQuiet();
+        expect(!session.receivedFirstIq(first), "playback completed without an ACK or IQ");
+        peer.ack(COMMAND_SET_FREQUENCY);
+        peer.expectTune(7130000.0);
+        peer.expectQuiet();
+        expect(!session.receivedFirstIq(first), "the previous tune admitted playback");
+        peer.ack(COMMAND_SET_FREQUENCY);
+        peer.expectCommand(COMMAND_START);
+        peer.expectCommand(COMMAND_GET_UI);
+        // The upstream source may still be negotiating at the old six-second cutoff.
+        std::this_thread::sleep_for(6200ms);
+        expect(!session.error() && !session.receivedFirstIq(first), "slow upstream startup disconnected the client");
+        peer.sendIq();
+        expect(waitFor([&] { return session.receivedFirstIq(first); }), "the first IQ block did not admit Play");
+        expect(output->read_for(1s) == 64, "IQ did not reach the source stream");
+        output->flush();
+
+        // Hold both frequency and menu ACKs. STOP must still be transmitted.
+        session.tune(7140000.0);
+        peer.expectTune(7140000.0);
+        const auto begin = Clock::now();
+        session.stop();
+        expect(Clock::now() - begin < 100ms, "Stop waited for a reply");
+        peer.expectCommand(COMMAND_STOP);
+        const auto cancelled = session.play(7200000.0);
+        peer.expectQuiet();
+        session.stop();
+        const auto newest = session.play(7300000.0);
+        peer.ack(COMMAND_SET_FREQUENCY);
+        peer.expectTune(7300000.0);
+        peer.expectQuiet();
+        expect(!session.receivedFirstIq(cancelled) && !session.receivedFirstIq(newest), "an old ACK admitted a replacement");
+        peer.ack(COMMAND_GET_UI);
+        peer.expectCommand(COMMAND_GET_UI); // The Stop refresh was queued behind the first one.
+        peer.ack(COMMAND_GET_UI);
+        peer.ack(COMMAND_SET_FREQUENCY);
+        peer.expectCommand(COMMAND_START);
+        peer.expectCommand(COMMAND_GET_UI);
+        peer.sendIq();
+        expect(waitFor([&] { return session.receivedFirstIq(newest); }), "replacement playback did not consume its own IQ");
+
+        peer.ack(COMMAND_GET_UI);
+        Client::MenuAction action{};
+        action.id = "test checkbox";
+        action.value.type = SmGui::DRAW_LIST_ELEM_TYPE_BOOL;
+        action.value.b = true;
+        action.syncRequired = true;
+        expect(session.queueMenuAction(std::move(action)), "the session rejected a remote menu action");
+        const auto menu = peer.expectCommand(COMMAND_UI_ACTION);
+        expect(!menu.empty() && menu.front() == 1 && session.remoteMenuBusy(), "the menu action did not request resync");
+        Client::MenuAction endpoint{};
+        endpoint.id = "port";
+        endpoint.value.type = SmGui::DRAW_LIST_ELEM_TYPE_INT;
+        endpoint.value.i = 1234;
+        endpoint.syncRequired = true;
+        expect(session.queueMenuAction(std::move(endpoint)), "an in-flight resync rejected the committed port");
+        peer.command(PACKET_TYPE_COMMAND, COMMAND_UI_INVALIDATED);
+        session.tune(7400000.0);
+        peer.expectTune(7400000.0);
+        peer.ack(COMMAND_UI_ACTION);
+        peer.expectCommand(COMMAND_UI_ACTION);
+        expect(session.remoteMenuBusy(), "the first ACK cleared the second edit's resync");
+        peer.ack(COMMAND_UI_ACTION);
+        peer.expectCommand(COMMAND_GET_UI);
+        peer.ack(COMMAND_GET_UI);
+        expect(waitFor([&] { return !session.remoteMenuBusy(); }), "the menu ACK did not complete resync");
+        peer.sourceError("RTL-TCP did not send IQ samples");
+        expect(waitFor([&] { return session.error() != nullptr; }) &&
+               session.error()->find("RTL-TCP did not send IQ samples") != std::string::npos,
+               "the upstream failure was replaced with a disconnect error");
+        session.retire();
+        Owner replacement{Session::open("127.0.0.1", fixture.port, false, std::nullopt, output)};
+        auto next = fixture.accept();
+        next.greet();
+        expect(waitFor([&] { return replacement.session->client() != nullptr; }), "retirement blocked the new connection");
+        auto lifetime = std::weak_ptr<Session>(replacement.session);
+        replacement.session->retire();
+        replacement.session.reset();
+        expect(waitFor([&] { return lifetime.expired(); }), "the retired session retained its client");
+    }
+
+    void testRemoteState() {
+        auto output = std::make_shared<Session::Stream>(8192);
+        Fixture fixture;
+        Owner owner{Session::open("127.0.0.1", fixture.port, false, std::nullopt, output)};
+        auto peer = fixture.accept();
+        peer.greet();
+        expect(waitFor([&] { return owner.session->client() != nullptr; }), "no client for testing pushed state");
+        auto& client = *owner.session->client();
+
+        Client::RemoteState snapshot;
+        expect(client.pollRemoteState(snapshot) == Client::StateRead::Updated && snapshot.sampleRate == 48000.0 &&
+               !snapshot.limits, "the negotiated state was not available on admission");
+        peer.pushLimits(true, 100000, 50000000);
+        peer.pushRate(96000.0);
+        peer.pushLimits(true, 5000000, 15000000);
+        peer.pushRate(192000.0);
+        peer.receiverBarrier();
+        expect(client.pollRemoteState(snapshot) == Client::StateRead::Updated && snapshot.sampleRate == 192000.0 &&
+               snapshot.limits && snapshot.limits->minimum == 5000000 && snapshot.limits->maximum == 15000000,
+               "independent wire fields did not coalesce into a complete latest snapshot");
+        expect(client.pollRemoteState(snapshot) == Client::StateRead::Empty, "an old snapshot was applied twice");
+
+        peer.pushLimits(false, 0, 0);
+        peer.pushRate(192000.0);
+        peer.receiverBarrier();
+        expect(client.pollRemoteState(snapshot) == Client::StateRead::Updated && snapshot.sampleRate == 192000.0 &&
+               !snapshot.limits, "clearing the limits lost the negotiated rate");
+
+        owner.session->retire();
+        Owner replacement{Session::open("127.0.0.1", fixture.port, false, std::nullopt, output)};
+        auto next = fixture.accept();
+        next.greet(false);
+        expect(waitFor([&] { return replacement.session->client() != nullptr; }), "the replacement did not connect");
+        Client::RemoteState fresh;
+        expect(replacement.session->client()->pollRemoteState(fresh) == Client::StateRead::Empty &&
+               fresh.sampleRate == 1000000.0 && !fresh.limits, "the replacement inherited the previous remote state");
+    }
+
+    void testMissingTuneAck() {
+        Fixture fixture;
+        auto output = std::make_shared<Session::Stream>(8192);
+        Owner owner{Session::open("127.0.0.1", fixture.port, false, std::nullopt, output)};
+        auto peer = fixture.accept();
+        peer.greet();
+        owner.session->play(7100000.0);
+        peer.expectTune(7100000.0);
+        peer.expectQuiet();
+        expect(waitFor([&] { return owner.session->error() != nullptr; }, 12s) &&
+               owner.session->error()->find("frequency acknowledgement") != std::string::npos,
+               "a missing frequency ACK did not fail the request");
+    }
+
+    void testEndpointDraftWhileSyncing() {
+        std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+        auto& io = ImGui::GetIO();
+        io.DisplaySize = {640, 480};
+        io.IniFilename = nullptr;
+        unsigned char* pixels;
+        int width, height;
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+        SmGui::init(false);
+
+        SmGui::DrawList menu;
+        menu.pushStep(SmGui::DRAW_STEP_INPUT_TEXT, true);
+        menu.pushString("##host");
+        menu.pushString("");
+        menu.pushInt(128);
+        menu.pushInt(ImGuiInputTextFlags_EnterReturnsTrue);
+
+        Client::MenuAction action{};
+        const auto frame = [&](bool focus = false) {
+            action = {};
+            io.DeltaTime = 1.0f / 60;
+            ImGui::NewFrame();
+            ImGui::SetNextWindowSize({300, 160});
+            ImGui::Begin("Remote");
+            if (focus) { ImGui::SetKeyboardFocusHere(); }
+            menu.draw(action.id, action.value, action.syncRequired, true);
+            ImGui::End();
+            ImGui::Render();
+        };
+
+        frame(true);
+        frame();
+        io.AddInputCharactersUTF8("loopback.example");
+        frame();
+        expect(action.id.empty(), "typing sent an uncommitted endpoint edit");
+        io.AddKeyEvent(ImGuiKey_Enter, true);
+        frame();
+        expect(action.id == "##host" && action.value.str == "loopback.example" && action.syncRequired,
+               "typing during a pending resync lost the committed endpoint");
+    }
+}
+
+int main() {
+    return test_support::run("SDRIAK Server session", [] {
+        testPlayback();
+        testRemoteState();
+        testMissingTuneAck();
+        testEndpointDraftWhileSyncing();
+    });
+}
