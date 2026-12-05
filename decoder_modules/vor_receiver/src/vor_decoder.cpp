@@ -21,6 +21,8 @@ namespace vor {
     }
 
     void Decoder::start() {
+        rx.out.flush();
+        window.reset();
         rx.start();
         symSink.start();
     }

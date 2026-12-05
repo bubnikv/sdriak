@@ -7,6 +7,7 @@
 #include <imgui.h>
 #include <module.h>
 #include <signal_path/signal_path.h>
+#include <utils/latest_value.h>
 
 #include <dsp/demod/quadrature.h>
 #include <dsp/sink/handler_sink.h>
@@ -51,40 +52,69 @@ class ATVDecoderModule : public ModuleManager::Instance {
 
         r2c.init();
 
-        agc.start();
-        demod.start();
-        sync.start();
-        sink.start();
+        startDecoder();
 
         gui::menu.registerEntry(name, menuHandler, this, this);
     }
 
     ~ATVDecoderModule() {
-        if (vfo) {
-            sigpath::vfoManager.deleteVFO(vfo);
-        }
-        agc.stop();
-        demod.stop();
-        sync.stop();
-        sink.stop();
+        disable();
         gui::menu.removeEntry(name);
     }
 
     void postInit() {}
 
     void enable() {
-        enabled = true;
+        if (enabled) { return; }
+        vfo = sigpath::vfoManager.createVFO(name, ImGui::WaterfallVFO::REF_CENTER, 0, 7000000.0f, SAMPLE_RATE, SAMPLE_RATE, SAMPLE_RATE, true);
+        agc.setInput(vfo->output);
+        startDecoder();
     }
 
     void disable() {
+        if (!enabled) { return; }
+        sink.stop();
+        sync.stop();
+        demod.stop();
+        agc.stop();
+        sigpath::vfoManager.deleteVFO(vfo);
+        vfo = nullptr;
+        pendingTelemetry.clear();
+        displayedTelemetry = {};
         enabled = false;
     }
 
     bool isEnabled() { return enabled; }
 
   private:
+    struct Telemetry {
+        int horizontalLock = 0;
+        int verticalLock = 0;
+        float gain = 1.0f;
+        float offset = 0.0f;
+        float subcarrierFreq = 0.0f;
+    };
+
+    void startDecoder() {
+        offset = 0.0f;
+        gain = 1.0f;
+        syncHistory = 0;
+        ypos = line = vlock = 0;
+        activeColorMode = colorRequested.load(std::memory_order_relaxed);
+        agc.out.flush();
+        demod.out.flush();
+        sync.reset();
+        agc.start();
+        demod.start();
+        sync.start();
+        sink.start();
+        enabled = true;
+    }
+
     static void menuHandler(void *ctx) {
         ATVDecoderModule *_this = (ATVDecoderModule *)ctx;
+        _this->pendingTelemetry.tryTake(_this->displayedTelemetry);
+        const auto telemetry = _this->displayedTelemetry;
 
         if (!_this->enabled) {
             style::beginDisabled();
@@ -95,7 +125,7 @@ class ATVDecoderModule : public ModuleManager::Instance {
 
         ImGui::TextUnformatted("Horizontal Sync:");
         ImGui::SameLine();
-        if (_this->sync.locked > 750) {
+        if (telemetry.horizontalLock > 750) {
             ImGui::TextColored(ImVec4(0, 1, 0, 1), "Locked");
         }
         else {
@@ -104,29 +134,32 @@ class ATVDecoderModule : public ModuleManager::Instance {
 
         ImGui::TextUnformatted("Vertical Sync:");
         ImGui::SameLine();
-        if (_this->vlock > 15) {
+        if (telemetry.verticalLock > 15) {
             ImGui::TextColored(ImVec4(0, 1, 0, 1), "Locked");
         }
         else {
             ImGui::TextUnformatted("Not locked");
         }
 
-        ImGui::Checkbox("Fast Lock", &_this->sync.fastLock);
-        ImGui::Checkbox("Color Mode", &_this->colorMode);
+        if (ImGui::Checkbox("Fast Lock", &_this->fastLock)) { _this->sync.setFastLock(_this->fastLock); }
+        if (ImGui::Checkbox("Color Mode", &_this->colorMode)) {
+            _this->colorRequested.store(_this->colorMode, std::memory_order_relaxed);
+        }
 
         if (!_this->enabled) {
             style::endDisabled();
         }
 
-        ImGui::Text("Gain: %f", _this->gain);
-        ImGui::Text("Offset: %f", _this->offset);
-        ImGui::Text("Subcarrier: %f", _this->subcarrierFreq);
+        ImGui::Text("Gain: %f", telemetry.gain);
+        ImGui::Text("Offset: %f", telemetry.offset);
+        ImGui::Text("Subcarrier: %f", telemetry.subcarrierFreq);
     }
 
-    uint32_t pp = 0;
-
-    static void handler(float *data, int count, void *ctx) {
+    static void handler(AtvLine* input, int count, void *ctx) {
+        if (count != 1) { return; }
         ATVDecoderModule *_this = (ATVDecoderModule *)ctx;
+        float* data = input->samples;
+        count = LINE_SIZE;
 
         // Correct the offset
 #if VOLK_VERSION_MAJOR > 2 || (VOLK_VERSION_MAJOR == 2 && VOLK_VERSION_MINOR >= 3)
@@ -219,7 +252,7 @@ class ATVDecoderModule : public ModuleManager::Instance {
         // Render the line if it's visible
         if (_this->ypos >= 34 && _this->ypos <= 34+576-1) {
             uint32_t* currentLine = &((uint32_t *)_this->img.buffer)[(_this->ypos - 34)*768];
-            if (_this->colorMode) {
+            if (_this->activeColorMode) {
                 // for (int i = 155; i < (155+768); i++) {
                 //     int imval1 = std::clamp<float>(fabsf(buf2[i-155+COLORBURST_START].re*5.0f) * 255.0f, 0, 255);
                 //     int imval2 = std::clamp<float>(fabsf(buf2[i-155+COLORBURST_START].im*5.0f) * 255.0f, 0, 255);
@@ -273,6 +306,9 @@ class ATVDecoderModule : public ModuleManager::Instance {
 
             // Swap the video buffer
             _this->img.swap();
+            _this->pendingTelemetry.publish({input->horizontalLock, _this->vlock, _this->gain,
+                                             _this->offset, _this->subcarrierFreq});
+            _this->activeColorMode = _this->colorRequested.load(std::memory_order_relaxed);
         }
         else {
             _this->ypos += 2;
@@ -290,7 +326,7 @@ class ATVDecoderModule : public ModuleManager::Instance {
     float subcarrierFreq = 0.0f;
 
     std::string name;
-    bool enabled = true;
+    bool enabled = false;
 
     VFOManager::VFO *vfo = NULL;
     // dsp::demod::Quadrature demod;
@@ -298,10 +334,15 @@ class ATVDecoderModule : public ModuleManager::Instance {
     dsp::demod::Amplitude demod;
     //dsp::demod::AM<float> demod;
     LineSync sync;
-    dsp::sink::Handler<float> sink;
+    dsp::sink::Handler<AtvLine> sink;
     dsp::convert::RealToComplex r2c;
 
+    bool fastLock = true;
     bool colorMode = false;
+    std::atomic<bool> colorRequested{false};
+    bool activeColorMode = false;
+    LatestValue<Telemetry> pendingTelemetry;
+    Telemetry displayedTelemetry;
 
     ImGui::ImageDisplay img;
 };

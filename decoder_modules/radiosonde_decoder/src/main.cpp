@@ -5,7 +5,8 @@
 #include <imgui.h>
 #include <module.h>
 #include <signal_path/signal_path.h>
-#include <time.h>
+#include <algorithm>
+#include <vector>
 #include "main.hpp"
 #include "utils.hpp"
 
@@ -24,6 +25,10 @@ SDRPP_MOD_INFO {
 };
 
 ConfigManager config;
+
+namespace {
+	std::vector<std::weak_ptr<SondeLog>> outputSessions;
+}
 
 RadiosondeDecoderModule::RadiosondeDecoderModule(std::string name)
 {
@@ -46,10 +51,11 @@ RadiosondeDecoderModule::RadiosondeDecoderModule(std::string name)
 		inst.tryGet("sondeType", typeToSelect);
 	}
 
-	strncpy(gpxFilename, gpxPath.c_str(), sizeof(gpxFilename)-1);
-	strncpy(ptuFilename, ptuPath.c_str(), sizeof(ptuFilename)-1);
+	strncpy(gpxOutput.filename, gpxPath.c_str(), sizeof(gpxOutput.filename) - 1);
+	strncpy(ptuOutput.filename, ptuPath.c_str(), sizeof(ptuOutput.filename) - 1);
 
-	bw = std::get<1>(supportedTypes[typeToSelect]);
+	selectedType = std::clamp(typeToSelect, 0, IM_ARRAYSIZE(supportedTypes) - 1);
+	bw = std::get<1>(supportedTypes[selectedType]);
 	vfo = sigpath::vfoManager.createVFO(name, ImGui::WaterfallVFO::REF_CENTER, 0, bw, bw, bw, bw, true);
 	vfo->setSnapInterval(SNAP_INTERVAL);
 	fmDemod.init(vfo->output, bw, bw / 2.0f, false);
@@ -67,45 +73,45 @@ RadiosondeDecoderModule::RadiosondeDecoderModule(std::string name)
 
 	fmDemod.start();
 	resampler.start();
-	onTypeSelected(this, typeToSelect);
-	enabled = true;
+	activeDecoder = std::get<2>(supportedTypes[selectedType]);
+	activeDecoder->start();
 
+	outputSessions.erase(std::remove_if(outputSessions.begin(), outputSessions.end(),
+		[](const auto& session) { return session.expired(); }), outputSessions.end());
+	outputSessions.push_back(log);
+	gui::mainWindow.onFrameDraw.bindHandler(&frameHandler);
 	gui::menu.registerEntry(name, menuHandler, this, this);
 }
 
 RadiosondeDecoderModule::~RadiosondeDecoderModule()
 {
-	if (isEnabled()) disable();
-	if (vfo) {
-		sigpath::vfoManager.deleteVFO(vfo);
-		vfo = NULL;
-	}
+	gui::mainWindow.onFrameDraw.unbindHandler(&frameHandler);
 	gui::menu.removeEntry(name);
+	disable();
+	log->retire();
 }
 
 void
 RadiosondeDecoderModule::enable() {
-	/* Make a new VFO, wire it into the DSP path, then start the appropriate decoder */
+	if (enabled) return;
 	onTypeSelected(this, selectedType);
-
-	fmDemod.start();
-	resampler.start();
 	enabled = true;
 }
 
 void
 RadiosondeDecoderModule::disable() {
-	if (activeDecoder) activeDecoder->stop();
-	activeDecoder = NULL;
-
-	fmDemod.stop();
+	if (!enabled) return;
+	activeDecoder->stop();
+	activeDecoder = nullptr;
 	resampler.stop();
+	fmDemod.stop();
 
-	if (vfo) sigpath::vfoManager.deleteVFO(vfo);
-	vfo = NULL;
+	sigpath::vfoManager.deleteVFO(vfo);
+	vfo = nullptr;
 
-	gpxWriter.stopTrack();
-	lastData.init();
+	++track;
+	pendingTelemetry.clear();
+	displayedTelemetry.reset();
 	enabled = false;
 }
 
@@ -148,6 +154,9 @@ RadiosondeDecoderModule::menuHandler(void *ctx)
 		ImGui::EndCombo();
 	}
 	/* }}} */
+	_this->pendingTelemetry.tryTake(_this->displayedTelemetry);
+	static const SondeFullData empty;
+	const auto& lastData = _this->displayedTelemetry ? *_this->displayedTelemetry : empty;
 	/* Sonde data display {{{ */
 	ImGui::SetNextItemWidth(width);
 	if (ImGui::BeginTable(CONCAT("##radiosonde_data_", _this->name), 2, ImGuiTableFlags_SizingFixedFit)) {
@@ -155,7 +164,7 @@ RadiosondeDecoderModule::menuHandler(void *ctx)
 		ImGui::Text("Serial no.");
 		if (_this->enabled) {
 			ImGui::TableNextColumn();
-			ImGui::Text("%s", _this->lastData.serial.c_str());
+			ImGui::Text("%s", lastData.serial.c_str());
 		}
 
 		ImGui::TableNextRow();
@@ -163,14 +172,14 @@ RadiosondeDecoderModule::menuHandler(void *ctx)
 		ImGui::Text("Frame no.");
 		if (_this->enabled) {
 			ImGui::TableNextColumn();
-			ImGui::Text("%d", _this->lastData.seq);
+			ImGui::Text("%d", lastData.seq);
 		}
 
 		ImGui::TableNextRow();
 		ImGui::TableNextColumn();
 		ImGui::Text("Onboard time");
 		if (_this->enabled) {
-			if (strftime(time, sizeof(time), "%a %b %d %Y %H:%M:%S", gmtime(&_this->lastData.time))) {
+			if (formatSondeUtc(time, sizeof(time), "%a %b %d %Y %H:%M:%S", lastData.time)) {
 				ImGui::TableNextColumn();
 				ImGui::Text("%s", time);
 			}
@@ -185,7 +194,7 @@ RadiosondeDecoderModule::menuHandler(void *ctx)
 		ImGui::Text("Latitude");
 		if (_this->enabled) {
 			ImGui::TableNextColumn();
-			ImGui::Text("%8.5f%c", fabs(_this->lastData.lat), (_this->lastData.lat >= 0 ? 'N' : 'S'));
+			ImGui::Text("%8.5f%c", fabs(lastData.lat), (lastData.lat >= 0 ? 'N' : 'S'));
 		}
 
 		ImGui::TableNextRow();
@@ -193,7 +202,7 @@ RadiosondeDecoderModule::menuHandler(void *ctx)
 		ImGui::Text("Longitude");
 		if (_this->enabled) {
 			ImGui::TableNextColumn();
-			ImGui::Text("%8.5f%c", fabs(_this->lastData.lon), (_this->lastData.lon >= 0 ? 'E' : 'W'));
+			ImGui::Text("%8.5f%c", fabs(lastData.lon), (lastData.lon >= 0 ? 'E' : 'W'));
 		}
 
 		ImGui::TableNextRow();
@@ -201,7 +210,7 @@ RadiosondeDecoderModule::menuHandler(void *ctx)
 		ImGui::Text("Altitude");
 		if (_this->enabled) {
 			ImGui::TableNextColumn();
-			ImGui::Text("%.1fm", _this->lastData.alt);
+			ImGui::Text("%.1fm", lastData.alt);
 		}
 
 		ImGui::TableNextRow();
@@ -209,7 +218,7 @@ RadiosondeDecoderModule::menuHandler(void *ctx)
 		ImGui::Text("Speed");
 		if (_this->enabled) {
 			ImGui::TableNextColumn();
-			ImGui::Text("%.1fm/s", _this->lastData.spd);
+			ImGui::Text("%.1fm/s", lastData.spd);
 		}
 
 		ImGui::TableNextRow();
@@ -217,7 +226,7 @@ RadiosondeDecoderModule::menuHandler(void *ctx)
 		ImGui::Text("Heading");
 		if (_this->enabled) {
 			ImGui::TableNextColumn();
-			ImGui::Text("%.0f°", _this->lastData.hdg);
+			ImGui::Text("%.0f°", lastData.hdg);
 		}
 
 		ImGui::TableNextRow();
@@ -225,7 +234,7 @@ RadiosondeDecoderModule::menuHandler(void *ctx)
 		ImGui::Text("Climb");
 		if (_this->enabled) {
 			ImGui::TableNextColumn();
-			ImGui::Text("%.1fm/s", _this->lastData.climb);
+			ImGui::Text("%.1fm/s", lastData.climb);
 		}
 
 		ImGui::TableNextRow();
@@ -237,11 +246,11 @@ RadiosondeDecoderModule::menuHandler(void *ctx)
 		ImGui::Text("Temperature");
 		if (_this->enabled) {
 			ImGui::TableNextColumn();
-			if (!_this->lastData.calibrated) ImGui::PushStyleColor(ImGuiCol_Text, UNCAL_COLOR);
-			ImGui::Text("%.1f°C", _this->lastData.temp);
-			if (!_this->lastData.calibrated) ImGui::PopStyleColor();
-			if (!_this->lastData.calibrated && ImGui::IsItemHovered()) {
-				ImGui::SetTooltip("Calibration data not yet complete (%.0f%%).", _this->lastData.calib_percent);
+			if (!lastData.calibrated) ImGui::PushStyleColor(ImGuiCol_Text, UNCAL_COLOR);
+			ImGui::Text("%.1f°C", lastData.temp);
+			if (!lastData.calibrated) ImGui::PopStyleColor();
+			if (!lastData.calibrated && ImGui::IsItemHovered()) {
+				ImGui::SetTooltip("Calibration data not yet complete (%.0f%%).", lastData.calib_percent);
 			}
 		}
 
@@ -250,11 +259,11 @@ RadiosondeDecoderModule::menuHandler(void *ctx)
 		ImGui::Text("Humidity");
 		if (_this->enabled) {
 			ImGui::TableNextColumn();
-			if (!_this->lastData.calibrated) ImGui::PushStyleColor(ImGuiCol_Text, UNCAL_COLOR);
-			ImGui::Text("%.1f%%", _this->lastData.rh);
-			if (!_this->lastData.calibrated) ImGui::PopStyleColor();
-			if (!_this->lastData.calibrated && ImGui::IsItemHovered()) {
-				ImGui::SetTooltip("Calibration data not yet complete (%.0f%%).", _this->lastData.calib_percent);
+			if (!lastData.calibrated) ImGui::PushStyleColor(ImGuiCol_Text, UNCAL_COLOR);
+			ImGui::Text("%.1f%%", lastData.rh);
+			if (!lastData.calibrated) ImGui::PopStyleColor();
+			if (!lastData.calibrated && ImGui::IsItemHovered()) {
+				ImGui::SetTooltip("Calibration data not yet complete (%.0f%%).", lastData.calib_percent);
 			}
 		}
 
@@ -263,11 +272,11 @@ RadiosondeDecoderModule::menuHandler(void *ctx)
 		ImGui::Text("Dew point");
 		if (_this->enabled) {
 			ImGui::TableNextColumn();
-			if (!_this->lastData.calibrated) ImGui::PushStyleColor(ImGuiCol_Text, UNCAL_COLOR);
-			ImGui::Text("%.1f°C", _this->lastData.dewpt);
-			if (!_this->lastData.calibrated) ImGui::PopStyleColor();
-			if (!_this->lastData.calibrated && ImGui::IsItemHovered()) {
-				ImGui::SetTooltip("Calibration data not yet complete (%.0f%%).", _this->lastData.calib_percent);
+			if (!lastData.calibrated) ImGui::PushStyleColor(ImGuiCol_Text, UNCAL_COLOR);
+			ImGui::Text("%.1f°C", lastData.dewpt);
+			if (!lastData.calibrated) ImGui::PopStyleColor();
+			if (!lastData.calibrated && ImGui::IsItemHovered()) {
+				ImGui::SetTooltip("Calibration data not yet complete (%.0f%%).", lastData.calib_percent);
 			}
 		}
 
@@ -276,11 +285,11 @@ RadiosondeDecoderModule::menuHandler(void *ctx)
 		ImGui::Text("Pressure");
 		if (_this->enabled) {
 			ImGui::TableNextColumn();
-			if (!_this->lastData.calibrated) ImGui::PushStyleColor(ImGuiCol_Text, UNCAL_COLOR);
-			ImGui::Text("%.1fhPa", _this->lastData.pressure);
-			if (!_this->lastData.calibrated) ImGui::PopStyleColor();
-			if (!_this->lastData.calibrated && ImGui::IsItemHovered()) {
-				ImGui::SetTooltip("Calibration data not yet complete (%.0f%%).", _this->lastData.calib_percent);
+			if (!lastData.calibrated) ImGui::PushStyleColor(ImGuiCol_Text, UNCAL_COLOR);
+			ImGui::Text("%.1fhPa", lastData.pressure);
+			if (!lastData.calibrated) ImGui::PopStyleColor();
+			if (!lastData.calibrated && ImGui::IsItemHovered()) {
+				ImGui::SetTooltip("Calibration data not yet complete (%.0f%%).", lastData.calib_percent);
 			}
 		}
 
@@ -289,28 +298,29 @@ RadiosondeDecoderModule::menuHandler(void *ctx)
 		ImGui::Text("Aux. data");
 		if (_this->enabled) {
 			ImGui::TableNextColumn();
-			ImGui::Text("%s", _this->lastData.auxData.c_str());
+			ImGui::Text("%s", lastData.auxData.c_str());
 		}
 
 		ImGui::EndTable();
 	}
 	/* }}} */
-	/* GPX output file {{{ */
-	gpxStatusChanged = ImGui::Checkbox(CONCAT("GPX track##_gpx_track_", _this->name), &_this->gpxOutput);
+	auto& gpx = _this->gpxOutput;
+	const bool wasGPXEnabled = gpx.enabled;
+	gpxStatusChanged = ImGui::Checkbox(CONCAT("GPX track##_gpx_track_", _this->name), &gpx.enabled);
 	ImGui::SameLine();
 	ImGui::SetNextItemWidth(width - ImGui::GetCursorPosX());
-	gpxStatusChanged |= ImGui::InputText(CONCAT("##_gpx_fname_", _this->name), _this->gpxFilename, sizeof(gpxFilename)-1,
-	                                     ImGuiInputTextFlags_EnterReturnsTrue);
-	if (gpxStatusChanged) onGPXOutputChanged(ctx);
-	/* }}} */
-	/* Log output file {{{ */
-	ptuStatusChanged = ImGui::Checkbox(CONCAT("Log data##_ptu_log_", _this->name), &_this->ptuOutput);
+	gpxStatusChanged |= ImGui::InputText(CONCAT("##_gpx_fname_", _this->name), gpx.filename, sizeof(gpx.filename),
+	                                    ImGuiInputTextFlags_EnterReturnsTrue);
+	if (gpxStatusChanged) _this->changeOutput(SondeLog::GPX, gpx, wasGPXEnabled);
+
+	auto& ptu = _this->ptuOutput;
+	const bool wasPTUEnabled = ptu.enabled;
+	ptuStatusChanged = ImGui::Checkbox(CONCAT("Log data##_ptu_log_", _this->name), &ptu.enabled);
 	ImGui::SameLine();
 	ImGui::SetNextItemWidth(width - ImGui::GetCursorPosX());
-	ptuStatusChanged |= ImGui::InputText(CONCAT("##_ptu_fname_", _this->name), _this->ptuFilename, sizeof(ptuFilename)-1,
-	                                     ImGuiInputTextFlags_EnterReturnsTrue);
-	if (ptuStatusChanged) onPTUOutputChanged(ctx);
-	/* }}} */
+	ptuStatusChanged |= ImGui::InputText(CONCAT("##_ptu_fname_", _this->name), ptu.filename, sizeof(ptu.filename),
+	                                    ImGuiInputTextFlags_EnterReturnsTrue);
+	if (ptuStatusChanged) _this->changeOutput(SondeLog::PTU, ptu, wasPTUEnabled);
 
 	if (!_this->enabled) style::endDisabled();
 }
@@ -318,82 +328,72 @@ RadiosondeDecoderModule::menuHandler(void *ctx)
 void
 RadiosondeDecoderModule::sondeDataHandler(SondeFullData *data, void *ctx)
 {
-	RadiosondeDecoderModule *_this = (RadiosondeDecoderModule*)ctx;
-	_this->lastData = *data;
-
-	if (data->serial != "") {
-		_this->gpxWriter.startTrack(data->serial.c_str());
-	}
-	_this->gpxWriter.addTrackPoint(data->time, data->lat, data->lon, data->alt, data->spd, data->hdg);
-	_this->ptuWriter.addPoint(data);
+	auto& self = *static_cast<RadiosondeDecoderModule*>(ctx);
+	auto snapshot = std::make_shared<const SondeFullData>(*data);
+	self.pendingTelemetry.publish(snapshot);
+	self.log->append(std::move(snapshot), self.track);
 }
 
 void
-RadiosondeDecoderModule::onGPXOutputChanged(void *ctx)
+RadiosondeDecoderModule::changeOutput(SondeLog::File file, LogOutput& output, bool previouslyEnabled)
 {
-	RadiosondeDecoderModule *_this = (RadiosondeDecoderModule*)ctx;
-	if (_this->gpxOutput) {
-		_this->gpxOutput = _this->gpxWriter.init(_this->gpxFilename);
+	if (!output.enabled && !previouslyEnabled) return;
+	std::optional<std::string> path;
+	if (output.enabled) path = output.filename;
+	if (const auto request = log->setFile(file, std::move(path))) {
+		output.request = request;
 	} else {
-		_this->gpxWriter.deinit();
-	}
-
-	if (_this->gpxOutput) {
-		config.edit().section(_this->name).set("gpxPath", _this->gpxFilename);
+		output.enabled = previouslyEnabled;
+		flog::warn("Radiosonde file change queue is full");
 	}
 }
 
 void
-RadiosondeDecoderModule::onPTUOutputChanged(void *ctx)
+RadiosondeDecoderModule::pollOutput(SondeLog::File file, LogOutput& output, const char* configKey)
 {
-	RadiosondeDecoderModule *_this = (RadiosondeDecoderModule*)ctx;
-	if (_this->ptuOutput) {
-		_this->ptuOutput = _this->ptuWriter.init(_this->ptuFilename);
-	} else {
-		_this->ptuWriter.deinit();
+	if (!output.request) return;
+	SondeLog::FileResult outcome;
+	if (!log->tryTakeResult(file, outcome) || outcome.request != output.request) return;
+	output.enabled = outcome.open;
+	output.request = 0;
+	if (outcome.open) {
+		config.edit().section(name).set(configKey, outcome.path);
 	}
-	if (_this->ptuOutput) {
-		config.edit().section(_this->name).set("ptuPath", _this->ptuFilename);
-	}
+}
+
+void
+RadiosondeDecoderModule::pollOutputs()
+{
+	pollOutput(SondeLog::GPX, gpxOutput, "gpxPath");
+	pollOutput(SondeLog::PTU, ptuOutput, "ptuPath");
 }
 
 void
 RadiosondeDecoderModule::onTypeSelected(void *ctx, int selection)
 {
-	float bw;
-	RadiosondeDecoderModule *_this = (RadiosondeDecoderModule*)ctx;
+	auto& self = *static_cast<RadiosondeDecoderModule*>(ctx);
+	if (selection < 0 || selection >= IM_ARRAYSIZE(self.supportedTypes)) return;
+	if (selection == self.selectedType && self.activeDecoder) return;
 
-	/* Ensure that the selection is within bounds */
-	if (selection > sizeof(_this->supportedTypes)/sizeof(_this->supportedTypes[0])) return;
+	if (self.activeDecoder) self.disable();
+	auto* decoder = std::get<2>(self.supportedTypes[selection]);
+	decoder->resetDecoder();
+	self.selectedType = selection;
+	config.edit().section(self.name).set("sondeType", selection);
 
-	/* Spin down the currently active decoder */
-	_this->lastData.init();
-	if (_this->activeDecoder) _this->activeDecoder->stop();
-	_this->activeDecoder = NULL;
+	const float bw = std::get<1>(self.supportedTypes[selection]);
+	self.vfo = sigpath::vfoManager.createVFO(self.name, ImGui::WaterfallVFO::REF_CENTER, 0, bw, bw, bw, bw, true);
+	self.vfo->setSnapInterval(SNAP_INTERVAL);
+	self.fmDemod.setInput(self.vfo->output);
+	self.resampler.setInSamplerate(bw);
+	self.fmDemod.out.flush();
+	self.resampler.out.flush();
 
-	/* If selection is negative, just stop here */
-	if (selection < 0) return;
-	_this->selectedType = selection;
-
-	/* Save selection to config */
-	config.edit().section(_this->name).set("sondeType", selection);
-
-	/* Get new bandwidth */
-	bw = std::get<1>(_this->supportedTypes[selection]);
-
-	/* Update VFO */
-	_this->fmDemod.stop();
-	if (_this->vfo) sigpath::vfoManager.deleteVFO(_this->vfo);
-	_this->vfo = sigpath::vfoManager.createVFO(_this->name, ImGui::WaterfallVFO::REF_CENTER, 0, bw, bw, bw, bw, true);
-	_this->vfo->setSnapInterval(SNAP_INTERVAL);
-	_this->fmDemod.setInput(_this->vfo->output);
-	_this->fmDemod.start();
-
-	_this->resampler.setInSamplerate(bw);
-
-	/* Spin up the appropriate decoder */
-	_this->activeDecoder = std::get<2>(_this->supportedTypes[selection]);
-	_this->activeDecoder->start();
+	self.fmDemod.start();
+	self.resampler.start();
+	self.activeDecoder = decoder;
+	self.activeDecoder->start();
+	self.enabled = true;
 }
 /* }}} */
 
@@ -414,6 +414,14 @@ MOD_EXPORT void _DELETE_INSTANCE_(void *instance) {
 }
 
 MOD_EXPORT void _END_() {
+    std::vector<std::shared_ptr<SondeLog>> sessions;
+    for (auto& session : outputSessions) {
+        if (auto log = session.lock()) {
+            log->retire();
+            sessions.push_back(std::move(log));
+        }
+    }
+    for (auto& log : sessions) { log->waitRetired(); }
     config.shutdown();
 }
 

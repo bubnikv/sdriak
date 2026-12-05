@@ -49,7 +49,7 @@ private:
 	FILE *m_fd;
 	unsigned long m_offset;
 	bool m_trackActive;
-	char sondeSerial[64];
+	char sondeSerial[64]{};
 
 	float m_lat, m_lon, m_alt;
 	time_t m_time;

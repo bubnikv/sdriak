@@ -20,7 +20,7 @@ public:
 	 *
 	 * @param data data to log
 	 */
-	void addPoint(SondeFullData *data);
+	void addPoint(const SondeFullData *data);
 private:
 	FILE *m_fd;
 };

@@ -22,11 +22,11 @@ PTUWriter::deinit()
 }
 
 void
-PTUWriter::addPoint(SondeFullData *data)
+PTUWriter::addPoint(const SondeFullData *data)
 {
 	if (!m_fd) return;
-	fprintf(m_fd, "%ld,%.1f,%.1f,%.1f,%.1f,%.6f,%.6f,%.1f,%.1f,%.1f,%.1f,%s\n",
-			data->time,
+	fprintf(m_fd, "%lld,%.1f,%.1f,%.1f,%.1f,%.6f,%.6f,%.1f,%.1f,%.1f,%.1f,%s\n",
+			static_cast<long long>(data->time),
 			data->temp, data->rh, data->dewpt, data->pressure,
 			data->lat, data->lon, data->alt,
 			data->spd, data->hdg, data->climb,

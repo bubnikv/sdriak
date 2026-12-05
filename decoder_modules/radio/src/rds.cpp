@@ -216,7 +216,7 @@ namespace rds {
             else if (type == BLOCK_TYPE_D && (lastType == BLOCK_TYPE_C || lastType == BLOCK_TYPE_CP)) { contGroup++; }
             else {
                 // If block B is available, decode it alone.
-                if (contGroup == 1) {
+                if (contGroup == 1 && !candidatePI) {
                     decodeBlockB();
                 }
                 contGroup = 0;
@@ -225,13 +225,56 @@ namespace rds {
             // If we've got an entire group, process it
             if (contGroup >= 3) {
                 contGroup = 0;
-                decodeGroup();
+                if (!candidatePI) { decodeGroup(); }
             }
 
             // // Remember the last block type and skip to new block
             lastType = type;
             skip = BLOCK_LEN;
         }
+        if (metadataChanged) { publishMetadata(); }
+    }
+
+    void Decoder::publishMetadata() {
+        auto snapshot = metadata;
+        if (snapshot.basicUpdated != Metadata::Clock::time_point{}) {
+            snapshot.programServiceName = repertoireToUtf8(programServiceName);
+            snapshot.programServiceNameFullUpdate = repertoireToUtf8(programServiceNameFullUpdate);
+        }
+        if (snapshot.textUpdated != Metadata::Clock::time_point{}) {
+            snapshot.radioText = repertoireToUtf8(radioText);
+            snapshot.radioTextFullUpdate = repertoireToUtf8(radioTextFullUpdate);
+        }
+        if (snapshot.typeNameUpdated != Metadata::Clock::time_point{}) {
+            snapshot.programTypeName = repertoireToUtf8(programTypeName);
+        }
+        pendingMetadata.publish(std::move(snapshot));
+        metadataChanged = false;
+    }
+
+    void Decoder::resetStation() {
+        metadata = {};
+        candidatePI.reset();
+        std::fill(programServiceName.begin(), programServiceName.end(), ' ');
+        std::fill(programServiceNameFullUpdate.begin(), programServiceNameFullUpdate.end(), ' ');
+        std::fill(radioText.begin(), radioText.end(), ' ');
+        std::fill(radioTextFullUpdate.begin(), radioTextFullUpdate.end(), ' ');
+        std::fill(programTypeName.begin(), programTypeName.end(), ' ');
+        rtAB = ptnAB = false;
+        decoderIdent = 0;
+        alternateFrequency = 0;
+        trafficAnnouncement = trafficProgram = false;
+    }
+
+    void Decoder::reset() {
+        shiftReg = 0;
+        sync = skip = contGroup = 0;
+        lastType = BLOCK_TYPE_A;
+        std::fill_n(blocks, _BLOCK_TYPE_COUNT, 0);
+        std::fill_n(blockAvail, _BLOCK_TYPE_COUNT, false);
+        resetStation();
+        metadataChanged = false;
+        pendingMetadata.clear();
     }
 
     uint16_t Decoder::calcSyndrome(uint32_t block) {
@@ -283,27 +326,29 @@ namespace rds {
     }
 
     void Decoder::decodeBlockA() {
-        // Acquire lock
-        std::lock_guard<std::mutex> lck(blockAMtx);
-
         // If it didn't decode properly return
         if (!blockAvail[BLOCK_TYPE_A]) { return; }
 
-        // Decode PI code
-        piCode = (blocks[BLOCK_TYPE_A] >> 10) & 0xFFFF;
-        countryCode = (blocks[BLOCK_TYPE_A] >> 22) & 0xF;
-        programCoverage = (AreaCoverage)((blocks[BLOCK_TYPE_A] >> 18) & 0xF);
-        programRefNumber = (blocks[BLOCK_TYPE_A] >> 10) & 0xFF;
-        callsign = decodeCallsign(piCode);
-
-        // Update timeout
-        blockALastUpdate = std::chrono::high_resolution_clock::now();;
+        const uint16_t pi = (blocks[BLOCK_TYPE_A] >> 10) & 0xFFFF;
+        const auto now = Metadata::Clock::now();
+        if (metadata.piCode != pi && Metadata::fresh(metadata.identityUpdated, now) && candidatePI != pi) {
+            candidatePI = pi;
+            return;
+        }
+        if (metadata.identityUpdated == Metadata::Clock::time_point{} || metadata.piCode != pi) {
+            resetStation();
+            metadata.piCode = pi;
+            metadata.countryCode = (pi >> 12) & 0xF;
+            metadata.programCoverage = static_cast<AreaCoverage>((pi >> 8) & 0xF);
+            metadata.programRefNumber = pi & 0xFF;
+            metadata.callsign = decodeCallsign(pi);
+        }
+        candidatePI.reset();
+        metadata.identityUpdated = now;
+        metadataChanged = true;
     }
 
     void Decoder::decodeBlockB() {
-        // Acquire lock
-        std::lock_guard<std::mutex> lck(blockBMtx);
-
         // If it didn't decode properly return (TODO: Make sure this is not needed)
         if (!blockAvail[BLOCK_TYPE_B]) { return; }
 
@@ -313,19 +358,17 @@ namespace rds {
 
         // Decode traffic program and program type
         trafficProgram = (blocks[BLOCK_TYPE_B] >> 20) & 1;
-        programType = (ProgramType)((blocks[BLOCK_TYPE_B] >> 15) & 0x1F);
+        metadata.programType = (ProgramType)((blocks[BLOCK_TYPE_B] >> 15) & 0x1F);
 
         // Update timeout
-        blockBLastUpdate = std::chrono::high_resolution_clock::now();
+        metadata.typeUpdated = Metadata::Clock::now();
+        metadataChanged = true;
     }
 
     void Decoder::decodeGroup0() {
-        // Acquire lock
-        std::lock_guard<std::mutex> lck(group0Mtx);
-
         // Decode Block B data
         trafficAnnouncement = (blocks[BLOCK_TYPE_B] >> 14) & 1;
-        music = (blocks[BLOCK_TYPE_B] >> 13) & 1;
+        metadata.music = (blocks[BLOCK_TYPE_B] >> 13) & 1;
         uint8_t diBit = (blocks[BLOCK_TYPE_B] >> 12) & 1;
         uint8_t offset = ((blocks[BLOCK_TYPE_B] >> 10) & 0b11);
         uint8_t diOffset = 3 - offset;
@@ -352,13 +395,11 @@ namespace rds {
         }
 
         // Update timeout
-        group0LastUpdate = std::chrono::high_resolution_clock::now();
+        metadata.basicUpdated = Metadata::Clock::now();
+        metadataChanged = true;
     }
 
     void Decoder::decodeGroup2() {
-        // Acquire lock
-        std::lock_guard<std::mutex> lck(group2Mtx);
-
         // Get char offset and write chars in the Radiotext
         bool nAB = (blocks[BLOCK_TYPE_B] >> 14) & 1;
         uint8_t offset = (blocks[BLOCK_TYPE_B] >> 10) & 0xF;
@@ -401,13 +442,11 @@ namespace rds {
         }
 
         // Update timeout
-        group2LastUpdate = std::chrono::high_resolution_clock::now();
+        metadata.textUpdated = Metadata::Clock::now();
+        metadataChanged = true;
     }
 
     void Decoder::decodeGroup10() {
-        // Acquire lock
-        std::lock_guard<std::mutex> lck(group10Mtx);
-
         // Check if the text needs to be cleared
         bool ab = (blocks[BLOCK_TYPE_B] >> 14) & 1;
         if (ab != ptnAB) {
@@ -441,7 +480,8 @@ namespace rds {
         }
 
         // Update timeout
-        group10LastUpdate = std::chrono::high_resolution_clock::now();
+        metadata.typeNameUpdated = Metadata::Clock::now();
+        metadataChanged = true;
     }
 
     void Decoder::decodeGroup() {
@@ -534,28 +574,4 @@ namespace rds {
         }
     }
 
-    bool Decoder::blockAValid() {
-        auto now = std::chrono::high_resolution_clock::now();
-        return (std::chrono::duration_cast<std::chrono::milliseconds>(now - blockALastUpdate)).count() < RDS_BLOCK_A_TIMEOUT_MS;
-    }
-
-    bool Decoder::blockBValid() {
-        auto now = std::chrono::high_resolution_clock::now();
-        return (std::chrono::duration_cast<std::chrono::milliseconds>(now - blockBLastUpdate)).count() < RDS_BLOCK_B_TIMEOUT_MS;
-    }
-
-    bool Decoder::group0Valid() {
-        auto now = std::chrono::high_resolution_clock::now();
-        return (std::chrono::duration_cast<std::chrono::milliseconds>(now - group0LastUpdate)).count() < RDS_GROUP_0_TIMEOUT_MS;
-    }
-
-    bool Decoder::group2Valid() {
-        auto now = std::chrono::high_resolution_clock::now();
-        return (std::chrono::duration_cast<std::chrono::milliseconds>(now - group2LastUpdate)).count() < RDS_GROUP_2_TIMEOUT_MS;
-    }
-
-    bool Decoder::group10Valid() {
-        auto now = std::chrono::high_resolution_clock::now();
-        return (std::chrono::duration_cast<std::chrono::milliseconds>(now - group10LastUpdate)).count() < RDS_GROUP_10_TIMEOUT_MS;
-    }
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <ctime>
 
 class SondeFullData {
 public:
@@ -11,6 +12,7 @@ public:
 		spd = hdg = climb = 0;
 		temp = rh = dewpt = pressure = 0;
 		calibrated = false;
+		calib_percent = 0;
 		auxData = "";
 	};
 

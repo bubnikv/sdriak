@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <dsp/processor.h>
 #include <dsp/buffer/history_buffer.h>
 #include <dsp/loop/phase_control_loop.h>
@@ -33,8 +34,13 @@ dsp::complex_t PHASE_REF[2] = {
     { -0.707106781186547f, -0.707106781186547f }
 };
 
-class LineSync : public dsp::Processor<float, float> {
-    using base_type = dsp::Processor<float, float>;
+struct AtvLine {
+    float samples[LINE_SIZE];
+    int horizontalLock;
+};
+
+class LineSync : public dsp::block {
+    using base_type = dsp::block;
 public:
     LineSync() {}
 
@@ -68,7 +74,10 @@ public:
         maxPeriod = (int32_t)(1.0001 * (float)(1 << 30));
         minPeriod = (int32_t)(0.9999 * (float)(1 << 30));
     
-        base_type::init(in);
+        input = in;
+        base_type::registerInput(input);
+        base_type::registerOutput(&out);
+        base_type::_block_init = true;
     }
 
     void setInterpParams(int interpPhaseCount, int interpTapCount) {
@@ -96,20 +105,28 @@ public:
         dsp::block::TempStop guard(this);
         offset = 0;
         phase = 0;
+        pixel = 0;
+        locked = 0;
+        period = 0x800072F3 >> 1;
+        hist.clear();
+        out.flush();
     }
 
+    void setFastLock(bool enabled) { fastLock.store(enabled, std::memory_order_relaxed); }
+
     int run() {
-        int count = base_type::_in->read();
+        int count = input->read();
         if (count < 0) { return -1; }
 
-        const float* window = hist.push(base_type::_in->readBuf, count);
+        const float* window = hist.push(input->readBuf, count);
 
         // Process samples while they are available
         while (offset < count) {
+            float* line = out.writeBuf->samples;
             // While the offset is negative, out put zeros
             while (offset < 0 && pixel < LINE_SIZE) {
                 // Output a zero
-                base_type::out.writeBuf[pixel++] = 0.0f;
+                line[pixel++] = 0.0f;
 
                 // Increment the phase
                 phase += period;
@@ -120,7 +137,7 @@ public:
             // Process as much of a line as possible
             while (offset < count && pixel < LINE_SIZE) {
                 // Compute the output sample
-                volk_32f_x2_dot_prod_32f(&base_type::out.writeBuf[pixel++], &window[offset], interpBank.phase((phase >> 23) & 0x7F), _interpTapCount);
+                volk_32f_x2_dot_prod_32f(&line[pixel++], &window[offset], interpBank.phase((phase >> 23) & 0x7F), _interpTapCount);
                 
                 // Increment the phase
                 phase += period;
@@ -134,15 +151,15 @@ public:
                 float left = 0.0f, right = 0.0f;
                 int lc = 0, rc = 0;
                 for (int i = SYNC_L_START; i < LINE_SIZE; i++) {
-                    left += base_type::out.writeBuf[i];
+                    left += line[i];
                     lc++;
                 }
                 for (int i = 0; i < SYNC_R_START; i++) {
-                    left += base_type::out.writeBuf[i];
+                    left += line[i];
                     lc++;
                 }
                 for (int i = SYNC_R_START; i < SYNC_R_END; i++) {
-                    right += base_type::out.writeBuf[i];
+                    right += line[i];
                     rc++;
                 }
 
@@ -186,7 +203,7 @@ public:
                 float lowest = INFINITY;
                 int lowestId = -1;
                 for (int i = 0; i < LINE_SIZE; i++) {
-                    float val =  base_type::out.writeBuf[i];
+                    float val = line[i];
                     if (val < lowest) {
                         lowest = val;
                         lowestId = i;
@@ -206,13 +223,14 @@ public:
 
                 // If not locked, attempt to lock by forcing the sync to happen at the right spot
                 // TODO: This triggers waaaay too easily at low SNR
-                if (!locked && fastLock) {
+                if (!locked && fastLock.load(std::memory_order_relaxed)) {
                     offset += lowestId - SYNC_R_START;
                     locked = MAX_LOCK / 2;
                 }
 
                 // Output line
-                if (!base_type::out.swap(LINE_SIZE)) { break; }
+                out.writeBuf->horizontalLock = locked;
+                if (!out.swap(1)) { break; }
                 pixel = 0;
             }
         }
@@ -223,16 +241,11 @@ public:
         hist.advance(count);
 
         // Swap if some data was generated
-        base_type::_in->flush();
+        input->flush();
         return 0;
     }
 
-    float syncBias = 0;
-
-    uint32_t period = (0x800072F3 >> 1);//(1 << 31) + 1;
-
-    int locked = 0;
-    bool fastLock = true;
+    dsp::stream<AtvLine> out{1};
 
 protected:
     // Returns the bank instead of assigning it, and takes the dimensions as
@@ -263,4 +276,8 @@ protected:
 
     int offset = 0;
     int pixel = 0;
+    dsp::stream<float>* input = nullptr;
+    uint32_t period = 0x800072F3 >> 1;
+    int locked = 0;
+    std::atomic<bool> fastLock{true};
 };

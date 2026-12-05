@@ -11,6 +11,7 @@
 #include <dsp/sink/handler_sink.h>
 #include <gui/widgets/folder_select.h>
 #include <gui/widgets/symbol_diagram.h>
+#include <utils/latest_value.h>
 #include <m17dsp.h>
 #include <fstream>
 #include <chrono>
@@ -33,7 +34,6 @@ class M17DecoderModule : public ModuleManager::Instance {
 public:
     M17DecoderModule(std::string name) : diag(0.6, 480) {
         this->name = name;
-        lsf.valid = false;
 
         // Load config
         {
@@ -110,6 +110,10 @@ public:
         // Stop DSP here
         decoder.stop();
         resamp.stop();
+        decoder.resetReception();
+        pendingLink.clear();
+        displayedLink = {};
+        diag.clear();
 
         sigpath::vfoManager.deleteVFO(vfo);
         enabled = false;
@@ -120,6 +124,13 @@ public:
     }
 
 private:
+    using Clock = std::chrono::steady_clock;
+
+    struct LinkStatus {
+        M17LSF lsf{};
+        Clock::time_point updated{};
+    };
+
     static void menuHandler(void* ctx) {
         M17DecoderModule* _this = (M17DecoderModule*)ctx;
 
@@ -130,77 +141,31 @@ private:
         ImGui::SetNextItemWidth(menuWidth);
         _this->diag.draw();
 
-        {
-            std::lock_guard lck(_this->lsfMtx);
+        _this->pendingLink.tryTake(_this->displayedLink);
+        const auto& link = _this->displayedLink;
+        const auto& lsf = link.lsf;
+        const bool valid = lsf.valid && Clock::now() - link.updated <= std::chrono::seconds(1);
 
-            auto now = std::chrono::high_resolution_clock::now();
-            if (std::chrono::duration_cast<std::chrono::milliseconds>(now - _this->lastUpdated).count() > 1000) {
-                _this->lsf.valid = false;
-            }
-
-            ImGui::BeginTable(CONCAT("##m17_info_tbl_", _this->name), 2, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders);
-            if (!_this->lsf.valid) {
+        if (ImGui::BeginTable(CONCAT("##m17_info_tbl_", _this->name), 2,
+                              ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders)) {
+            const auto row = [](const char* name) {
                 ImGui::TableNextRow();
                 ImGui::TableSetColumnIndex(0);
-                ImGui::TextUnformatted("Source");
+                ImGui::TextUnformatted(name);
                 ImGui::TableSetColumnIndex(1);
-                ImGui::TextUnformatted("--");
-
-                ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(0);
-                ImGui::TextUnformatted("Destination");
-                ImGui::TableSetColumnIndex(1);
-                ImGui::TextUnformatted("--");
-
-                ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(0);
-                ImGui::TextUnformatted("Data Type");
-                ImGui::TableSetColumnIndex(1);
-                ImGui::TextUnformatted("--");
-
-                ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(0);
-                ImGui::TextUnformatted("Encryption");
-                ImGui::TableSetColumnIndex(1);
-                ImGui::TextUnformatted("-- (Subtype --)");
-
-                ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(0);
-                ImGui::TextUnformatted("CAN");
-                ImGui::TableSetColumnIndex(1);
-                ImGui::TextUnformatted("--");
-            }
-            else {
-                ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(0);
-                ImGui::TextUnformatted("Source");
-                ImGui::TableSetColumnIndex(1);
-                ImGui::TextUnformatted(_this->lsf.src.c_str());
-
-                ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(0);
-                ImGui::TextUnformatted("Destination");
-                ImGui::TableSetColumnIndex(1);
-                ImGui::TextUnformatted(_this->lsf.dst.c_str());
-
-                ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(0);
-                ImGui::TextUnformatted("Data Type");
-                ImGui::TableSetColumnIndex(1);
-                ImGui::TextUnformatted(M17DataTypesTxt[_this->lsf.dataType]);
-
-                ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(0);
-                ImGui::TextUnformatted("Encryption");
-                ImGui::TableSetColumnIndex(1);
-                ImGui::Text("%s (Subtype %d)", M17EncryptionTypesTxt[_this->lsf.encryptionType], _this->lsf.encryptionSubType);
-
-                ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(0);
-                ImGui::TextUnformatted("CAN");
-                ImGui::TableSetColumnIndex(1);
-                ImGui::Text("%d", _this->lsf.channelAccessNum);
-            }
+            };
+            row("Source");
+            ImGui::TextUnformatted(valid ? lsf.src.c_str() : "--");
+            row("Destination");
+            ImGui::TextUnformatted(valid ? lsf.dst.c_str() : "--");
+            row("Data Type");
+            ImGui::TextUnformatted(valid ? M17DataTypesTxt[lsf.dataType] : "--");
+            row("Encryption");
+            if (valid) { ImGui::Text("%s (Subtype %d)", M17EncryptionTypesTxt[lsf.encryptionType], lsf.encryptionSubType); }
+            else { ImGui::TextUnformatted("-- (Subtype --)"); }
+            row("CAN");
+            if (valid) { ImGui::Text("%d", lsf.channelAccessNum); }
+            else { ImGui::TextUnformatted("--"); }
             ImGui::EndTable();
         }
 
@@ -229,8 +194,7 @@ private:
         if (!_this->enabled) { style::endDisabled(); }
     }
 
-    // Runs on the slicer's thread; tryWrite() drops the frame rather than
-    // wait for the GUI.
+    // Runs on the slicer's thread.
     static void _diagHandler(const float* data, int count, void* ctx) {
         M17DecoderModule* _this = (M17DecoderModule*)ctx;
         _this->diag.tryWrite(data, count);
@@ -246,9 +210,7 @@ private:
 
     static void lsfHandler(M17LSF& lsf, void* ctx) {
         M17DecoderModule* _this = (M17DecoderModule*)ctx;
-        std::lock_guard lck(_this->lsfMtx);
-        _this->lastUpdated = std::chrono::high_resolution_clock::now();
-        _this->lsf = lsf;
+        _this->pendingLink.publish({lsf, Clock::now()});
     }
 
     std::string name;
@@ -269,9 +231,8 @@ private:
 
     bool showLines = false;
 
-    M17LSF lsf;
-    std::mutex lsfMtx;
-    std::chrono::time_point<std::chrono::high_resolution_clock> lastUpdated;
+    LatestValue<LinkStatus> pendingLink;
+    LinkStatus displayedLink;
 };
 
 MOD_EXPORT void _INIT_() {

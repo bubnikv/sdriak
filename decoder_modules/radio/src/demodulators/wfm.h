@@ -91,6 +91,10 @@ namespace demod {
             demod.stop();
             rdsDemod.stop();
             hs.stop();
+            rdsDecode.reset();
+            displayedMetadata = {};
+            metadataFrame = -1;
+            diag.clear();
         }
 
         void showMenu() {
@@ -127,104 +131,46 @@ namespace demod {
             float menuWidth = ImGui::GetContentRegionAvail().x;
 
             if (_rds && _rdsInfo) {
-                ImGui::BeginTable(("##radio_wfm_rds_info_tbl_" + name).c_str(), 2, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders);
-                if (rdsDecode.piCodeValid()) {
-                    ImGui::TableNextRow();
-                    ImGui::TableSetColumnIndex(0);
-                    ImGui::TextUnformatted("PI Code");
-                    ImGui::TableSetColumnIndex(1);
-                    if (rdsRegion == RDS_REGION_NORTH_AMERICA) {
-                        ImGui::Text("0x%04X (%s)", rdsDecode.getPICode(), rdsDecode.getCallsign().c_str());
-                    }
-                    else {
-                        ImGui::Text("0x%04X", rdsDecode.getPICode());
-                    }
-                    
-                    ImGui::TableNextRow();
-                    ImGui::TableSetColumnIndex(0);
-                    ImGui::TextUnformatted("Country Code");
-                    ImGui::TableSetColumnIndex(1);
-                    ImGui::Text("%d", rdsDecode.getCountryCode());
+                updateMetadata();
+                const auto& data = displayedMetadata;
+                if (ImGui::BeginTable(("##radio_wfm_rds_info_tbl_" + name).c_str(), 2,
+                                      ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders)) {
+                    const auto row = [](const char* label) {
+                        ImGui::TableNextRow();
+                        ImGui::TableSetColumnIndex(0);
+                        ImGui::TextUnformatted(label);
+                        ImGui::TableSetColumnIndex(1);
+                    };
+                    const bool northAmerica = rdsRegion == RDS_REGION_NORTH_AMERICA;
+                    const bool identityValid = rds::Metadata::fresh(data.identityUpdated, metadataTime);
+                    row("PI Code");
+                    if (identityValid && northAmerica) { ImGui::Text("0x%04X (%s)", data.piCode, data.callsign.c_str()); }
+                    else if (identityValid) { ImGui::Text("0x%04X", data.piCode); }
+                    else { ImGui::TextUnformatted(northAmerica ? "0x---- (----)" : "0x----"); }
 
-                    ImGui::TableNextRow();
-                    ImGui::TableSetColumnIndex(0);
-                    ImGui::TextUnformatted("Program Coverage");
-                    ImGui::TableSetColumnIndex(1);
-                    ImGui::Text("%s (%d)", rds::AREA_COVERAGE_TO_STR[rdsDecode.getProgramCoverage()], rdsDecode.getProgramCoverage());
+                    row("Country Code");
+                    if (identityValid) { ImGui::Text("%d", data.countryCode); }
+                    else { ImGui::TextUnformatted("--"); }
 
-                    ImGui::TableNextRow();
-                    ImGui::TableSetColumnIndex(0);
-                    ImGui::TextUnformatted("Reference Number");
-                    ImGui::TableSetColumnIndex(1);
-                    ImGui::Text("%d", rdsDecode.getProgramRefNumber());
+                    row("Program Coverage");
+                    if (identityValid) { ImGui::Text("%s (%d)", rds::AREA_COVERAGE_TO_STR[data.programCoverage], data.programCoverage); }
+                    else { ImGui::TextUnformatted("------- (--)"); }
+
+                    row("Reference Number");
+                    if (identityValid) { ImGui::Text("%d", data.programRefNumber); }
+                    else { ImGui::TextUnformatted("--"); }
+
+                    row("Program Type");
+                    if (rds::Metadata::fresh(data.typeUpdated, metadataTime)) {
+                        auto names = northAmerica ? rds::PROGRAM_TYPE_US_TO_STR : rds::PROGRAM_TYPE_EU_TO_STR;
+                        ImGui::Text("%s (%d)", names[data.programType], data.programType);
+                    } else { ImGui::TextUnformatted("------- (--)"); }
+
+                    row("Music");
+                    if (rds::Metadata::fresh(data.basicUpdated, metadataTime)) { ImGui::TextUnformatted(data.music ? "Yes" : "No"); }
+                    else { ImGui::TextUnformatted("---"); }
+                    ImGui::EndTable();
                 }
-                else {
-                    ImGui::TableNextRow();
-                    ImGui::TableSetColumnIndex(0);
-                    ImGui::TextUnformatted("PI Code");
-                    ImGui::TableSetColumnIndex(1);
-                    if (rdsRegion == RDS_REGION_NORTH_AMERICA) {
-                        ImGui::TextUnformatted("0x---- (----)");
-                    }
-                    else {
-                        ImGui::TextUnformatted("0x----");
-                    }
-                    
-                    ImGui::TableNextRow();
-                    ImGui::TableSetColumnIndex(0);
-                    ImGui::TextUnformatted("Country Code");
-                    ImGui::TableSetColumnIndex(1);
-                    ImGui::TextUnformatted("--");  // TODO: String
-
-                    ImGui::TableNextRow();
-                    ImGui::TableSetColumnIndex(0);
-                    ImGui::TextUnformatted("Program Coverage");
-                    ImGui::TableSetColumnIndex(1);
-                    ImGui::TextUnformatted("------- (--)");
-
-                    ImGui::TableNextRow();
-                    ImGui::TableSetColumnIndex(0);
-                    ImGui::TextUnformatted("Reference Number");
-                    ImGui::TableSetColumnIndex(1);
-                    ImGui::TextUnformatted("--");
-                }
-
-                if (rdsDecode.programTypeValid()) {
-                    ImGui::TableNextRow();
-                    ImGui::TableSetColumnIndex(0);
-                    ImGui::TextUnformatted("Program Type");
-                    ImGui::TableSetColumnIndex(1);
-                    if (rdsRegion == RDS_REGION_NORTH_AMERICA) {
-                        ImGui::Text("%s (%d)", rds::PROGRAM_TYPE_US_TO_STR[rdsDecode.getProgramType()], rdsDecode.getProgramType());
-                    }
-                    else {
-                        ImGui::Text("%s (%d)", rds::PROGRAM_TYPE_EU_TO_STR[rdsDecode.getProgramType()], rdsDecode.getProgramType());
-                    }
-                }
-                else {
-                    ImGui::TableNextRow();
-                    ImGui::TableSetColumnIndex(0);
-                    ImGui::TextUnformatted("Program Type");
-                    ImGui::TableSetColumnIndex(1);
-                    ImGui::TextUnformatted("------- (--)");  // TODO: String
-                }
-
-                if (rdsDecode.musicValid()) {
-                    ImGui::TableNextRow();
-                    ImGui::TableSetColumnIndex(0);
-                    ImGui::TextUnformatted("Music");
-                    ImGui::TableSetColumnIndex(1);
-                    ImGui::Text("%s", rdsDecode.getMusic() ? "Yes":"No");
-                }
-                else {
-                    ImGui::TableNextRow();
-                    ImGui::TableSetColumnIndex(0);
-                    ImGui::TextUnformatted("Music");
-                    ImGui::TableSetColumnIndex(1);
-                    ImGui::TextUnformatted("---");
-                }
-
-                ImGui::EndTable();
 
                 ImGui::SetNextItemWidth(menuWidth);
                 diag.draw();
@@ -274,13 +220,20 @@ namespace demod {
         }
 
     private:
+        void updateMetadata() {
+            const int frame = ImGui::GetFrameCount();
+            if (metadataFrame == frame) { return; }
+            rdsDecode.takeMetadata(displayedMetadata);
+            metadataTime = rds::Metadata::Clock::now();
+            metadataFrame = frame;
+        }
+
         static void rdsHandler(uint8_t* data, int count, void* ctx) {
             WFM* _this = (WFM*)ctx;
             _this->rdsDecode.process(data, count);
         }
 
-        // Runs on the RDS demodulator's thread; tryWrite() drops the frame
-        // rather than wait for the GUI.
+        // Runs on the RDS demodulator's thread.
         static void _diagHandler(const float* data, int count, void* ctx) {
             WFM* _this = (WFM*)ctx;
             _this->diag.tryWrite(data, count);
@@ -290,21 +243,17 @@ namespace demod {
             WFM* _this = (WFM*)ctx;
             if (!_this->_rds) { return; }
 
-            // Generate string depending on RDS mode. Buffer is sized for the
-            // worst-case UTF-8 expansion of the repertoire-decoded fields.
+            _this->updateMetadata();
+            const auto& data = _this->displayedMetadata;
+            const bool hasService = rds::Metadata::fresh(data.basicUpdated, _this->metadataTime);
+            const bool hasText = rds::Metadata::fresh(data.textUpdated, _this->metadataTime);
+            if (!hasService && !hasText) { return; }
+
+            const auto& service = _this->_rdsIncremental ? data.programServiceName : data.programServiceNameFullUpdate;
+            const auto& text = _this->_rdsIncremental ? data.radioText : data.radioTextFullUpdate;
             char buf[512];
-            if (_this->rdsDecode.PSNameValid() && _this->rdsDecode.radioTextValid()) {
-                snprintf(buf, sizeof(buf), "RDS: %s - %s", _this->rdsDecode.getPSName(_this->_rdsIncremental).c_str(), _this->rdsDecode.getRadioText(_this->_rdsIncremental).c_str());
-            }
-            else if (_this->rdsDecode.PSNameValid()) {
-                snprintf(buf, sizeof(buf), "RDS: %s", _this->rdsDecode.getPSName(_this->_rdsIncremental).c_str());
-            }
-            else if (_this->rdsDecode.radioTextValid()) {
-                snprintf(buf, sizeof(buf), "RDS: %s", _this->rdsDecode.getRadioText(_this->_rdsIncremental).c_str());
-            }
-            else {
-                return;
-            }
+            if (hasService && hasText) { snprintf(buf, sizeof(buf), "RDS: %s - %s", service.c_str(), text.c_str()); }
+            else { snprintf(buf, sizeof(buf), "RDS: %s", hasService ? service.c_str() : text.c_str()); }
 
             // Calculate paddings
             ImVec2 min = args.min;
@@ -335,6 +284,9 @@ namespace demod {
         ImGui::SymbolDiagram diag;
 
         rds::Decoder rdsDecode;
+        rds::Metadata displayedMetadata;
+        rds::Metadata::Clock::time_point metadataTime{};
+        int metadataFrame = -1;
 
         bool _stereo = false;
         bool _lowPass = true;

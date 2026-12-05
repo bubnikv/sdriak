@@ -19,8 +19,13 @@ static float dewpt(float temp, float rh);
 static float altitude_to_pressure(float alt);
 
 namespace radiosonde {
+	class DecoderBlock : public dsp::block {
+	public:
+		virtual void resetDecoder() = 0;
+	};
+
 	template<typename T, T* (*decoder_init)(int), void (*decoder_deinit)(T*), ParserStatus (*decoder_get)(T*, SondeData*, const float*, size_t)>
-	class Decoder : public dsp::block {
+	class Decoder : public DecoderBlock {
 		public:
 			Decoder() {}
 			~Decoder() {
@@ -36,11 +41,21 @@ namespace radiosonde {
 				m_in = in;
 				m_ctx = ctx;
 				m_callback = callback;
+				m_sampleRate = samplerate;
 				m_decoder = decoder_init(samplerate);
 				m_count = m_offset = 0;
 
 				dsp::block::registerInput(m_in);
 				dsp::block::_block_init = true;
+			}
+
+			// The owner calls this only after the previous worker stopped.
+			void resetDecoder() override {
+				T* fresh = decoder_init(m_sampleRate);
+				if (!fresh) { throw std::bad_alloc(); }
+				decoder_deinit(m_decoder);
+				m_decoder = fresh;
+				m_data.init();
 			}
 
 			void deinit(void) {
@@ -123,6 +138,7 @@ namespace radiosonde {
 			void (*m_callback)(SondeFullData *data, void *ctx);
 			void *m_ctx;
 			T *m_decoder;
+			int m_sampleRate;
 			int m_count, m_offset;
 			SondeFullData m_data;
 

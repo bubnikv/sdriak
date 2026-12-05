@@ -3,6 +3,7 @@
 #include <string.h>
 #include <ctype.h>
 #include "gpx.hpp"
+#include "utils.hpp"
 
 #define GPX_TIME_FORMAT "%Y-%m-%dT%H:%M:%SZ"
 
@@ -76,13 +77,13 @@ GPXWriter::addTrackPoint(time_t time, float lat, float lon, float alt, float spd
 	if (isnan(lat) || isnan(lon) || isnan(alt)) return;
 	if (lat == 0 && lon == 0 && alt == 0) return;       /* -ffast-math breaks NaN */
 	if (time == m_time || (lat == m_lat && lon == m_lon && alt == m_alt)) return;
+	if (!formatSondeUtc(timestr, sizeof(timestr), GPX_TIME_FORMAT, time)) return;
 
 	m_lat = lat;
 	m_lon = lon;
 	m_alt = alt;
 	m_time = time;
 
-	strftime(timestr, sizeof(timestr), GPX_TIME_FORMAT, gmtime(&time));
 	fprintf(m_fd, "<trkpt lat=\"%f\" lon=\"%f\">\n", lat, lon);
 	fprintf(m_fd, "<time>%s</time>\n", timestr);
 	fprintf(m_fd, "<ele>%f</ele>\n", alt);

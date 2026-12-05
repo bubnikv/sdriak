@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <dsp/buffer/history_buffer.h>
 #include <dsp/block.h>
 #include <dsp/hier_block.h>
@@ -446,8 +447,6 @@ namespace dsp {
 
         void init(stream<uint8_t>* in) {
             _in = in;
-            lastConseqTime = std::chrono::high_resolution_clock::now();
-
             codec = codec2_create(CODEC2_MODE_3200);
             sampsPerC2Frame = codec2_samples_per_frame(codec);
             sampsPerC2FrameDouble = sampsPerC2Frame * 2;
@@ -468,15 +467,16 @@ namespace dsp {
             block::registerInput(_in);
         }
 
-        bool isReceiving() {
-            std::lock_guard<std::recursive_mutex> lck(recvMtx);
-            return receiving && !timedOut();
+        bool isReceiving() const {
+            const auto deadline = receivingUntil.load(std::memory_order_relaxed);
+            return deadline != 0 && Clock::now().time_since_epoch().count() < deadline;
         }
 
-        bool timedOut() {
-            std::lock_guard<std::recursive_mutex> lck(recvMtx);
-            auto now = std::chrono::high_resolution_clock::now();
-            return std::chrono::duration_cast<std::chrono::milliseconds>(now - lastConseqTime).count() > M17_STREAM_TIMEOUT;
+        // The caller has stopped and joined this block.
+        void resetReception() {
+            receiving = false;
+            lastFn = 0;
+            receivingUntil.store(0, std::memory_order_relaxed);
         }
 
         int run() {
@@ -488,16 +488,12 @@ namespace dsp {
 
             // Check if we need to start or stop receiving
             bool consecutive = ((((int)fn - (int)lastFn + M17_END_FN) % M17_END_FN) == 1);
-            if (!receiving && consecutive) {
-                std::lock_guard<std::recursive_mutex> lck(recvMtx);
+            if (consecutive) {
                 receiving = true;
+                const auto deadline = Clock::now() + std::chrono::milliseconds(M17_STREAM_TIMEOUT);
+                receivingUntil.store(deadline.time_since_epoch().count(), std::memory_order_relaxed);
             }
-            else if (receiving && consecutive) {
-                std::lock_guard<std::recursive_mutex> lck(recvMtx);
-                lastConseqTime = std::chrono::high_resolution_clock::now();;
-            }
-            else if (receiving && !consecutive && timedOut()) {
-                std::lock_guard<std::recursive_mutex> lck(recvMtx);
+            else if (receiving && !isReceiving()) {
                 receiving = false;
             }
 
@@ -529,10 +525,10 @@ namespace dsp {
     private:
         stream<uint8_t>* _in;
 
-        std::recursive_mutex recvMtx;
+        using Clock = std::chrono::steady_clock;
+        std::atomic<Clock::duration::rep> receivingUntil{0};
         bool receiving = false;
         uint16_t lastFn = 0;
-        std::chrono::high_resolution_clock::time_point lastConseqTime;
 
         int16_t* int16Audio;
         float* floatAudio;
@@ -685,6 +681,10 @@ namespace dsp {
 
         bool isReceiving() {
             return decodeAudio.isReceiving();
+        }
+
+        void resetReception() {
+            decodeAudio.resetReception();
         }
 
         buffer::FrameTap<float>* diagTap = NULL;

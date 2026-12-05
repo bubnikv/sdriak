@@ -2,13 +2,8 @@
 #include <stdint.h>
 #include <string>
 #include <chrono>
-#include <mutex>
-
-#define RDS_BLOCK_A_TIMEOUT_MS  5000.0
-#define RDS_BLOCK_B_TIMEOUT_MS  5000.0
-#define RDS_GROUP_0_TIMEOUT_MS  5000.0
-#define RDS_GROUP_2_TIMEOUT_MS  5000.0
-#define RDS_GROUP_10_TIMEOUT_MS 5000.0
+#include <optional>
+#include <utils/latest_value.h>
 
 namespace rds {
     enum BlockType {
@@ -211,30 +206,38 @@ namespace rds {
         DECODER_IDENT_VARIABLE_PTY = (1 << 0)
     };
 
+    struct Metadata {
+        using Clock = std::chrono::steady_clock;
+
+        static bool fresh(Clock::time_point updated, Clock::time_point now) {
+            return updated != Clock::time_point{} && now - updated < std::chrono::seconds(5);
+        }
+
+        Clock::time_point identityUpdated{};
+        Clock::time_point typeUpdated{};
+        Clock::time_point basicUpdated{};
+        Clock::time_point textUpdated{};
+        Clock::time_point typeNameUpdated{};
+
+        uint16_t piCode = 0;
+        uint8_t countryCode = 0;
+        AreaCoverage programCoverage = AREA_COVERAGE_LOCAL;
+        uint8_t programRefNumber = 0;
+        std::string callsign;
+        ProgramType programType = PROGRAM_TYPE_EU_NONE;
+        bool music = false;
+        std::string programServiceName;
+        std::string programServiceNameFullUpdate;
+        std::string radioText;
+        std::string radioTextFullUpdate;
+        std::string programTypeName;
+    };
+
     class Decoder {
     public:
         void process(uint8_t* symbols, int count);
-
-        bool piCodeValid() { std::lock_guard<std::mutex> lck(blockAMtx); return blockAValid(); }
-        uint16_t getPICode() { std::lock_guard<std::mutex> lck(blockAMtx); return piCode; }
-        uint8_t getCountryCode() { std::lock_guard<std::mutex> lck(blockAMtx); return countryCode; }
-        uint8_t getProgramCoverage() { std::lock_guard<std::mutex> lck(blockAMtx); return programCoverage; }
-        uint8_t getProgramRefNumber() { std::lock_guard<std::mutex> lck(blockAMtx); return programRefNumber; }
-        std::string getCallsign() { std::lock_guard<std::mutex> lck(blockAMtx); return callsign; }
-        
-        bool programTypeValid() { std::lock_guard<std::mutex> lck(blockBMtx); return blockBValid(); }
-        ProgramType getProgramType() { std::lock_guard<std::mutex> lck(blockBMtx); return programType; }
-
-        bool musicValid() { std::lock_guard<std::mutex> lck(group0Mtx); return group0Valid(); }
-        bool getMusic() { std::lock_guard<std::mutex> lck(group0Mtx); return music; }
-        bool PSNameValid() { std::lock_guard<std::mutex> lck(group0Mtx); return group0Valid(); }
-        std::string getPSName(bool incremental) { std::lock_guard<std::mutex> lck(group0Mtx); return repertoireToUtf8(incremental ? programServiceName : programServiceNameFullUpdate); }
-
-        bool radioTextValid() { std::lock_guard<std::mutex> lck(group2Mtx); return group2Valid(); }
-        std::string getRadioText(bool incremental) { std::lock_guard<std::mutex> lck(group2Mtx); return repertoireToUtf8(incremental ? radioText : radioTextFullUpdate); }
-
-        bool programTypeNameValid() { std::lock_guard<std::mutex> lck(group10Mtx); return group10Valid(); }
-        std::string getProgramTypeName() { std::lock_guard<std::mutex> lck(group10Mtx); return repertoireToUtf8(programTypeName); }
+        bool takeMetadata(Metadata& value) { return pendingMetadata.tryTake(value); }
+        void reset(); // The symbol worker must be stopped.
 
     private:
         static uint16_t calcSyndrome(uint32_t block);
@@ -252,11 +255,8 @@ namespace rds {
         // Translate raw RDS bytes (EBU G0 repertoire) into a UTF-8 string
         static std::string repertoireToUtf8(const std::string& raw);
 
-        bool blockAValid();
-        bool blockBValid();
-        bool group0Valid();
-        bool group2Valid();
-        bool group10Valid();
+        void resetStation();
+        void publishMetadata();
 
         // State machine
         uint32_t shiftReg = 0;
@@ -264,46 +264,32 @@ namespace rds {
         int skip = 0;
         BlockType lastType = BLOCK_TYPE_A;
         int contGroup = 0;
-        uint32_t blocks[_BLOCK_TYPE_COUNT];
-        bool blockAvail[_BLOCK_TYPE_COUNT];
+        uint32_t blocks[_BLOCK_TYPE_COUNT]{};
+        bool blockAvail[_BLOCK_TYPE_COUNT]{};
 
-        // Block A (All groups)
-        std::mutex blockAMtx;
-        std::chrono::time_point<std::chrono::high_resolution_clock> blockALastUpdate{};  // 1970-01-01
-        uint16_t piCode;
-        uint8_t countryCode;
-        AreaCoverage programCoverage;
-        uint8_t programRefNumber;
-        std::string callsign;
+        Metadata metadata;
+        bool metadataChanged = false;
+        std::optional<uint16_t> candidatePI;
+        LatestValue<Metadata> pendingMetadata;
 
         // Block B (All groups)
-        std::mutex blockBMtx;
-        std::chrono::time_point<std::chrono::high_resolution_clock> blockBLastUpdate{};  // 1970-01-01
-        uint8_t groupType;
-        GroupVersion groupVer;
-        bool trafficProgram;
-        ProgramType programType;
+        uint8_t groupType = 0;
+        GroupVersion groupVer = GROUP_VER_A;
+        bool trafficProgram = false;
 
         // Group type 0
-        std::mutex group0Mtx;
-        std::chrono::time_point<std::chrono::high_resolution_clock> group0LastUpdate{};  // 1970-01-01
-        bool trafficAnnouncement;
-        bool music;
-        uint8_t decoderIdent;
-        uint16_t alternateFrequency;
+        bool trafficAnnouncement = false;
+        uint8_t decoderIdent = 0;
+        uint16_t alternateFrequency = 0;
         std::string programServiceName = "        ";
         std::string programServiceNameFullUpdate = "        ";
 
         // Group type 2
-        std::mutex group2Mtx;
-        std::chrono::time_point<std::chrono::high_resolution_clock> group2LastUpdate{};  // 1970-01-01
         bool rtAB = false;
         std::string radioText = "                                                                ";
         std::string radioTextFullUpdate = "                                                                ";
 
         // Group type 10
-        std::mutex group10Mtx;
-        std::chrono::time_point<std::chrono::high_resolution_clock> group10LastUpdate{};  // 1970-01-01
         bool ptnAB = false;
         std::string programTypeName = "        ";
 

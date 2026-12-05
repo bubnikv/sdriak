@@ -16,6 +16,7 @@
 #include <dsp/deframing.h>
 #include <falcon_fec.h>
 #include <falcon_packet.h>
+#include "gps_log_view.h"
 #include <dsp/sink.h>
 #include <dsp/buffer/frame_tap.h>
 
@@ -59,6 +60,12 @@ public:
         pkt.init(&falconRS.out);
         sink.init(&pkt.out, sinkHandler, this);
 
+#ifdef _WIN32
+        ffplay = _popen("ffplay -framedrop -infbuf -hide_banner -loglevel panic -window_title \"Falcon 9 Cameras\" -", "wb");
+#else
+        ffplay = popen("ffplay -framedrop -infbuf -hide_banner -loglevel panic -window_title \"Falcon 9 Cameras\" -", "wb");
+#endif
+
         demod.start();
         recov.start();
         split.start();
@@ -69,21 +76,18 @@ public:
         deframe.start();
         thr.start();
 
-#ifdef _WIN32
-        ffplay = _popen("ffplay -framedrop -infbuf -hide_banner -loglevel panic -window_title \"Falcon 9 Cameras\" -", "wb");
-#else
-        ffplay = popen("ffplay -framedrop -infbuf -hide_banner -loglevel panic -window_title \"Falcon 9 Cameras\" -", "wb");
-#endif
-
         gui::menu.registerEntry(name, menuHandler, this, this);
     }
 
     ~Falcon9DecoderModule() {
+        gui::menu.removeEntry(name);
+        disable();
     }
 
     void postInit() {}
 
     void enable() {
+        if (enabled) { return; }
         vfo = sigpath::vfoManager.createVFO(name, ImGui::WaterfallVFO::REF_CENTER, 0, 4000000, INPUT_SAMPLE_RATE, 4000000, 4000000, true);
 
         demod.setInput(vfo->output);
@@ -102,6 +106,7 @@ public:
     }
 
     void disable() {
+        if (!enabled) { return; }
         demod.stop();
         recov.stop();
         split.stop();
@@ -113,6 +118,7 @@ public:
         thr.stop();
 
         sigpath::vfoManager.deleteVFO(vfo);
+        vfo = nullptr;
         enabled = false;
     }
 
@@ -139,36 +145,8 @@ private:
         }
 
         if (_this->logsVisible) {
-            std::lock_guard<std::mutex> lck(_this->logsMtx);
-
-            ImGui::Begin("Falcon9 Telemetry");
-            ImGui::BeginTabBar("Falcon9Tabs");
-
-            // GPS Logs
-            ImGui::BeginTabItem("GPS");
-            if (ImGui::Button("Clear logs##GPSClear")) { _this->gpsLogs.clear(); }
-            ImGui::BeginChild(ImGuiID("GPSChild"));
-            ImGui::TextUnformatted(_this->gpsLogs.c_str());
-            ImGui::SetScrollHereY(1.0f);
-            ImGui::EndChild();
-            ImGui::EndTabItem();
-
-            // STMM1A Logs
-            ImGui::BeginTabItem("STMM1A");
-
-            ImGui::EndTabItem();
-
-            // STMM1B Logs
-            ImGui::BeginTabItem("STMM1B");
-
-            ImGui::EndTabItem();
-
-            // STMM1C Logs
-            ImGui::BeginTabItem("STMM1C");
-
-            ImGui::EndTabItem();
-
-            ImGui::EndTabBar();
+            const std::string title = "Falcon9 Telemetry##" + _this->name;
+            if (ImGui::Begin(title.c_str())) { _this->gpsLogView.draw(_this->gpsLog); }
             ImGui::End();
         }
 
@@ -178,17 +156,18 @@ private:
     static void sinkHandler(uint8_t* data, int count, void* ctx) {
         Falcon9DecoderModule* _this = (Falcon9DecoderModule*)ctx;
 
+        if (count < 10) { return; }
         uint16_t length = (((data[0] & 0b1111) << 8) | data[1]) + 2;
+        if (length > count || length < 25) { return; }
         uint64_t pktId = ((uint64_t)data[2] << 56) | ((uint64_t)data[3] << 48) | ((uint64_t)data[4] << 40) | ((uint64_t)data[5] << 32) | ((uint64_t)data[6] << 24) | ((uint64_t)data[7] << 16) | ((uint64_t)data[8] << 8) | data[9];
 
         if (pktId == 0x0117FE0800320303 || pktId == 0x0112FA0800320303) {
-            data[length - 2] = 0;
-            _this->logsMtx.lock();
-            _this->gpsLogs += (char*)(data + 25);
-            _this->logsMtx.unlock();
+            if (length < 27) { return; }
+            const std::string_view payload(reinterpret_cast<const char*>(data + 25), length - 27);
+            _this->gpsLog.append(payload.substr(0, payload.find('\0')));
         }
-        else if (pktId == 0x01123201042E1403) {
-            fwrite(data + 25, 1, 940, _this->ffplay);
+        else if (pktId == 0x01123201042E1403 && length >= 25 + 940) {
+            if (_this->ffplay) { fwrite(data + 25, 1, 940, _this->ffplay); }
             file.write((char*)(data + 25), 940);
         }
 
@@ -209,8 +188,8 @@ private:
 
     bool logsVisible = false;
 
-    std::mutex logsMtx;
-    std::string gpsLogs = "";
+    FalconGpsLog gpsLog;
+    FalconGpsLogView gpsLogView;
 
     // DSP Chain
     dsp::FloatFMDemod demod;

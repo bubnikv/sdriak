@@ -7,11 +7,11 @@
 #include <dsp/window/blackman.h>
 #include <signal_path/signal_path.h>
 #include "decode/decoder.hpp"
-#include "gpx.hpp"
-#include "ptu.hpp"
+#include "sonde_log.h"
+#include <gui/main_window.h>
 
 /* Display name, bandwidth, decoder */
-typedef std::tuple<const char*, float, dsp::block*> sondespec_t;
+typedef std::tuple<const char*, float, radiosonde::DecoderBlock*> sondespec_t;
 
 class RadiosondeDecoderModule : public ModuleManager::Instance {
 public:
@@ -26,9 +26,12 @@ public:
 private:
 	std::string name;
 	bool enabled = true;
-	bool gpxOutput = false, ptuOutput = false;
-	char gpxFilename[2048];
-	char ptuFilename[2048];
+	struct LogOutput {
+		bool enabled = false;
+		char filename[2048]{};
+		uint64_t request = 0;
+	};
+	LogOutput gpxOutput, ptuOutput;
 	VFOManager::VFO *vfo;
 	dsp::demod::FM<float> fmDemod;
 	dsp::multirate::RationalResamplerBlock<float> resampler;
@@ -51,15 +54,21 @@ private:
 		sondespec_t("MRZ-N1", 2e4, &mrzn1decoder),
 	};
 	int selectedType = -1;
-	dsp::block *activeDecoder;
+	radiosonde::DecoderBlock *activeDecoder;
 
-	SondeFullData lastData;
-	GPXWriter gpxWriter;
-	PTUWriter ptuWriter;
+	using Snapshot = std::shared_ptr<const SondeFullData>;
+	LatestValue<Snapshot> pendingTelemetry;
+	Snapshot displayedTelemetry;
+	std::shared_ptr<SondeLog> log = std::make_shared<SondeLog>();
+	uint64_t track = 1; // Advanced on the owner after the active decoder has stopped.
+	EventHandler<MainWindow::FrameDrawArgs> frameHandler{
+		[](MainWindow::FrameDrawArgs, void* ctx) { static_cast<RadiosondeDecoderModule*>(ctx)->pollOutputs(); }, this
+	};
 
 	static void menuHandler(void *ctx);
 	static void sondeDataHandler(SondeFullData *data, void *ctx);
 	static void onTypeSelected(void *ctx, int selection);
-	static void onGPXOutputChanged(void *ctx);
-	static void onPTUOutputChanged(void *ctx);
+	void changeOutput(SondeLog::File file, LogOutput& output, bool previouslyEnabled);
+	void pollOutputs();
+	void pollOutput(SondeLog::File file, LogOutput& output, const char* configKey);
 };

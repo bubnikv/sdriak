@@ -5,13 +5,9 @@
 #include <gui/gui.h>
 #include <signal_path/signal_path.h>
 #include <module.h>
-#include <filesystem>
-#include <dsp/sink/handler_sink.h>
-#include <gui/widgets/constellation_diagram.h>
+#include <utils/latest_value.h>
 #include "vor_decoder.h"
-#include <fstream>
-
-#define CONCAT(a, b) ((std::string(a) + b).c_str())
+#include <memory>
 
 SDRPP_MOD_INFO{
     /* Name:            */ "vor_receiver",
@@ -33,7 +29,7 @@ public:
         // TODO: Load config
 
         vfo = sigpath::vfoManager.createVFO(name, ImGui::WaterfallVFO::REF_CENTER, 0, INPUT_SAMPLE_RATE, INPUT_SAMPLE_RATE, INPUT_SAMPLE_RATE, INPUT_SAMPLE_RATE, true);
-        decoder = new vor::Decoder(vfo->output, 1);
+        decoder = std::make_unique<vor::Decoder>(vfo->output, 1);
         decoder->onBearing.bind(&VORReceiverModule::onBearing, this);
 
         decoder->start();
@@ -42,16 +38,14 @@ public:
     }
 
     ~VORReceiverModule() {
-        decoder->stop();
-        sigpath::vfoManager.deleteVFO(vfo);
+        disable();
         gui::menu.removeEntry(name);
-        delete decoder;
     }
 
     void postInit() {}
 
     void enable() {
-        double bw = gui::waterfall.getBandwidth();
+        if (enabled) { return; }
         vfo = sigpath::vfoManager.createVFO(name, ImGui::WaterfallVFO::REF_CENTER, 0, INPUT_SAMPLE_RATE, INPUT_SAMPLE_RATE, INPUT_SAMPLE_RATE, INPUT_SAMPLE_RATE, true);
 
         decoder->setInput(vfo->output);
@@ -62,9 +56,13 @@ public:
     }
 
     void disable() {
+        if (!enabled) { return; }
         decoder->stop();
 
         sigpath::vfoManager.deleteVFO(vfo);
+        vfo = nullptr;
+        pendingBearing.clear();
+        displayedBearing = {};
         enabled = false;
     }
 
@@ -76,19 +74,19 @@ private:
     static void menuHandler(void* ctx) {
         VORReceiverModule* _this = (VORReceiverModule*)ctx;
 
-        float menuWidth = ImGui::GetContentRegionAvail().x;
+        _this->pendingBearing.tryTake(_this->displayedBearing);
+        const auto reading = _this->displayedBearing;
 
         if (!_this->enabled) { style::beginDisabled(); }
 
-        ImGui::Text("Bearing: %f°", _this->bearing);
-        ImGui::Text("Quality: %0.1f%%", _this->quality);
+        ImGui::Text("Bearing: %f°", reading.bearing);
+        ImGui::Text("Quality: %0.1f%%", reading.quality);
 
         if (!_this->enabled) { style::endDisabled(); }
     }
 
     void onBearing(float nbearing, float nquality) {
-        bearing = (180.0f * nbearing / FL_M_PI);
-        quality = nquality * 100.0f;
+        pendingBearing.publish({180.0f * nbearing / FL_M_PI, nquality * 100.0f});
     }
 
     std::string name;
@@ -96,9 +94,14 @@ private:
 
     // DSP Chain
     VFOManager::VFO* vfo;
-    vor::Decoder* decoder;
+    std::unique_ptr<vor::Decoder> decoder;
 
-    float bearing = 0.0f, quality = 0.0f;
+    struct Bearing {
+        float bearing = 0.0f;
+        float quality = 0.0f;
+    };
+    LatestValue<Bearing> pendingBearing;
+    Bearing displayedBearing;
 };
 
 MOD_EXPORT void _INIT_() {
