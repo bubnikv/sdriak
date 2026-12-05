@@ -1,23 +1,13 @@
 #include <gui/widgets/symbol_diagram.h>
 #include <algorithm>
-#include <string.h>
 
 namespace ImGui {
-    SymbolDiagram::SymbolDiagram(float scale, int count) {
-        _scale = scale;
-        sampleCount = count;
+    SymbolDiagram::SymbolDiagram(float scale, int count)
+        : pending(count), displayed(count), _scale(scale), sampleCount(count) {}
 
-        buffer = new float[count];
-
-        memset(buffer, 0, sampleCount * sizeof(float));
-    }
-
-    SymbolDiagram::~SymbolDiagram() {
-        delete[] buffer;
-    }
+    SymbolDiagram::~SymbolDiagram() = default;
 
     void SymbolDiagram::draw(const ImVec2& size_arg) {
-        std::lock_guard<std::mutex> lck(bufferMtx);
         ImGuiWindow* window = GetCurrentWindow();
         ImGuiStyle& style = GetStyle();
         ImVec2 min = window->DC.CursorPos;
@@ -27,6 +17,14 @@ namespace ImGui {
         ItemSize(size, style.FramePadding.y);
         if (!ItemAdd(bb, 0)) {
             return;
+        }
+
+        {
+            std::unique_lock lock(bufferMtx, std::try_to_lock);
+            if (lock && updated) {
+                std::copy(pending.begin(), pending.end(), displayed.begin());
+                updated = false;
+            }
         }
 
         window->DrawList->AddRectFilled(min, ImVec2(min.x + size.x, min.y + size.y), IM_COL32(0, 0, 0, 255));
@@ -39,7 +37,7 @@ namespace ImGui {
         }
 
         for (int i = 0; i < sampleCount; i++) {
-            val = buffer[i] * _scale;
+            val = displayed[i] * _scale;
             if (val > 1.0f || val < -1.0f) { continue; }
             window->DrawList->AddCircleFilled(ImVec2(((float)i * increment) + min.x, ((val + 1) * (size.y * 0.5f)) + min.y), 2, col);
         }
@@ -47,17 +45,27 @@ namespace ImGui {
 
     float* SymbolDiagram::acquireBuffer() {
         bufferMtx.lock();
-        return buffer;
+        return pending.data();
     }
 
     void SymbolDiagram::releaseBuffer() {
+        updated = true;
         bufferMtx.unlock();
     }
 
     void SymbolDiagram::tryWrite(const float* data, int count) {
+        if (count <= 0) { return; }
         std::unique_lock<std::mutex> lck(bufferMtx, std::try_to_lock);
         if (!lck.owns_lock()) { return; }
-        memcpy(buffer, data, std::min<int>(count, sampleCount) * sizeof(float));
+        std::copy_n(data, std::min(count, sampleCount), pending.begin());
+        updated = true;
+    }
+
+    void SymbolDiagram::clear() {
+        std::lock_guard lock(bufferMtx);
+        std::fill(pending.begin(), pending.end(), 0.0f);
+        std::fill(displayed.begin(), displayed.end(), 0.0f);
+        updated = false;
     }
 
 }

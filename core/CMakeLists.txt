@@ -111,9 +111,33 @@ if (OPT_BUILD_TESTS AND NOT ANDROID)
     target_link_libraries(spectrum_frame_tests PRIVATE sdrpp_core)
     add_test(NAME spectrum_frame_tests COMMAND spectrum_frame_tests)
 
+    add_executable(waterfall_history_tests tests/waterfall_history_tests.cpp)
+    target_include_directories(waterfall_history_tests PRIVATE src)
+    add_test(NAME waterfall_history_tests COMMAND waterfall_history_tests)
+
     add_executable(rigctl_server_tests tests/rigctl_server_tests.cpp)
     target_link_libraries(rigctl_server_tests PRIVATE sdrpp_core)
     add_test(NAME rigctl_server_tests COMMAND rigctl_server_tests)
+
+    add_executable(ui_dispatcher_tests tests/ui_dispatcher_tests.cpp)
+    target_link_libraries(ui_dispatcher_tests PRIVATE sdrpp_core)
+    add_test(NAME ui_dispatcher_tests COMMAND ui_dispatcher_tests)
+
+    add_executable(latest_value_tests tests/latest_value_tests.cpp)
+    target_include_directories(latest_value_tests PRIVATE src)
+    target_link_libraries(latest_value_tests PRIVATE Threads::Threads)
+    add_test(NAME latest_value_tests COMMAND latest_value_tests)
+    set_tests_properties(latest_value_tests PROPERTIES TIMEOUT 15)
+
+    add_executable(line_image_rows_tests tests/line_image_rows_tests.cpp)
+    target_include_directories(line_image_rows_tests PRIVATE src)
+    target_link_libraries(line_image_rows_tests PRIVATE Threads::Threads)
+    add_test(NAME line_image_rows_tests COMMAND line_image_rows_tests)
+    set_tests_properties(line_image_rows_tests PROPERTIES TIMEOUT 15)
+
+    add_executable(path_picker_tests tests/path_picker_tests.cpp)
+    target_link_libraries(path_picker_tests PRIVATE sdrpp_core)
+    add_test(NAME path_picker_tests COMMAND path_picker_tests)
 
     add_executable(networking_tests tests/networking_tests.cpp)
     target_link_libraries(networking_tests PRIVATE sdrpp_core)

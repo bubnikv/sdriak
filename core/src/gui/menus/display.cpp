@@ -39,9 +39,7 @@ namespace displaymenu {
 
     void init() {
         // Define FFT sizes
-        // 1M disabled until the waterfall allocation path is hardened: it stores
-        // rawFFTSize * waterfallHeight floats (>1 GiB at a few hundred rows) and
-        // reallocs without checking for failure.
+        // A full 1M-bin history can use over 1 GiB at a few hundred rows.
         // fftSizes.define(1048576, "1048576", 1048576);
         fftSizes.define(524288, "524288", 524288);
         fftSizes.define(262144, "262144", 262144);

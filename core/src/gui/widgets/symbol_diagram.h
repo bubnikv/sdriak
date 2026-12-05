@@ -18,16 +18,20 @@ namespace ImGui {
 
         void releaseBuffer();
 
-        // Copies min(count, sample count) values in if the GUI is not drawing
-        // right now, and drops them otherwise. Never blocks, so a DSP thread
-        // can call it inline (see dsp::buffer::FrameTap).
+        // Copies up to sampleCount values when the handoff is available.
+        // DSP can call this inline (see dsp::buffer::FrameTap).
         void tryWrite(const float* data, int count);
+
+        // The owner calls this with the producer stopped.
+        void clear();
 
         std::vector<float> lines;
 
     private:
         std::mutex bufferMtx;
-        float* buffer;
+        std::vector<float> pending;
+        std::vector<float> displayed;
+        bool updated = false;
         float _scale;
         int sampleCount = 0;
     };

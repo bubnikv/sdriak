@@ -3,6 +3,8 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <dsp/stream.h>
+#include <array>
+#include <vector>
 #include <mutex>
 
 #include <utils/opengl_include_code.h>
@@ -21,12 +23,14 @@ namespace ImGui {
         void updateTexture();
 
         std::mutex bufferMtx;
+        std::array<std::vector<uint32_t>, 3> storage;
+        void* readyBuffer;
         void* activeBuffer;
 
         int _width;
         int _height;
 
-        GLuint textureId;
+        GLuint textureId = 0;
 
         bool newData = false;
     };

@@ -1,11 +1,12 @@
 #pragma once
 #include <atomic>
-#include <atomic>
+#include <chrono>
 #include <vector>
 #include <mutex>
 #include <cmath>
 #include <functional>
 #include <gui/widgets/bandplan.h>
+#include <gui/widgets/waterfall_history.h>
 #include <imgui/imgui.h>
 #include <imgui/imgui_internal.h>
 #include <utils/event.h>
@@ -143,8 +144,7 @@ namespace ImGui {
         int getFFTHeight();
 
         void setRawFFTSize(int size);
-        // Clears the stored lines (to -200 dB) and the drawn waterfall:
-        // history in another span or geometry would be drawn wrong.
+        // Discard the lines from the previous frequency span.
         void resetHistory();
 
         // Zoom wheel and pinch go here first; returning true consumes them
@@ -163,6 +163,10 @@ namespace ImGui {
 
         float* acquireLatestFFT(int& width);
         void releaseLatestFFT();
+        // Copy a newly rendered trace for off-thread analysis. A busy
+        // producer, stale trace, or undersized buffer returns zero.
+        int tryCopyLatestFFT(float* bins, int capacity, std::chrono::steady_clock::time_point after,
+                             std::chrono::steady_clock::time_point& capturedAt);
 
         bool centerFreqMoved = false;
         bool vfoFreqChanged = false;
@@ -244,10 +248,12 @@ namespace ImGui {
         void panView(double viewDelta, bool respectCenterFrequencyLock = false);
         void onPositionChange();
         void onResize();
-        void updateWaterfallFb();
+        void updateWaterfallFb(bool discardTexture = false);
+        void projectWaterfallHistory();
+        void colorWaterfallRow(int slot, const float* spectrum);
         void updateWaterfallTexture();
         void updateAllVFOs(bool checkRedrawRequired = false);
-        bool calculateVFOSignalInfo(float* fftLine, WaterfallVFO* vfo, float& strength, float& snr);
+        bool calculateVFOSignalInfo(const float* fftLine, WaterfallVFO* vfo, float& strength, float& snr);
         bool collectAutorangeBins(std::vector<float>& out, int lines); // pooled visible raw bins minus edges/DC notch
 
         std::atomic<bool> waterfallUpdate{false};
@@ -268,7 +274,6 @@ namespace ImGui {
 
         std::recursive_mutex buf_mtx;
         std::recursive_mutex latestFFTMtx;
-        std::mutex texMtx;
         std::mutex smoothingBufMtx;
 
         float vRange;
@@ -301,17 +306,23 @@ namespace ImGui {
         float waterfallMin;
         float waterfallMax;
 
-        //std::vector<std::vector<float>> rawFFTs;
-        int rawFFTSize;
-        float* rawFFTs = NULL;
+        std::atomic<int> rawFFTSize{0};
+        WaterfallHistory history;
         float* latestFFT = NULL;
         float* latestFFTHold = NULL;
         float* smoothingBuf = NULL;
         std::vector<float> autorangeVals;    // pooled surviving-bin buffer for the range estimators
-        int currentFFTLine = 0;
-        int fftLines = 0;
-
-        uint32_t* waterfallFb;
+        std::unique_ptr<uint32_t[]> waterfallFb;
+        std::vector<float> projectionScratch;
+        std::vector<uint8_t> textureFreshRows;
+        struct TextureRow {
+            double left = 0.0;
+            double width = 0.0;
+        };
+        std::vector<TextureRow> projectedTextureRows;
+        std::vector<TextureRow> textureRows;
+        int projectedRows = 0;
+        bool reprojectAgain = false;
         int textureWidth = 0;
         int textureHeight = 0;
 
@@ -357,5 +368,6 @@ namespace ImGui {
         ImVec2 mouseDownPos;
 
         ImVec2 lastMousePos;
+        std::chrono::steady_clock::time_point latestFFTTime{};
     };
 };

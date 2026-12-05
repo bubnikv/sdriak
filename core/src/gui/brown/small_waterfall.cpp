@@ -49,6 +49,10 @@ struct SubWaterfall::SubWaterfallPrivate {
                 pub->peaks.erase(pub->peaks.begin());
             }
             float* dest = waterfall.getFFTBuffer();
+            if (!dest) {
+                inputBuffer.erase(inputBuffer.begin(), inputBuffer.begin() + fftSize);
+                continue;
+            }
             memcpy(dest, spectrumLine, fftSize * sizeof(float));
             for (int q = 0; q < fftSize / 2; q++) {
                 std::swap(dest[q], dest[q + fftSize / 2]);
@@ -141,7 +145,6 @@ void SubWaterfall::init() {
 
 void SubWaterfall::draw() {
     pvt->waterfall.draw();
-    pvt->flushDrawUpdates();
 }
 
 void SubWaterfall::addAudioSamples(dsp::stereo_t* samples, int count, int sampleRate) {
@@ -160,10 +163,13 @@ void SubWaterfall::addAudioSamples(dsp::stereo_t* samples, int count, int sample
     count = pvt->res.process(count, samples, pvt->resampledV.data());
     samples = pvt->resampledV.data();
 
-    std::lock_guard<std::mutex> lock(pvt->inputBufferMutex);
-    int curr = pvt->inputBuffer.size();
-    pvt->inputBuffer.resize(curr + count);
-    memcpy(pvt->inputBuffer.data() + curr, samples, count * sizeof(dsp::stereo_t));
+    {
+        std::lock_guard<std::mutex> lock(pvt->inputBufferMutex);
+        int curr = pvt->inputBuffer.size();
+        pvt->inputBuffer.resize(curr + count);
+        memcpy(pvt->inputBuffer.data() + curr, samples, count * sizeof(dsp::stereo_t));
+    }
+    pvt->flushDrawUpdates();
 }
 void SubWaterfall::setFreqVisible(bool visible) {
     (void)visible;
