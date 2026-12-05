@@ -1079,5 +1079,12 @@ MOD_EXPORT void _DELETE_INSTANCE_(ModuleManager::Instance* instance) {
 }
 
 MOD_EXPORT void _END_() {
+    for (auto& [name, entry] : core::moduleManager.instances) {
+        if (entry.module.info != &_INFO_) { continue; }
+        auto* instance = static_cast<KiwiSDRSourceModule*>(entry.instance);
+        KiwiSDRSourceModule::stop(instance);
+        // A terminated receive loop can still need to be joined.
+        instance->kiwiSdrClient.stop();
+    }
     config.shutdown();
 }
