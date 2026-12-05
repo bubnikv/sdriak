@@ -2,6 +2,7 @@
 // CanControl, the UInt8 FFT dB mapping, PING/PONG stream positions and the
 // PONG timeout, the IQ meter and the published-sample count.
 #include <spyserver_client.h>
+#include <spyserver_session.h>
 #include <utils/networking.h>
 
 #include <atomic>
@@ -16,6 +17,14 @@
 
 namespace {
     using Clock = std::chrono::steady_clock;
+    using namespace std::chrono_literals;
+
+    template<class Predicate>
+    bool waitFor(const Predicate& pred, int ms) {
+        const auto end = Clock::now() + std::chrono::milliseconds(ms);
+        while (!pred() && Clock::now() < end) { std::this_thread::sleep_for(5ms); }
+        return pred();
+    }
 
     int failures = 0;
     void require(bool ok, const std::string& what) {
@@ -80,18 +89,30 @@ namespace {
     }
 
     struct FakeServer {
+        enum class Mode { Protocol, Playback };
         net::Listener listener;
         uint16_t port = 0;
         std::thread thread;
         std::mutex mtx;
         std::vector<std::pair<uint32_t, uint32_t>> settings;
         std::atomic<int> pings{0};
+        std::atomic<bool> gotHello{false};
+        std::atomic<bool> allowDeviceInfo{true};
+        std::atomic<bool> gotStart{false};
+        std::atomic<bool> gotStop{false};
+        std::atomic<bool> allowIq{false};
+        std::atomic<bool> dropPeer{false};
+        const Mode mode;
 
-        FakeServer() {
+        explicit FakeServer(Mode mode = Mode::Protocol) : mode(mode) {
+            allowDeviceInfo = mode == Mode::Protocol;
             listener = listenOnTestPort(port);
             thread = std::thread([this] { run(); });
         }
         ~FakeServer() {
+            allowDeviceInfo = true;
+            allowIq = true;
+            dropPeer = true;
             listener->close();
             thread.join();
         }
@@ -110,6 +131,11 @@ namespace {
             std::memcpy(&size, hdr + 4, 4);
             std::vector<uint8_t> body(size);
             if (size && !readExact(c, body.data(), (int)size)) { return; }
+            if (mode == Mode::Playback) {
+                send(c, message(SPYSERVER_MSG_TYPE_UINT8_FFT, {0, 255}));
+            }
+            gotHello = true;
+            if (!waitFor([this] { return allowDeviceInfo.load(); }, 5000)) { return; }
             send(c, message(SPYSERVER_MSG_TYPE_DEVICE_INFO,
                             words({ SPYSERVER_DEVICE_AIRSPY_HF, 0x1234, 912000, 780000, 8, 0, 8, 500, 31000000, 16, 0, 0 })));
             send(c, message(SPYSERVER_MSG_TYPE_CLIENT_SYNC,
@@ -125,8 +151,24 @@ namespace {
                     uint32_t setting, value;
                     std::memcpy(&setting, body.data(), 4);
                     std::memcpy(&value, body.data() + 4, 4);
-                    std::lock_guard lck(mtx);
-                    settings.emplace_back(setting, value);
+                    {
+                        std::lock_guard lck(mtx);
+                        settings.emplace_back(setting, value);
+                    }
+                    if (mode == Mode::Playback && setting == SPYSERVER_SETTING_STREAMING_ENABLED) {
+                        if (value == 0) {
+                            gotStop = true;
+                            continue;
+                        }
+                        gotStart = true;
+                        if (waitFor([this] { return allowIq.load(); }, 5000)) {
+                            send(c, message(SPYSERVER_MSG_TYPE_INT16_IQ, iq16(64, 32767)));
+                            if (gotStop) {
+                                waitFor([this] { return dropPeer.load(); }, 5000);
+                                break;
+                            }
+                        }
+                    }
                 }
                 else if (cmd == SPYSERVER_CMD_PING) {
                     const int n = ++pings;
@@ -152,6 +194,64 @@ namespace {
             c->close();
         }
     };
+
+    void checkPlaybackSession() {
+        auto output = std::make_shared<dsp::stream<dsp::complex_t>>(128);
+        auto earlyFft = std::make_shared<std::atomic<bool>>(false);
+        auto notifications = std::make_shared<std::atomic<int>>(0);
+        FakeServer first(FakeServer::Mode::Playback);
+        auto obsolete = spyserver::openSession({"127.0.0.1", first.port, false}, output);
+        require(waitFor([&] { return first.gotHello.load(); }, 3000), "first handshake began");
+        require(!obsolete->client(), "pending handshake must not supply a client");
+        obsolete->cancel();
+
+        FakeServer current(FakeServer::Mode::Playback);
+        auto session = spyserver::openSession({"127.0.0.1", current.port, false}, output, {
+            [earlyFft](const auto&) { *earlyFft = true; },
+            [notifications] { ++*notifications; }
+        });
+        require(waitFor([&] { return current.gotHello.load() && *earlyFft; }, 3000),
+                "immediate FFT reached the callback before device info");
+        first.allowDeviceInfo = true;
+        require(!obsolete->client() && !session->client() && *notifications == 0,
+                "abandoned or unfinished handshake made progress");
+
+        current.allowDeviceInfo = true;
+        require(waitFor([&] { return session->client() != nullptr; }, 3000), "new session became ready");
+        auto* client = session->client();
+        if (client) {
+            require(client->tryStartStream().has_value(), "SpyServer playback did not start");
+            require(waitFor([&] { return current.gotStart.load(); }, 3000), "start reached the peer");
+            require(client->samplesPublished() == 0 && *notifications == 0, "start falsely confirmed IQ");
+            current.allowIq = true;
+            require(waitFor([&] { return client->samplesPublished() == 64 && *notifications == 1; }, 3000),
+                    "first playable IQ confirmed once");
+            require(output->read_for(100ms) == 64, "first IQ reached output");
+            output->flush();
+            client->stopStream();
+            require(waitFor([&] { return current.gotStop.load(); }, 3000) && client->isOpen(),
+                    "Stop did not preserve the idle connection");
+            auto baseline = client->tryStartStream();
+            require(baseline == 64, "a second Play did not keep its own IQ baseline");
+            require(output->read_for(2s) == 64 && waitFor([&] { return client->samplesPublished() == 128; }, 3000),
+                    "the same connection did not deliver IQ after Play");
+            output->flush();
+            current.dropPeer = true;
+            require(waitFor([&] { return !client->isOpen() && *notifications == 2; }, 3000),
+                    "disconnect reported after streaming");
+            require(std::string(client->failureReason()) == "SpyServer closed the connection", "disconnect reason");
+        }
+        session->cancel();
+
+        uint16_t port = 0;
+        auto closedListener = listenOnTestPort(port);
+        closedListener->close();
+        closedListener.reset();
+        auto refused = spyserver::openSession({"127.0.0.1", port, false}, output);
+        require(waitFor([&] { return refused->error() != nullptr; }, 3000), "connection refusal reached the owner");
+        require(refused->error() && !refused->error()->empty() && !refused->client(), "refusal supplies a reason");
+        refused->cancel();
+    }
 }
 
 int main() {
@@ -168,7 +268,17 @@ int main() {
         }
     });
 
-    auto client = spyserver::connect("127.0.0.1", server.port, &out, 3000);
+    std::mutex mtx;
+    std::vector<float> fft;
+    uint64_t fftIndex = 0;
+    auto client = spyserver::connect("127.0.0.1", server.port, &out, 3000, false, true, {
+        [&](const spyserver::SpyServerClientClass::FftFrame& f) {
+            std::lock_guard lck(mtx);
+            fft.assign(f.bins, f.bins + f.count);
+            fftIndex = f.iqIndex;
+        },
+        {}
+    });
     require(client != nullptr, "connect");
     if (!client) {
         stop = true;
@@ -188,15 +298,7 @@ int main() {
     require(client->canControl(), "canControl after the first sync");
     require(client->syncCount() == 1, "sync count");
 
-    std::mutex mtx;
-    std::vector<float> fft;
-    uint64_t fftIndex = 0;
     client->setFftScale(10, 100);
-    client->onFft = [&](const spyserver::SpyServerClientClass::FftFrame& f) {
-        std::lock_guard lck(mtx);
-        fft.assign(f.bins, f.bins + f.count);
-        fftIndex = f.iqIndex;
-    };
 
     std::atomic<int> pongs{0};
     std::atomic<bool> firstAnswered{false};
@@ -208,11 +310,6 @@ int main() {
         firstIndex = index;
         pongs++;
     });
-    auto waitFor = [](auto pred, int ms) {
-        const auto end = Clock::now() + std::chrono::milliseconds(ms);
-        while (!pred() && Clock::now() < end) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
-        return pred();
-    };
     require(waitFor([&] { return pongs.load() == 1; }, 3000), "PONG callback");
     require(firstAnswered && firstIndex == 100, "PONG position " + std::to_string(firstIndex.load()));
     require(waitFor([&] { return !client->canControl(); }, 3000), "CanControl from a later sync");
@@ -249,6 +346,7 @@ int main() {
     out.stopReader();
     reader.join();
     client.reset();
+    checkPlaybackSession();
     if (failures == 0) { std::printf("spyserver_client_tests: all passed\n"); }
     return failures == 0 ? 0 : 1;
 }

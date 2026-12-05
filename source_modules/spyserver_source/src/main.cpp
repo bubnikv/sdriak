@@ -1,15 +1,18 @@
 #include <spyserver_client.h>
 #include <imgui.h>
 #include <utils/flog.h>
+#include <utils/first_iq_timeout.h>
 #include <module.h>
 #include <gui/gui.h>
+#include <gui/main_window.h>
+#include <gui/ui_dispatcher.h>
 #include <signal_path/signal_path.h>
 #include <core.h>
 #include <gui/style.h>
 #include <config.h>
 #include <gui/widgets/stepped_slider.h>
 #include <gui/smgui.h>
-#include <utils/async_connector.h>
+#include <spyserver_session.h>
 #include <dsp/buffer/prebuffer.h>
 #include <signal_path/spectrum_provider.h>
 #include <signal_path/iq_window_policy.h>
@@ -21,6 +24,7 @@
 #include <mutex>
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <stdexcept>
 
 
@@ -70,6 +74,47 @@ constexpr int FFT_DISPLAY_PIXELS = 2048;
 
 ConfigManager config;
 
+namespace {
+    struct FftGeometry {
+        double centre = 0.0;
+        int stage = 0;
+    };
+
+    // One feed per connection. The receiver can finish a callback after the
+    // source releases the session, so it owns what it needs to convert a row.
+    struct FftFeed {
+        void push(const spyserver::SpyServerClientClass::FftFrame& frame) {
+            lastFftTicks = frame.arrival.time_since_epoch().count();
+            if (!active || frame.count <= 0) { return; }
+            FftGeometry geometry;
+            {
+                std::lock_guard lock(geometryMtx);
+                geometry = committed;
+            }
+            const double span = bandwidth.load() / (double)(1U << geometry.stage);
+            const float calibration = calDb.load();
+            row.bins.resize((size_t)frame.count);
+            for (int i = 0; i < frame.count; ++i) { row.bins[i] = frame.bins[i] + calibration; }
+            row.spanHz = span;
+            const double start = geometry.centre - span / 2.0 - span / (2.0 * frame.count);
+            placeSpectrumFrame(row, start, tuningOffset.load(), centre.load(), invertIQ.load());
+            row.presentAt = frame.arrival;
+            sigpath::iqFrontEnd.pushSpectrum(std::move(row), active);
+        }
+
+        std::atomic<bool> active{false};
+        std::atomic<double> bandwidth{0.0};
+        std::atomic<double> tuningOffset{0.0};
+        std::atomic<double> centre{0.0};
+        std::atomic<bool> invertIQ{false};
+        std::atomic<float> calDb{0.0f};
+        std::atomic<int64_t> lastFftTicks{0};
+        std::mutex geometryMtx;
+        FftGeometry committed;
+        SpectrumFrame row;  // Receive thread only.
+    };
+}
+
 class SpyServerSourceModule : public ModuleManager::Instance {
 public:
     SpyServerSourceModule(std::string name) {
@@ -91,34 +136,33 @@ public:
         handler.stopHandler = stop;
         handler.tuneHandler = tune;
         handler.uiTickHandler = uiTick;
-        handler.stream = &stream;
+        handler.stream = stream.get();
         provider.module = this;
 
-        strcpy(hostname, host.c_str());
+        std::snprintf(hostname, sizeof hostname, "%s", host.c_str());
 
-        sigpath::sourceManager.registerSource("SpyServer", &handler);
+        sigpath::sourceManager.registerSource("SpyServer", &handler, serverTick);
 
         // The remote browser runs in the GUI only.
         if (!core::args["server"].b()) {
             remote::RemoteHandler remoteHandler;
             remoteHandler.kind = remote::RemoteKind::SpyServer;
             remoteHandler.sourceName = "SpyServer";
-            remoteHandler.probe = [this](const remote::RemoteEntry& entry, const std::atomic<bool>& cancel) {
+            remoteHandler.probe = [](const remote::RemoteEntry& entry, const std::atomic<bool>& cancel) {
                 return probe(entry, cancel, config.read().value("viaProxy", false));
             };
             remoteHandler.connect = [this](const remote::RemoteEntry& entry) { connectRemote(entry); };
             remoteHandler.connectBlockedReason = [this] {
-                return connector.connecting() ? "Wait for the current connection attempt" : "";
+                return session && !client ? "Wait for the current connection attempt" : "";
             };
             sigpath::remoteRegistry.registerHandler(remoteHandler);
         }
     }
 
     ~SpyServerSourceModule() {
+        m_lifetime.reset();
         if (!core::args["server"].b()) { sigpath::remoteRegistry.unregisterHandler(remote::RemoteKind::SpyServer); }
-        stop(this);
-        // Stop the connect worker before members it uses are destroyed.
-        connector.shutdown();
+        retireConnection();
         sigpath::sourceManager.unregisterSource("SpyServer");
     }
 
@@ -150,9 +194,10 @@ private:
             result.reason = "could not connect";
             return result;
         }
-        if (cancel || !client->waitForDevInfo(3000)) {
+        if (cancel || !client->waitForDevInfo(3000, &cancel)) {
+            const char* reason = client->failureReason();
             client->close();
-            result.reason = cancel ? "cancelled" : "no device information";
+            result.reason = cancel ? "cancelled" : (*reason ? reason : "no device information");
             return result;
         }
         result.rttMs = (int)std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count();
@@ -176,7 +221,7 @@ private:
 
     // The remote browser's Connect: the browser has selected this source.
     void connectRemote(const remote::RemoteEntry& entry) {
-        if (client && client->isOpen()) { client->close(); }
+        retireConnection();
         std::snprintf(hostname, sizeof hostname, "%s", entry.target.host.c_str());
         port = entry.target.port;
         {
@@ -204,73 +249,75 @@ private:
     static void menuSelected(void* ctx) {
         SpyServerSourceModule* _this = (SpyServerSourceModule*)ctx;
         _this->applySampleRate();
-        gui::mainWindow.playButtonLocked = !(_this->client && _this->client->isOpen());
+        if (!core::args["server"].b()) { gui::mainWindow.playButtonLocked = false; }
         flog::info("SpyServerSourceModule '{0}': Menu Select!", _this->name);
     }
 
     static void menuDeselected(void* ctx) {
         SpyServerSourceModule* _this = (SpyServerSourceModule*)ctx;
-        _this->unregisterProvider();
-        _this->connector.cancel();
-        gui::mainWindow.playButtonLocked = false;
+        stop(ctx);
+        _this->appliedRate.reset();
         flog::info("SpyServerSourceModule '{0}': Menu Deselect!", _this->name);
     }
 
     static void start(void* ctx) {
-        SpyServerSourceModule* _this = (SpyServerSourceModule*)ctx;
-        if (_this->running) { return; }
-        
-        // Try to connect if not already connected
-        if (!_this->client) {
-            _this->tryConnect();
-            if (!_this->client) { return; }
-        }
+        auto& source = *static_cast<SpyServerSourceModule*>(ctx);
+        if (source.playback != Playback::Idle) { return; }
+        source.playback = Playback::Connecting;
+        if (!core::args["server"].b()) { gui::mainWindow.deferPlaybackStart(); }
+        if (!source.session) { source.tryConnect(); }
+    }
 
-        const int stage = _this->iqStage();
-        _this->fellBack = false;
+    void requestIq() {
+        const int stage = iqStage();
+        fellBack = false;
         {
-            std::lock_guard lck(_this->iqTuneMtx);
-            _this->intendedW = 0.0;
-            _this->sentIqValid = false;
+            std::lock_guard lck(iqTuneMtx);
+            intendedW = 0.0;
+            sentIqValid = false;
         }
-        _this->client->setSetting(SPYSERVER_SETTING_IQ_FORMAT, streamFormats[_this->iqType]);
-        _this->client->setSetting(SPYSERVER_SETTING_IQ_DECIMATION, stage);
-        _this->sendIQTune(false);
-        if (_this->vfoMode()) {
+        client->setSetting(SPYSERVER_SETTING_IQ_FORMAT, streamFormats[iqType]);
+        client->setSetting(SPYSERVER_SETTING_IQ_DECIMATION, stage);
+        sendIQTune(false);
+        if (vfoMode()) {
             // FFT on the same centre: in FFT_IQ mode the device follows the
             // FFT centre, and the IQ must stay inside the device's band.
-            _this->client->setFftScale(_this->fftDbOffset, _this->fftDbRange);
-            _this->client->setSetting(SPYSERVER_SETTING_FFT_FORMAT, SPYSERVER_STREAM_FORMAT_UINT8);
-            _this->client->setSetting(SPYSERVER_SETTING_FFT_DB_OFFSET, _this->fftDbOffset);
-            _this->client->setSetting(SPYSERVER_SETTING_FFT_DB_RANGE, _this->fftDbRange);
-            _this->client->setSetting(SPYSERVER_SETTING_FFT_DISPLAY_PIXELS, FFT_DISPLAY_PIXELS);
-            _this->client->setSetting(SPYSERVER_SETTING_FFT_FREQUENCY, _this->freq);
-            _this->client->setSetting(SPYSERVER_SETTING_FFT_DECIMATION, _this->fftZoomId);
+            client->setFftScale(fftDbOffset, fftDbRange);
+            client->setSetting(SPYSERVER_SETTING_FFT_FORMAT, SPYSERVER_STREAM_FORMAT_UINT8);
+            client->setSetting(SPYSERVER_SETTING_FFT_DB_OFFSET, fftDbOffset);
+            client->setSetting(SPYSERVER_SETTING_FFT_DB_RANGE, fftDbRange);
+            client->setSetting(SPYSERVER_SETTING_FFT_DISPLAY_PIXELS, FFT_DISPLAY_PIXELS);
+            client->setSetting(SPYSERVER_SETTING_FFT_FREQUENCY, freq);
+            client->setSetting(SPYSERVER_SETTING_FFT_DECIMATION, fftZoomId);
         }
         // Gains after the streaming mode (jp's order).
-        _this->client->setSetting(SPYSERVER_SETTING_STREAMING_MODE, _this->vfoMode() ? SPYSERVER_STREAM_MODE_FFT_IQ : SPYSERVER_STREAM_MODE_IQ_ONLY);
-        _this->client->setSetting(SPYSERVER_SETTING_GAIN, _this->gain);
-        _this->applyDigitalGain(true);
-        _this->client->startStream();
-
-        _this->running = true;
-        flog::info("SpyServerSourceModule '{0}': Start!", _this->name);
+        client->setSetting(SPYSERVER_SETTING_STREAMING_MODE, vfoMode() ? SPYSERVER_STREAM_MODE_FFT_IQ : SPYSERVER_STREAM_MODE_IQ_ONLY);
+        client->setSetting(SPYSERVER_SETTING_GAIN, gain);
+        applyDigitalGain(true);
+        if (const auto baseline = client->tryStartStream()) {
+            firstIqBaseline = *baseline;
+            firstIqDeadline = Clock::now() + sources::kFirstIqTimeout;
+            playback = Playback::WaitingForIq;
+        }
     }
 
     static void stop(void* ctx) {
-        SpyServerSourceModule* _this = (SpyServerSourceModule*)ctx;
-        if (!_this->running) { return; }
-
-        _this->running = false;
-        ++_this->streamGeneration;
-        _this->client->stopStream();
-        flog::info("SpyServerSourceModule '{0}': Stop!", _this->name);
+        auto& source = *static_cast<SpyServerSourceModule*>(ctx);
+        if (!source.client || !source.client->isOpen()) {
+            source.retireConnection();
+            return;
+        }
+        if (source.playback == Playback::Idle) { return; }
+        source.playback = Playback::Idle;
+        ++*source.streamGeneration;
+        source.client->stopStream();
+        source.unregisterProvider();
     }
 
     static void tune(double freq, void* ctx) {
         SpyServerSourceModule* _this = (SpyServerSourceModule*)ctx;
         _this->freq = freq;
-        if (_this->running) {
+        if (_this->client && (_this->playback == Playback::WaitingForIq || _this->playback == Playback::Streaming)) {
             // C + W; in VFO+FFT mode the FFT centre (and with it the device)
             // follows from the UI tick, rate-limited.
             _this->sendIQTune(false);
@@ -282,12 +329,9 @@ private:
     static void menuHandler(void* ctx) {
         SpyServerSourceModule* _this = (SpyServerSourceModule*)ctx;
 
-        _this->pollConnection();
-
-        bool connected = (_this->client && _this->client->isOpen());
-        gui::mainWindow.playButtonLocked = !connected;
-
-        const bool connecting = _this->connector.connecting();
+        const bool connected = _this->client && _this->client->isOpen();
+        const bool connecting = _this->session && !_this->client;
+        const bool playRequested = _this->playback != Playback::Idle;
         if (connected || connecting) { SmGui::BeginDisabled(); }
         if (SmGui::InputText(CONCAT("##_spyserver_srv_host_", _this->name), _this->hostname, 1023)) {
             config.edit().set("hostname", _this->hostname);
@@ -303,30 +347,27 @@ private:
         }
         if (connected || connecting) { SmGui::EndDisabled(); }
 
-        if (_this->running) { SmGui::BeginDisabled(); }
+        if (playRequested) { SmGui::BeginDisabled(); }
         SmGui::FillWidth();
         SmGui::ForceSync();
-        // Keep this value for the whole ImGui scope. tryConnect() changes the
-        // atomic immediately; testing it again below would call EndDisabled()
-        // without the matching BeginDisabled() in the frame where Connect was
-        // clicked, corrupting ImGui's style stack.
-        if (connecting) { SmGui::BeginDisabled(); }
-        if (!connected && SmGui::Button("Connect##spyserver_source")) {
+        if (connecting && SmGui::Button("Cancel##spyserver_source")) {
+            _this->retireConnection();
+        }
+        else if (!connecting && !connected && SmGui::Button("Connect##spyserver_source")) {
             _this->tryConnect();
         }
         else if (connected && SmGui::Button("Disconnect##spyserver_source")) {
-            _this->client->close();
+            _this->retireConnection();
         }
-        if (connecting) { SmGui::EndDisabled(); }
-        if (_this->running) { SmGui::EndDisabled(); }
+        if (playRequested) { SmGui::EndDisabled(); }
         // The browser is local UI; a headless server never draws it.
         if (!core::args["server"].b() && ImGui::Button("Browse...##_spyserver_browse")) {
             remote::openBrowser(remote::RemoteKind::SpyServer);
         }
 
 
-        if (connected) {
-            if (_this->running) { SmGui::BeginDisabled(); }
+        if (connected && _this->client) {
+            if (playRequested) { SmGui::BeginDisabled(); }
             // A headless server streams full IQ only: the server waterfall
             // needs the local GUI.
             if (!core::args["server"].b()) {
@@ -353,7 +394,7 @@ private:
                     config.edit().section("devices", _this->devRef).set("sampleRateId", _this->srId);
                 }
             }
-            if (_this->running) { SmGui::EndDisabled(); }
+            if (playRequested) { SmGui::EndDisabled(); }
 
             SmGui::LeftLabel("Sample bit depth");
             SmGui::FillWidth();
@@ -410,7 +451,9 @@ private:
 
             SmGui::Text("Status:");
             SmGui::SameLine();
-            SmGui::TextColoredF(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "Connected (%s)", deviceTypesStr[_this->client->devInfo.DeviceType]);
+            const char* status = _this->playback == Playback::Streaming ? "Streaming" :
+                playRequested ? "Waiting for IQ" : "Connected";
+            SmGui::TextColoredF(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "%s (%s)", status, deviceTypesStr[_this->client->devInfo.DeviceType]);
             if (!_this->client->canControl()) {
                 SmGui::TextColoredF(ImVec4(1.0f, 0.75f, 0.2f, 1.0f), "Shared: device centre fixed by another client");
             }
@@ -418,131 +461,174 @@ private:
         else {
             SmGui::Text("Status:");
             SmGui::SameLine();
-            SmGui::Text(connecting ? "Connecting..." : "Not connected");
-            if (!connecting && !_this->connector.lastError().empty()) {
-                SmGui::TextColoredF(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "Connection failed: %s", _this->connector.lastError().c_str());
+            SmGui::Text(_this->session ? "Connecting..." : "Not connected");
+            if (!_this->connectionError.empty()) {
+                SmGui::TextColoredF(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "%s", _this->connectionError.c_str());
             }
         }
     }
 
     void tryConnect() {
-        if (connector.connecting()) { return; }
-
+        if (session) { return; }
+        connectionError.clear();
+        if (!core::args["server"].b()) { gui::mainWindow.clearPlaybackFailure(); }
         if (port <= 0 || port > 65535) {
-            connector.setError("Port must be between 1 and 65535");
+            connectionError = "Port must be between 1 and 65535";
             return;
         }
-
-        if (client) { client.reset(); }
-
-        const std::string host = hostname;
-        const uint16_t targetPort = port;
-        const bool throughProxy = viaProxy;
-        connector.begin([this, host, targetPort, throughProxy]() {
-            auto newClient = spyserver::connect(host, targetPort, &stream, 3000, throughProxy, false);
-            if (!newClient) {
-                throw std::runtime_error("Could not connect to SpyServer");
-            }
-            if (!newClient->waitForDevInfo(3000)) {
-                newClient->close();
-                throw std::runtime_error("SpyServer didn't respond with device information");
-            }
-            return newClient;
-        });
-    }
-
-    void pollConnection() {
-        spyserver::SpyServerClient newClient;
-        auto res = connector.poll(newClient);
-        if (res == SpyConnector::Result::FAILED) {
-            flog::error("Could not connect to spyserver {}", connector.lastError());
-            return;
-        }
-        if (res != SpyConnector::Result::CONNECTED) { return; }
 
         try {
-            constexpr uint32_t DEVICE_TYPE_COUNT = sizeof(deviceTypesStr) / sizeof(deviceTypesStr[0]);
-            if (newClient->devInfo.DeviceType >= DEVICE_TYPE_COUNT) {
-                throw std::runtime_error("SpyServer reported an unsupported device type");
-            }
-            if (newClient->devInfo.MinimumIQDecimation > newClient->devInfo.DecimationStageCount ||
-                newClient->devInfo.DecimationStageCount >= 31 ||
-                newClient->devInfo.MaximumSampleRate == 0) {
-                throw std::runtime_error("SpyServer reported invalid sample-rate metadata");
-            }
-
-            client = std::move(newClient);
-            client->onFft = [this](const spyserver::SpyServerClientClass::FftFrame& f) { onFftFrame(f); };
-            char buf[1024];
-            snprintf(buf, sizeof(buf), "%s [%08X]", deviceTypesStr[client->devInfo.DeviceType], client->devInfo.DeviceSerial);
-            devRef = std::string(buf);
+            spyserver::SpyServerClientClass::Callbacks callbacks;
             if (!core::args["server"].b()) {
-                remote::recordRecent(remote::manualEntry(remote::RemoteKind::SpyServer,
-                                                         remote::RemoteTarget{ "tcp", hostname, port, "" },
-                                                         deviceTypesStr[client->devInfo.DeviceType]));
+                fftFeed = std::make_shared<FftFeed>();
+                callbacks.fft = [feed = fftFeed](const auto& frame) { feed->push(frame); };
+                const auto uiGeneration = gui::uiDispatcher().generation();
+                const auto connection = connectionGeneration;
+                auto owner = std::weak_ptr<const int>(m_lifetime);
+                callbacks.progress = [this, owner, uiGeneration, connection] {
+                    (void)gui::uiDispatcher().post([this, owner, connection] {
+                        if (owner.expired() || connectionGeneration != connection) { return; }
+                        observeFirstIq();
+                    }, uiGeneration);
+                };
             }
-
-            {
-                // The edit access unlocks on the way out of the scope, including
-                // through an exception, so no hand-written unwind is needed.
-                auto configAccess = config.edit();
-                ConfigManager::EditSection dev = configAccess.section("devices", devRef);
-                dev.ensure("sampleRateId", 0);
-                dev.ensure("sampleBitDepthId", 1);
-                dev.ensure("gainId", 0);
-                dev.ensure("mode", std::string("iq"));
-                dev.ensure("vfoIqRateId", defaultVfoRateId(client->devInfo));
-                dev.ensure("fftZoomId", 0);
-                dev.ensure("fftDbOffset", 0);
-                dev.ensure("fftDbRange", 150);
-                dev.ensure("fftCalDb", 0);
-                dev.ensure("digitalGainAuto", true);
-                dev.ensure("digitalGainAutoIq", false);
-                dev.tryGet("digitalGainAuto", digitalGainAuto);
-                dev.tryGet("digitalGainAutoIq", digitalGainAutoIq);
-                dev.tryGet("sampleRateId", srId);
-                dev.tryGet("sampleBitDepthId", iqType);
-                dev.tryGet("gainId", gain);
-                std::string mode = "iq";
-                dev.tryGet("mode", mode);
-                modeId = (mode == "vfo_fft" && !core::args["server"].b()) ? 1 : 0;
-                dev.tryGet("vfoIqRateId", vfoIqRateId);
-                dev.tryGet("fftZoomId", fftZoomId);
-                dev.tryGet("fftDbOffset", fftDbOffset);
-                dev.tryGet("fftDbRange", fftDbRange);
-                dev.tryGet("fftCalDb", fftCalDb);
-            }
-
-            gain = std::clamp<int>(gain, 0, client->devInfo.MaximumGainIndex);
-
-            // Refresh sample rates on the GUI thread, where the source state is used.
-            sampleRates.clear();
-            sampleRatesTxt.clear();
-            for (int i = client->devInfo.MinimumIQDecimation; i <= client->devInfo.DecimationStageCount; i++) {
-                double sr = (double)client->devInfo.MaximumSampleRate / ((double)(1U << i));
-                sampleRates.push_back(sr);
-                sampleRatesTxt += getBandwdithScaled(sr);
-                sampleRatesTxt += '\0';
-            }
-
-            srId = std::clamp<int>(srId, 0, (int)sampleRates.size() - 1);
-            vfoIqRateId = std::clamp<int>(vfoIqRateId, 0, (int)sampleRates.size() - 1);
-            fftZoomId = std::clamp<int>(fftZoomId, 0, (int)client->devInfo.DecimationStageCount);
-            fftDbOffset = std::clamp<int>(fftDbOffset, 0, SPYSERVER_MAX_FFT_DB_OFFSET);
-            fftDbRange = std::clamp<int>(fftDbRange, SPYSERVER_MIN_FFT_DB_RANGE, SPYSERVER_MAX_FFT_DB_RANGE);
-            iqType = std::clamp<int>(iqType, 0, (int)(sizeof(streamFormats) / sizeof(streamFormats[0])) - 1);
-
-            applySampleRate();
-            flog::info("Connected to server");
+            session = spyserver::openSession({hostname, (uint16_t)port, viaProxy}, stream, std::move(callbacks));
         }
         catch (const std::exception& e) {
-            flog::error("Could not initialize SpyServer connection: {}", e.what());
-            connector.setError(e.what());
-            if (client) {
-                client->close();
-                client.reset();
+            connectionError = e.what();
+        }
+    }
+
+    void retireConnection() {
+        playback = Playback::Idle;
+        ++connectionGeneration;
+        ++*streamGeneration;
+        if (fftFeed) { fftFeed->active = false; }
+        client = nullptr;
+        if (session) {
+            stream->stopWriter();
+            session->cancel();
+            session.reset();
+        }
+        unregisterProvider();
+        fftFeed.reset();
+    }
+
+    bool connectionFailed(std::string reason) {
+        if (reason.empty()) { reason = "SpyServer closed the connection"; }
+        const bool wasPlaying = playback != Playback::Idle;
+        retireConnection();
+        connectionError = std::move(reason);
+        flog::warn("SpyServer: {}", connectionError);
+        if (wasPlaying && !core::args["server"].b()) {
+            gui::mainWindow.reportPlaybackFailure(connectionError);
+        }
+        return !wasPlaying;
+    }
+
+    void observeFirstIq() {
+        if (playback != Playback::WaitingForIq || !client || !client->isOpen() ||
+            client->samplesPublished() == firstIqBaseline) { return; }
+        playback = Playback::Streaming;
+        if (!core::args["server"].b()) { gui::mainWindow.confirmPlaybackStarted(); }
+    }
+
+    bool serviceConnection() {
+        if (!session) {
+            return playback == Playback::Idle || connectionFailed(connectionError);
+        }
+        if (const auto* error = session->error()) { return connectionFailed(*error); }
+        if (!client) {
+            if (auto* peer = session->client()) {
+                if (!peer->isOpen()) { return connectionFailed(peer->failureReason()); }
+                try { admitConnection(*peer); }
+                catch (const std::exception& e) { return connectionFailed(e.what()); }
             }
         }
+        if (!client) { return true; }
+        if (!client->isOpen()) { return connectionFailed(client->failureReason()); }
+        if (playback == Playback::Connecting) { requestIq(); }
+        observeFirstIq();
+        if (playback == Playback::WaitingForIq && Clock::now() >= firstIqDeadline) {
+            return connectionFailed("SpyServer did not send IQ samples");
+        }
+        return true;
+    }
+
+    void admitConnection(spyserver::SpyServerClientClass& newClient) {
+        constexpr uint32_t DEVICE_TYPE_COUNT = sizeof(deviceTypesStr) / sizeof(deviceTypesStr[0]);
+        if (newClient.devInfo.DeviceType >= DEVICE_TYPE_COUNT) {
+            throw std::runtime_error("SpyServer reported an unsupported device type");
+        }
+        if (newClient.devInfo.MinimumIQDecimation > newClient.devInfo.DecimationStageCount ||
+            newClient.devInfo.DecimationStageCount >= 31 ||
+            newClient.devInfo.MaximumSampleRate == 0) {
+            throw std::runtime_error("SpyServer reported invalid sample-rate metadata");
+        }
+
+        client = &newClient;
+        if (fftFeed) { fftFeed->bandwidth = client->devInfo.MaximumBandwidth; }
+        char buf[1024];
+        snprintf(buf, sizeof(buf), "%s [%08X]", deviceTypesStr[client->devInfo.DeviceType], client->devInfo.DeviceSerial);
+        devRef = std::string(buf);
+        if (!core::args["server"].b()) {
+            remote::recordRecent(remote::manualEntry(remote::RemoteKind::SpyServer,
+                                                     remote::RemoteTarget{ "tcp", hostname, port, "" },
+                                                     deviceTypesStr[client->devInfo.DeviceType]));
+        }
+
+        {
+            // The edit access unlocks on the way out of the scope, including
+            // through an exception, so no hand-written unwind is needed.
+            auto configAccess = config.edit();
+            ConfigManager::EditSection dev = configAccess.section("devices", devRef);
+            dev.ensure("sampleRateId", 0);
+            dev.ensure("sampleBitDepthId", 1);
+            dev.ensure("gainId", 0);
+            dev.ensure("mode", std::string("iq"));
+            dev.ensure("vfoIqRateId", defaultVfoRateId(client->devInfo));
+            dev.ensure("fftZoomId", 0);
+            dev.ensure("fftDbOffset", 0);
+            dev.ensure("fftDbRange", 150);
+            dev.ensure("fftCalDb", 0);
+            dev.ensure("digitalGainAuto", true);
+            dev.ensure("digitalGainAutoIq", false);
+            dev.tryGet("digitalGainAuto", digitalGainAuto);
+            dev.tryGet("digitalGainAutoIq", digitalGainAutoIq);
+            dev.tryGet("sampleRateId", srId);
+            dev.tryGet("sampleBitDepthId", iqType);
+            dev.tryGet("gainId", gain);
+            std::string mode = "iq";
+            dev.tryGet("mode", mode);
+            modeId = (mode == "vfo_fft" && !core::args["server"].b()) ? 1 : 0;
+            dev.tryGet("vfoIqRateId", vfoIqRateId);
+            dev.tryGet("fftZoomId", fftZoomId);
+            dev.tryGet("fftDbOffset", fftDbOffset);
+            dev.tryGet("fftDbRange", fftDbRange);
+            dev.tryGet("fftCalDb", fftCalDb);
+        }
+
+        gain = (std::min)(gain, client->devInfo.MaximumGainIndex);
+
+        // Refresh sample rates on the GUI thread, where the source state is used.
+        sampleRates.clear();
+        sampleRatesTxt.clear();
+        for (int i = client->devInfo.MinimumIQDecimation; i <= client->devInfo.DecimationStageCount; i++) {
+            double sr = (double)client->devInfo.MaximumSampleRate / ((double)(1U << i));
+            sampleRates.push_back(sr);
+            sampleRatesTxt += getBandwdithScaled(sr);
+            sampleRatesTxt += '\0';
+        }
+
+        srId = std::clamp<int>(srId, 0, (int)sampleRates.size() - 1);
+        vfoIqRateId = std::clamp<int>(vfoIqRateId, 0, (int)sampleRates.size() - 1);
+        fftZoomId = std::clamp<int>(fftZoomId, 0, (int)client->devInfo.DecimationStageCount);
+        fftDbOffset = std::clamp<int>(fftDbOffset, 0, SPYSERVER_MAX_FFT_DB_OFFSET);
+        fftDbRange = std::clamp<int>(fftDbRange, SPYSERVER_MIN_FFT_DB_RANGE, SPYSERVER_MAX_FFT_DB_RANGE);
+        iqType = std::clamp<int>(iqType, 0, (int)(sizeof(streamFormats) / sizeof(streamFormats[0])) - 1);
+
+        applySampleRate();
+        flog::info("Connected to server");
     }
 
     bool vfoMode() const { return modeId == 1; }
@@ -569,11 +655,6 @@ private:
     static constexpr auto kCommitTimeout = std::chrono::seconds(3);
     static constexpr auto kViewInterval = std::chrono::milliseconds(125);
 
-    struct FftGeometry {
-        double centre = 0.0;  // hardware Hz
-        int stage = 0;
-    };
-
     double fftSpan(int stage) const {
         if (!client) { return 0.0; }
         return (double)client->devInfo.MaximumBandwidth / (double)(1U << stage);
@@ -596,21 +677,30 @@ private:
     }
 
     bool serverSpectrumAlive() const {
-        if (!running || !client || !client->isOpen()) { return false; }
+        if (playback != Playback::Streaming || !client || !client->isOpen() || !fftFeed) { return false; }
         const auto now = Clock::now();
-        const auto last = Clock::time_point(Clock::duration(lastFftTicks.load()));
+        const auto last = Clock::time_point(Clock::duration(fftFeed->lastFftTicks.load()));
         // A grace period after registering: the first frames take a moment.
         return now - last < kFrameTimeout || now - registeredAt < kFrameTimeout + std::chrono::seconds(2);
     }
 
     static void uiTick(void* ctx) {
         SpyServerSourceModule* _this = (SpyServerSourceModule*)ctx;
+        _this->serviceConnection();
         _this->serverWaterfallTick();
         if (_this->providerRegistered) { _this->placeIQWindow(); }
-        if (_this->running && _this->client && _this->client->isOpen()) {
+        if (_this->playback == Playback::Streaming && _this->client && _this->client->isOpen()) {
             _this->sendIQTune(true);
             _this->digitalGainServo();
         }
+    }
+
+    static SourceManager::ServerUpdate serverTick(void* ctx) {
+        auto& source = *static_cast<SpyServerSourceModule*>(ctx);
+        const bool hadSession = bool(source.session);
+        const bool wasConnected = source.client != nullptr;
+        if (!source.serviceConnection()) { return {source.connectionError}; }
+        return {{}, hadSession != bool(source.session) || wasConnected != (source.client != nullptr)};
     }
 
     // IQ window ---------------------------------------------------------------
@@ -618,7 +708,7 @@ private:
     // In VFO+FFT mode the narrow IQ is a window at C + W inside the server's
     // spectrum, placed over the VFOs (iq_window_policy.h). W is display Hz.
 
-    double hardwareOffset(double w) const { return uiInvertIQ.load() ? -w : w; }
+    double hardwareOffset(double w) const { return fftFeed && fftFeed->invertIQ ? -w : w; }
 
     // UI thread, while the provider is registered.
     void placeIQWindow() {
@@ -638,8 +728,8 @@ private:
         SpyServerSyncCopy sy = latestSync();
         double devCentre;
         {
-            std::lock_guard lck(geometryMtx);
-            devCentre = committed.centre;
+            std::lock_guard lck(fftFeed->geometryMtx);
+            devCentre = fftFeed->committed.centre;
         }
         if (sy.valid && sy.sync.DeviceCenterFrequency) { devCentre = sy.sync.DeviceCenterFrequency; }
         const double half = std::max(0.0, ((double)client->devInfo.MaximumBandwidth - in.width) / 2.0);
@@ -650,8 +740,9 @@ private:
             hi = std::min(hi, (double)sy.sync.MaximumIQCenterFrequency - freq);
         }
         if (hi < lo) { hi = lo = 0.0; }
-        in.minOffset = uiInvertIQ.load() ? -hi : lo;
-        in.maxOffset = uiInvertIQ.load() ? -lo : hi;
+        const bool invert = fftFeed->invertIQ;
+        in.minOffset = invert ? -hi : lo;
+        in.maxOffset = invert ? -lo : hi;
         const double w = chooseIQWindow(in);
         if (std::fabs(w - intendedW.load()) >= 1.0) {
             intendedW = w;
@@ -689,8 +780,9 @@ private:
         const bool movesWindow = sentIqValid && std::fabs(hw - sentHwW) >= 0.5;
         client->setSetting(SPYSERVER_SETTING_IQ_FREQUENCY, (uint32_t)std::llround(target));
         if (movesWindow) {
-            client->ping([this, w, generation = streamGeneration.load()](bool answered, uint64_t iqIndex) {
-                if (streamGeneration.load() == generation) { commitAt(answered, iqIndex, w, generation); }
+            client->ping([peer = client, sr = sampleRate, w, epoch = streamGeneration,
+                          generation = streamGeneration->load()](bool answered, uint64_t iqIndex) {
+                if (*epoch == generation) { commitAt(*peer, sr, answered, iqIndex, w, epoch, generation); }
             });
         }
         sentIqFreq = target;
@@ -702,19 +794,18 @@ private:
     // Network thread: the PONG of a window move. The IQ switches at its
     // stream position (Phase 0: within about 20 samples), so commit there
     // with a short mute. Without a PONG (rule C) commit now, with 40 ms.
-    void commitAt(bool answered, uint64_t iqIndex, double w, uint64_t generation) {
-        if (!running) { return; }
-        const double sr = sampleRate;
+    static void commitAt(spyserver::SpyServerClientClass& peer, double sr, bool answered, uint64_t iqIndex,
+                         double w, const std::shared_ptr<std::atomic<uint64_t>>& epoch, uint64_t generation) {
         const uint64_t index = iqIndex;
         const uint64_t half = (uint64_t)std::llround((answered ? 0.003 : 0.020) * sr);
         // A marker fires before the whole output block holding its sample.
-        const int block = std::max(client ? client->lastMessageSamples() : 0, (int)std::lround(0.010 * sr));
+        const int block = std::max(peer.lastMessageSamples(), (int)std::lround(0.010 * sr));
         const int muteSamples = (int)(2 * half) + block;
-        client->scheduleMarker(index > half ? index - half : 0, [this, generation, muteSamples] {
-            if (streamGeneration.load() == generation) { sigpath::vfoManager.muteAllFor(muteSamples); }
+        peer.scheduleMarker(index > half ? index - half : 0, [epoch, generation, muteSamples] {
+            sigpath::vfoManager.muteAllFor(muteSamples, epoch.get(), generation);
         });
-        client->scheduleMarker(index, [this, generation, w] {
-            if (streamGeneration.load() == generation) { sigpath::vfoManager.commitIQWindowOffset(w); }
+        peer.scheduleMarker(index, [epoch, generation, w] {
+            sigpath::vfoManager.commitIQWindowOffset(w, epoch.get(), generation);
         });
     }
 
@@ -793,19 +884,21 @@ private:
     }
 
     void serverWaterfallTick() {
-        uiTuningOffset = sigpath::sourceManager.getTuningOffset();
-        uiCentre = gui::waterfall.getCenterFrequency();
-        uiInvertIQ = sigpath::iqFrontEnd.getInvertIQ();
-        uiCalDb = (float)fftCalDb;
+        if (!fftFeed) { return; }
+        fftFeed->tuningOffset = sigpath::sourceManager.getTuningOffset();
+        fftFeed->centre = gui::waterfall.getCenterFrequency();
+        fftFeed->invertIQ = sigpath::iqFrontEnd.getInvertIQ();
+        fftFeed->calDb = (float)fftCalDb;
 
         // Core takes the provider away when it reports unavailable.
         if (providerRegistered && sigpath::iqFrontEnd.spectrumProvider() != &provider) {
             providerRegistered = false;
-            frameSink = false;
+            fftFeed->active = false;
+            ++*streamGeneration;
             fellBack = true;
             intendedW = 0.0;
         }
-        if (!(vfoMode() && running && client && client->isOpen())) {
+        if (!(vfoMode() && playback == Playback::Streaming && client && client->isOpen())) {
             unregisterProvider();
             return;
         }
@@ -815,19 +908,19 @@ private:
             fftSpans.clear();
             for (int i = 0; i <= (int)client->devInfo.DecimationStageCount; i++) { fftSpans.push_back(fftSpan(i)); }
             // start() sent the view: the device's centre at fftZoomId.
+            sent = FftGeometry{freq, fftZoomId};
             {
-                std::lock_guard lck(geometryMtx);
-                committed = FftGeometry{ freq, fftZoomId };
+                std::lock_guard lck(fftFeed->geometryMtx);
+                fftFeed->committed = sent;
             }
-            sent = committed;
             wantStage = fftZoomId;
             pendingActive = false;
             appliedStage = -1;
             registeredAt = now;
-            lastFftTicks = 0;
+            fftFeed->lastFftTicks = 0;
             sigpath::iqFrontEnd.setSpectrumProvider(&provider);
             providerRegistered = true;
-            frameSink = true;
+            fftFeed->active = true;
             intendedW = 0.0;
             sigpath::vfoManager.setIQWindow(0.0, iqWindowWidth());
         }
@@ -836,13 +929,13 @@ private:
         // after kCommitTimeout.
         if (pendingActive && (client->syncCount() > pendingSyncCount || now - pendingSentAt > kCommitTimeout)) {
             pendingActive = false;
-            std::lock_guard lck(geometryMtx);
-            committed = pending;
+            std::lock_guard lck(fftFeed->geometryMtx);
+            fftFeed->committed = pending;
         }
         int stage;
         {
-            std::lock_guard lck(geometryMtx);
-            stage = committed.stage;
+            std::lock_guard lck(fftFeed->geometryMtx);
+            stage = fftFeed->committed.stage;
         }
         if (stage != appliedStage && stage < (int)fftSpans.size()) {
             appliedStage = stage;
@@ -879,7 +972,7 @@ private:
     void unregisterProvider() {
         if (!providerRegistered) { return; }
         providerRegistered = false;
-        frameSink = false;
+        fftFeed->active = false;
         if (sigpath::iqFrontEnd.spectrumProvider() == &provider) {
             sigpath::iqFrontEnd.setSpectrumProvider(nullptr);
         }
@@ -888,29 +981,6 @@ private:
         sigpath::vfoManager.clearIQWindow();
         intendedW = 0.0;
         appliedStage = -1;
-    }
-
-    // Network thread: one server FFT line to core, in the display domain,
-    // with the geometry committed when it arrived.
-    void onFftFrame(const spyserver::SpyServerClientClass::FftFrame& f) {
-        lastFftTicks = f.arrival.time_since_epoch().count();
-        if (!frameSink.load() || f.count <= 0) { return; }
-        FftGeometry g;
-        {
-            std::lock_guard lck(geometryMtx);
-            g = committed;
-        }
-        const double span = fftSpan(g.stage);
-        const float cal = uiCalDb.load();
-        fftFrame.bins.resize((size_t)f.count);
-        for (int i = 0; i < f.count; i++) { fftFrame.bins[(size_t)i] = f.bins[i] + cal; }
-        // Bin n/2 is centred on the FFT centre: bin 0's lower edge is half a
-        // bin below centre - span/2.
-        fftFrame.spanHz = span;
-        const double nativeStart = g.centre - span / 2.0 - span / (2.0 * f.count);
-        placeSpectrumFrame(fftFrame, nativeStart, uiTuningOffset.load(), uiCentre.load(), uiInvertIQ.load());
-        fftFrame.presentAt = f.arrival;
-        sigpath::iqFrontEnd.pushSpectrum(std::move(fftFrame));
     }
 
     // IQ decimation stage of the current mode.
@@ -922,14 +992,13 @@ private:
     // The rate the DSP runs at: the mode's IQ rate. Stopped only (the combos
     // are disabled while running).
     void applySampleRate() {
-        if (sampleRates.empty()) {
-            // Not connected yet: the default rate, as before a device is known.
-            core::setInputSampleRate(sampleRate);
-            return;
+        if (!sampleRates.empty()) {
+            const int id = std::clamp(vfoMode() ? vfoIqRateId : srId, 0, (int)sampleRates.size() - 1);
+            sampleRate = sampleRates[id];
         }
-        const int id = std::clamp<int>(vfoMode() ? vfoIqRateId : srId, 0, (int)sampleRates.size() - 1);
-        sampleRate = sampleRates[id];
+        if (appliedRate == sampleRate) { return; }
         core::setInputSampleRate(sampleRate);
+        appliedRate = sampleRate;
     }
 
     // First narrow-IQ choice for a device: the widest stage at or below
@@ -946,7 +1015,7 @@ private:
     void sendFftScale() {
         if (!client) { return; }
         client->setFftScale(fftDbOffset, fftDbRange);
-        if (running) {
+        if (playback == Playback::WaitingForIq || playback == Playback::Streaming) {
             client->setSetting(SPYSERVER_SETTING_FFT_DB_OFFSET, fftDbOffset);
             client->setSetting(SPYSERVER_SETTING_FFT_DB_RANGE, fftDbRange);
         }
@@ -954,11 +1023,18 @@ private:
 
     std::string name;
     bool enabled = true;
-    std::atomic<bool> running{false};
-    std::atomic<uint64_t> streamGeneration{0};
+    enum class Playback { Idle, Connecting, WaitingForIq, Streaming };
+    Playback playback = Playback::Idle;
+    Clock::time_point firstIqDeadline{};
+    uint64_t firstIqBaseline = 0;
+    std::string connectionError;
+    uint64_t connectionGeneration = 0;
+    std::shared_ptr<std::atomic<uint64_t>> streamGeneration = std::make_shared<std::atomic<uint64_t>>(0);
+    std::shared_ptr<const int> m_lifetime = std::make_shared<const int>(0);
     bool fellBack = false;
     double sampleRate = 1000000;
-    double freq;
+    std::optional<double> appliedRate;
+    double freq = 0.0;
 
     char hostname[1024];
     int port = 5555;
@@ -991,17 +1067,7 @@ private:
     Clock::time_point lastViewSend{};
     Clock::time_point registeredAt{};
     int appliedStage = -1;              // stage whose span core shows
-    // Written on the UI thread, read on the network thread.
-    std::atomic<bool> frameSink{false};
-    std::atomic<double> uiTuningOffset{0.0};
-    std::atomic<double> uiCentre{0.0};
-    std::atomic<bool> uiInvertIQ{false};
-    std::atomic<float> uiCalDb{0.0f};
-    std::mutex geometryMtx;
-    FftGeometry committed;              // geometryMtx
-    // Network thread.
-    SpectrumFrame fftFrame;
-    std::atomic<int64_t> lastFftTicks{0};
+    std::shared_ptr<FftFeed> fftFeed;
 
     // IQ window. intendedW: UI thread writes, the tune path reads.
     std::atomic<double> intendedW{0.0};
@@ -1023,14 +1089,11 @@ private:
 
     std::string devRef = "";
 
-    dsp::stream<dsp::complex_t> stream{16384};
+    std::shared_ptr<dsp::stream<dsp::complex_t>> stream = std::make_shared<dsp::stream<dsp::complex_t>>(16384);
     SourceManager::SourceHandler handler;
 
-    spyserver::SpyServerClient client;
-    // Declared after every member its factory uses (stream, client), so its
-    // destructor joins the connect worker before those are destroyed.
-    using SpyConnector = AsyncConnector<spyserver::SpyServerClient>;
-    SpyConnector connector;
+    spyserver::SpyServerClientClass* client = nullptr;  // Borrowed until session cancellation.
+    std::unique_ptr<spyserver::Session> session;
 };
 
 MOD_EXPORT void _INIT_() {

@@ -9,7 +9,9 @@
 #include <condition_variable>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 namespace spyserver {
@@ -41,12 +43,19 @@ namespace spyserver {
             uint64_t values = 0;
         };
 
-        SpyServerClientClass(net::Conn conn, dsp::stream<dsp::complex_t>* out, bool publishIq = true);
+        struct Callbacks {
+            std::function<void(const FftFrame&)> fft;
+            // First published IQ and terminal failure. Called from workers.
+            std::function<void()> progress;
+        };
+
+        SpyServerClientClass(net::Conn conn, dsp::stream<dsp::complex_t>* out,
+                             bool publishIq = true, Callbacks callbacks = {});
         ~SpyServerClientClass();
 
-        bool waitForDevInfo(int timeoutMS);
+        bool waitForDevInfo(int timeoutMS, const std::atomic<bool>* cancelled = nullptr);
 
-        void startStream();
+        std::optional<uint64_t> tryStartStream();
         void stopStream();
 
         // Any thread: controls are sent in order by the connection writer.
@@ -62,7 +71,8 @@ namespace spyserver {
         static constexpr std::chrono::milliseconds kPongTimeout{1000};
 
         void close();
-        bool isOpen();
+        bool isOpen() const;
+        const char* failureReason() const;
 
         int computeDigitalGain(int serverBits, int deviceGain, int decimationId);
 
@@ -85,9 +95,6 @@ namespace spyserver {
             m_fftDbOffset = dbOffset;
             m_fftDbRange = dbRange;
         }
-        // Network thread: every UInt8 FFT frame.
-        std::function<void(const FftFrame&)> onFft;
-
         IqMeter readIqMeter();
 
         // IQ samples published to the output stream so far.
@@ -102,7 +109,7 @@ namespace spyserver {
 
     private:
         bool sendCommand(uint32_t command, const void* data, int len);
-        void sendHandshake(std::string appName);
+        bool sendHandshake(std::string appName);
         struct Control {
             uint32_t setting = 0;
             uint32_t value = 0;
@@ -111,9 +118,11 @@ namespace spyserver {
         void enqueueControl(Control control);
         void controlLoop();
 
-        int readSize(int count, uint8_t* buffer);
-
-        static void dataHandler(int count, uint8_t* buf, void* ctx);
+        enum class Failure { None, PeerClosed, WriteFailed, QueueFull, InvalidMessage, UnsupportedIq };
+        void fail(Failure failure);
+        void notifyProgress() const;
+        void receiveLoop();
+        void handleMessage(const SpyServerMessageHeader& header);
 
         void handleFft(const uint8_t* data, int count);
         void handlePong();
@@ -123,14 +132,17 @@ namespace spyserver {
 
         net::Conn client;
 
-        uint8_t* readBuf;
+        const Callbacks m_callbacks;
+        std::unique_ptr<uint8_t[]> readBuf;
         std::vector<uint8_t> writeBuf;
         std::mutex m_controlMtx;
         std::condition_variable m_controlCv;
         std::deque<Control> m_controls;
         bool m_stopControl = false;
-        std::atomic<bool> m_controlFailed{false};
+        std::atomic<bool> m_closing{false};
+        std::atomic<Failure> m_failure{Failure::None};
         std::thread m_controlThread;
+        std::thread m_receiveThread;
 
         bool deviceInfoAvailable = false;
         std::mutex deviceInfoMtx;
@@ -159,11 +171,9 @@ namespace spyserver {
 
         std::atomic<uint64_t> m_samplesPublished{0};
         std::atomic<int> m_lastMessageSamples{0};
-        std::mutex m_publishMtx;
-        bool m_acceptIq = true;
+        std::atomic<bool> m_acceptIq;
+        std::mutex m_iqMtx;
         dsp::buffer::StreamPosition m_position;
-
-        SpyServerMessageHeader receivedHeader;
 
         dsp::stream<dsp::complex_t>* output;
     };
@@ -174,6 +184,7 @@ namespace spyserver {
     // OS default (tens of seconds — avoid on the GUI thread).
     // viaProxy: through the Network proxy with CONNECT (net::proxy::connect).
     SpyServerClient connect(std::string host, uint16_t port, dsp::stream<dsp::complex_t>* out,
-                            int timeoutMS = -1, bool viaProxy = false, bool publishIq = true);
+                            int timeoutMS = -1, bool viaProxy = false, bool publishIq = true,
+                            SpyServerClientClass::Callbacks callbacks = {});
 
 }
