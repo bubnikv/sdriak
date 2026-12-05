@@ -20,22 +20,18 @@
 #include <gui/style.h>
 #include <gui/widgets/popup_dialog.h>
 #include <signal_path/signal_path.h>
-#include <dsp/buffer/prebuffer.h>
 #include <signal_path/spectrum_provider.h>
 #include <signal_path/iq_window_policy.h>
 #include <utils/flog.h>
 #include <gui/remote/browser.h>
 #include <gui/remote/recent.h>
 
-#include "owrx_client.h"
+#include "owrx_session.h"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
-#include <cstring>
-#include <deque>
-#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -60,10 +56,6 @@ public:
     static constexpr int BUFFER_MS_MAX = 1000;
     static constexpr size_t RECENT_MAX = 8;
     static constexpr int kRate = Client::kIqRate;
-    // Link-rate guard: the arrival rate over each window against 48 kS/s;
-    // two windows below the threshold flag the link as slow.
-    static constexpr auto kGuardWindow = std::chrono::seconds(5);
-    static constexpr double kGuardThreshold = 0.98;
     // The bot ban scores profile changes less than 10 s apart; one change
     // per 15 s never scores.
     static constexpr auto kProfileInterval = std::chrono::seconds(15);
@@ -71,7 +63,7 @@ public:
     // wait for them.
     static constexpr auto kModesWait = std::chrono::seconds(10);
 
-    OpenWebRxSourceModule(std::string name) {
+    explicit OpenWebRxSourceModule(std::string name) {
         this->name = name;
         // Not served headless: a client should reach the receiver directly.
         if (core::args["server"].b()) { return; }
@@ -80,7 +72,7 @@ public:
             auto configAccess = config.read();
             std::string url;
             if (configAccess.tryGet("url", url)) { std::snprintf(urlBuf, sizeof urlBuf, "%s", url.c_str()); }
-            int ms = bufferMs.load();
+            int ms = bufferMs;
             configAccess.tryGet("bufferMs", ms);
             bufferMs = std::clamp(ms, BUFFER_MS_MIN, BUFFER_MS_MAX);
             configAccess.tryGet("serverWaterfall", serverWaterfall);
@@ -92,34 +84,6 @@ public:
             }
         }
 
-        chain.init(&rawStream, &stream);
-        chain.setSampleRate(kRate);
-        chain.setPrebufferMsec(bufferMs.load(), false, false);
-
-        client.onHandshake = [this] {
-            connected = true;
-            connectedAt = Clock::now().time_since_epoch().count();
-            setStatus("Connected, waiting for the receiver's configuration");
-        };
-        client.onConfig = [this](const Client::Config& c, bool changed) {
-            if (!configComplete.load()) { configAt = Clock::now().time_since_epoch().count(); }
-            configComplete = true;
-            if (changed) { profileChanged = true; }
-            (void)c;
-        };
-        client.onIQ = [this](const dsp::complex_t* samples, int count) { onIQ(samples, count); };
-        client.onFftRow = [this](const float* bins, int count) { onFftRow(bins, count); };
-        client.onError = [this](const std::string& e) {
-            setError("Error: " + e);
-            sessionEnded = true;
-        };
-        client.onDisconnected = [this] {
-            connected = false;
-            if (running.load()) {
-                setError("Disconnected by the server");
-                sessionEnded = true;
-            }
-        };
         provider.module = this;
 
         handler.ctx = this;
@@ -130,7 +94,7 @@ public:
         handler.stopHandler = stop;
         handler.tuneHandler = tune;
         handler.uiTickHandler = uiTick;
-        handler.stream = &stream;
+        handler.stream = output.get();
         sigpath::sourceManager.registerSource("OpenWebRX+", &handler);
 
         remote::RemoteHandler remoteHandler;
@@ -144,13 +108,18 @@ public:
     ~OpenWebRxSourceModule() {
         if (core::args["server"].b()) { return; }
         sigpath::remoteRegistry.unregisterHandler(remote::RemoteKind::OpenWebRX);
-        stop(this);
+        if (session) { gui::mainWindow.setPlayState(false); }
+        retireSession();
         sigpath::sourceManager.unregisterSource("OpenWebRX+");
     }
 
     void postInit() {}
+    void shutdownReceiver() { retireSession(); }
     void enable() { enabled = true; }
-    void disable() { enabled = false; }
+    void disable() {
+        if (session) { gui::mainWindow.setPlayState(false); }
+        enabled = false;
+    }
     bool isEnabled() { return enabled; }
 
 private:
@@ -192,7 +161,7 @@ private:
                 if (client.hasModeList() && !client.hasIqMode()) { break; }
                 if (!requested && (client.hasIqMode() || now - configSeenAt >= std::chrono::seconds(1))) {
                     requested = true;
-                    client.startIq(0);
+                    if (!client.startIq(0)) { requested = false; }
                 }
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -232,36 +201,16 @@ private:
         gui::mainWindow.setPlayState(true);
     }
 
-    void setStatus(const std::string& s) {
-        std::lock_guard lck(statusMtx);
-        if (!statusSticky) { status = s; }
-    }
-    // A status that stop() keeps.
-    void setError(const std::string& s) {
-        std::lock_guard lck(statusMtx);
-        if (statusSticky) { return; }
-        status = s;
-        statusSticky = true;
-    }
-    std::string getStatus() {
-        std::lock_guard lck(statusMtx);
-        return status;
-    }
-
-    static Clock::time_point fromTicks(int64_t t) { return Clock::time_point(Clock::duration(t)); }
-
     static void menuSelected(void* ctx) {
         OpenWebRxSourceModule* _this = (OpenWebRxSourceModule*)ctx;
         core::setInputSampleRate(kRate);
-        _this->selected = true;
         if (_this->profileApplied) { _this->applyTuningLimits(); }
         flog::info("OpenWebRxSourceModule '{0}': Menu Select!", _this->name);
     }
 
     static void menuDeselected(void* ctx) {
         OpenWebRxSourceModule* _this = (OpenWebRxSourceModule*)ctx;
-        _this->selected = false;
-        _this->unregisterProvider();
+        _this->retireSession();
         sigpath::sourceManager.clearTuningLimits();
         gui::waterfall.centerFrequencyLocked = false;
         flog::info("OpenWebRxSourceModule '{0}': Menu Deselect!", _this->name);
@@ -279,45 +228,42 @@ private:
     }
 
     // UI thread: the first complete config of a session, or a profile change.
-    void applyProfile(bool first) {
-        profile = client.config();
-        profileApplied = true;
-        profileSpanNet = profileSpan();
-        applyTuningLimits();
-        uiDisplayCentre = profileCentre() - sigpath::sourceManager.getTuningOffset();
-        ++moveGeneration;
-        {
-            std::lock_guard lck(movesMtx);
-            moves.clear();
-        }
-        // The first IQ goes where the last tune pointed, when that is inside
-        // the profile; a profile change restarts at W = 0.
-        double w = 0.0;
+    bool applyProfile(bool first) {
+        const auto updated = session->client().config();
+        double offset = 0.0;
         if (first && !providerRegistered) {
-            const double want = requestedHw.load() - profileCentre();
-            if (std::fabs(want) <= profileSpan() / 2.0) { w = std::clamp(want, -maxOffset(), maxOffset()); }
+            const double want = requestedHw.load() - updated.centerFreq;
+            const double halfSpan = updated.sampRate / 2.0;
+            const double limit = std::max(0.0, halfSpan - Client::kIqCut);
+            if (std::fabs(want) <= halfSpan) { offset = std::clamp(want, -limit, limit); }
         }
-        sentOffsetHw = w;
-        intendedOffsetHw = w;
+        if (!session->startIq(offset)) {
+            failPlayback("Could not queue the receiver's IQ setup");
+            return false;
+        }
+
+        profile = updated;
+        profileApplied = true;
+        applyTuningLimits();
+        updateSpectrumView();
+        sentOffsetHw = offset;
+        intendedOffsetHw = offset;
         intendedW = 0.0;
         if (providerRegistered) {
             core::setDisplaySpan(profileSpan());
             sigpath::vfoManager.setIQWindow(0.0, kWindowWidth);
             sigpath::vfoManager.commitIQWindowOffset(0.0);
-            lastFrameTicks = Clock::now().time_since_epoch().count();
         }
         if (!first) {
-            // The band moved under the VFOs: keep their offsets, clamp them,
-            // and start the waterfall afresh.
+            // Keep VFO offsets when the band itself moves.
             moveCentre(expectedCentreHw(), false);
             gui::waterfall.resetHistory();
             sigpath::vfoManager.muteAllFor(kRate / 4);
         }
-        lastOffsetSend = Clock::now();
-        if (first) { iqRequestedAt = Clock::now(); }
-        iqRequested = true;
-        client.startIq(sentOffsetHw);
+        lastOffsetAttempt = Clock::now();
+        if (first) { iqRequestedAt = lastOffsetAttempt; }
         iqStarted = true;
+        return true;
     }
 
     // Hardware Hz the waterfall centre stands for. Local FFT: where the IQ
@@ -367,54 +313,53 @@ private:
     }
 
     void tick() {
-        uiInvertIQ = sigpath::iqFrontEnd.getInvertIQ();
-        if (sessionEnded.exchange(false) && running.load()) {
-            gui::mainWindow.setPlayState(false);
+        if (!session) { return; }
+        if (const auto* reason = session->error()) { failPlayback(*reason); return; }
+        const auto now = Clock::now();
+        const auto opened = session->openedAt();
+        const auto configured = session->configAt();
+        if (opened != Clock::time_point{} && configured == Clock::time_point{} && now - opened > std::chrono::seconds(15)) {
+            failPlayback("Timed out waiting for the receiver's configuration");
             return;
         }
-        if (running && !configComplete.load() && Clock::now() - openedAt > std::chrono::seconds(15)) {
-            setError("Timed out waiting for the receiver's configuration");
-            gui::mainWindow.setPlayState(false);
-            return;
-        }
-        if (!running.load() || !connected.load()) {
-            unregisterProvider();
-            return;
-        }
+        if (session->connectedAt() == Clock::time_point{}) { return; }
+        auto& client = session->client();
         if (client.hasModeList() && !client.hasIqMode()) {
-            setError("Refused: this receiver does not offer the IQ mode");
-            gui::mainWindow.setPlayState(false);
+            failPlayback("Refused: this receiver does not offer the IQ mode");
             return;
         }
         if (!iqStarted) {
-            if (!configComplete.load()) { return; }
-            if (!client.hasModeList() && Clock::now() - fromTicks(configAt.load()) < kModesWait) { return; }
-            applyProfile(true);
-            setStatus("Waiting for decoded IQ");
+            status = "Connected, waiting for the receiver's configuration";
+            if (configured == Clock::time_point{} || (!client.hasModeList() && now - configured < kModesWait)) { return; }
+            session->takeProfileChange();
+            if (!applyProfile(true)) { return; }
+            status = "Waiting for decoded IQ";
         }
-        if (!gotIq.load()) {
-            if (Clock::now() - iqRequestedAt > std::chrono::seconds(6)) {
-                setError("No decoded IQ received after requesting IQ");
-                gui::mainWindow.setPlayState(false);
-            }
+        if (!session->hasIq()) {
+            if (now - iqRequestedAt > std::chrono::seconds(6)) { failPlayback("No decoded IQ received after requesting IQ"); }
             return;
         }
         if (!iqConfirmed) {
             iqConfirmed = true;
-            setStatus(profile.audioCompression == "adpcm" ? "Streaming IQ (4-bit ADPCM)" : "Streaming IQ");
+            status = profile.audioCompression == "adpcm" ? "Streaming IQ (4-bit ADPCM)" : "Streaming IQ";
+            gui::mainWindow.confirmPlaybackStarted();
         }
-        if (profileChanged.exchange(false)) {
-            applyProfile(false);
-            const double c = profileCentre();
-            setStatus("The band changed to " + std::to_string((int64_t)std::llround(c / 1e3)) + " kHz (profile " + profile.profileId + ")");
+        if (session->takeProfileChange()) {
+            if (!applyProfile(false)) { return; }
+            status = "The band changed to " + std::to_string((int64_t)std::llround(profileCentre() / 1e3))
+                + " kHz (profile " + profile.profileId + ")";
         }
-        uiDisplayCentre = profileCentre() - sigpath::sourceManager.getTuningOffset();
+        updateSpectrumView();
         serverWaterfallTick();
         if (providerRegistered) { placeIQWindow(); }
         else { followTune(); }
         sendOffset();
-        // A tune the source could not follow leaves the waterfall elsewhere.
         moveCentre(expectedCentreHw(), true);
+    }
+
+    void updateSpectrumView() {
+        session->setSpectrumView(profileCentre() - sigpath::sourceManager.getTuningOffset(), profileSpan(),
+                                 sigpath::iqFrontEnd.getInvertIQ());
     }
 
     // Local FFT: tuning moves W within the profile.
@@ -432,7 +377,7 @@ private:
     // `wait` (the send still due) included.
     void muteUntilSwitch(Clock::duration wait) {
         const double s = std::chrono::duration<double>(wait + kMuteTo).count();
-        sigpath::vfoManager.muteAllFor((int)chain.bufferedSamples() + (int)(kRate * s));
+        sigpath::vfoManager.muteAllFor((int)session->bufferedSamples() + (int)(kRate * s));
     }
 
     // Send W when it moved, at most 4 per second.
@@ -440,18 +385,12 @@ private:
         const double target = providerRegistered ? hardwareOffset(intendedW) : intendedOffsetHw;
         if (std::fabs(target - sentOffsetHw) < 0.5) { return; }
         const auto now = Clock::now();
-        if (now - lastOffsetSend < kMoveInterval) { return; }
-        if (providerRegistered) {
-            std::lock_guard lck(movesMtx);
-            moves.push_back(Move{ intendedW, now, false });
-            while (moves.size() > kMaxMoves) { moves.pop_front(); }
-        }
-        else {
-            muteUntilSwitch(Clock::duration::zero());
-        }
-        client.setOffset(target);
+        if (now - lastOffsetAttempt < kMoveInterval) { return; }
+        lastOffsetAttempt = now;
+        const auto window = providerRegistered ? std::optional<double>(intendedW) : std::nullopt;
+        if (!session->setOffset(target, window, now)) { return; }
+        if (!providerRegistered) { muteUntilSwitch(Clock::duration::zero()); }
         sentOffsetHw = target;
-        lastOffsetSend = now;
     }
 
     // Server waterfall ------------------------------------------------------------
@@ -474,10 +413,12 @@ private:
 
     static constexpr auto kFrameTimeout = std::chrono::seconds(3);
 
-    bool spectrumAlive() const {
-        if (!running.load() || !connected.load()) { return false; }
-        const auto now = Clock::now();
-        return now - fromTicks(lastFrameTicks.load()) < kFrameTimeout;
+    bool spectrumAlive() {
+        if (!session) { return false; }
+        const bool available = session->client().connected() && Clock::now() - session->lastFrame() < kFrameTimeout;
+        // Core clears the IQ window immediately after a failed health check.
+        if (!available) { session->setWindowActive(false); }
+        return available;
     }
 
     void serverWaterfallTick() {
@@ -495,14 +436,12 @@ private:
         if (providerRegistered || fellBack || sigpath::iqFrontEnd.spectrumProvider() != nullptr) { return; }
         // W stays where the IQ is: the window starts over the current IQ.
         intendedW = displayOffset(sentOffsetHw);
-        lastFrameTicks = Clock::now().time_since_epoch().count();
         sigpath::iqFrontEnd.setSpectrumProvider(&provider);
         providerRegistered = true;
-        frameSink = true;
         core::setDisplaySpan(profileSpan());
         sigpath::vfoManager.setIQWindow(intendedW, kWindowWidth);
         sigpath::vfoManager.commitIQWindowOffset(intendedW);
-        windowLive = true;
+        session->setWindowActive(true);
         gui::waterfall.centerFrequencyLocked = true;
         // The display is the whole profile from here on.
         moveCentre(profileCentre(), true);
@@ -511,43 +450,23 @@ private:
     // UI thread: back to the local FFT, the display centred on the IQ.
     void dropWindow() {
         providerRegistered = false;
-        frameSink = false;
-        windowLive = false;
-        ++moveGeneration;
-        {
-            std::lock_guard lck(movesMtx);
-            moves.clear();
-        }
+        session->setWindowActive(false);
         // The IQ stays where it is: the local display follows it.
         intendedOffsetHw = sentOffsetHw;
         requestedHw = profileCentre() + sentOffsetHw;
         gui::waterfall.centerFrequencyLocked = false;
     }
 
-    void unregisterProvider() {
+    void unregisterProvider(bool recenter = true) {
         if (!providerRegistered) { return; }
         const bool ours = sigpath::iqFrontEnd.spectrumProvider() == &provider;
         dropWindow();
-        if (ours) { sigpath::iqFrontEnd.setSpectrumProvider(nullptr); }
-        core::clearDisplaySpan();
-        sigpath::vfoManager.clearIQWindow();
-        if (running.load() && connected.load()) { moveCentre(expectedCentreHw(), true); }
-    }
-
-    // Network thread: one FFT row, already in display order.
-    void onFftRow(const float* bins, int count) {
-        lastFrameTicks = Clock::now().time_since_epoch().count();
-        if (!frameSink.load() || count <= 0) { return; }
-        const double span = profileSpanNet.load();
-        if (span <= 0.0) { return; }
-        specFrame.bins.assign(bins, bins + count);
-        if (uiInvertIQ.load()) { std::reverse(specFrame.bins.begin(), specFrame.bins.end()); }
-        specFrame.startHz = uiDisplayCentre.load() - span / 2.0;
-        specFrame.spanHz = span;
-        // No frame timestamps: present at arrival plus the link's delay, so
-        // the row lines up with the IQ that arrived with it.
-        specFrame.presentAt = chain.playoutTime(linkIndexBase.load() + samplesPushed.load());
-        sigpath::iqFrontEnd.pushSpectrum(std::move(specFrame));
+        if (ours) {
+            sigpath::iqFrontEnd.setSpectrumProvider(nullptr);
+            core::clearDisplaySpan();
+            sigpath::vfoManager.clearIQWindow();
+        }
+        if (recenter && session->client().connected()) { moveCentre(expectedCentreHw(), true); }
     }
 
     // IQ window ---------------------------------------------------------------------
@@ -559,20 +478,11 @@ private:
     // is muted across the messages arriving between kMuteFrom and kMuteTo.
 
     static constexpr double kWindowWidth = 36000.0;  // flat to +-16 kHz, -1 to -2 dB at +-20 kHz
-    static constexpr auto kMoveInterval = std::chrono::milliseconds(250);
-    static constexpr auto kCommitAfter = std::chrono::milliseconds(200);
-    static constexpr auto kMuteFrom = std::chrono::milliseconds(120);
+    static constexpr auto kMoveInterval = owrx::Session::kMoveInterval;
     static constexpr auto kMuteTo = std::chrono::milliseconds(320);
-    static constexpr size_t kMaxMoves = 16;
 
-    struct Move {
-        double w = 0.0;  // display Hz
-        Clock::time_point sentAt{};
-        bool committed = false;
-    };
-
-    double hardwareOffset(double w) const { return uiInvertIQ.load() ? -w : w; }
-    double displayOffset(double hw) const { return uiInvertIQ.load() ? -hw : hw; }
+    static double hardwareOffset(double w) { return sigpath::iqFrontEnd.getInvertIQ() ? -w : w; }
+    static double displayOffset(double hw) { return sigpath::iqFrontEnd.getInvertIQ() ? -hw : hw; }
 
     void placeIQWindow() {
         IQWindowInput in;
@@ -597,164 +507,51 @@ private:
         }
     }
 
-    // Network thread, before a message enters the link.
-    void moveProgress(const Clock::time_point now, uint64_t first, int count) {
-        bool mute = false;
-        std::vector<double> commits;
-        {
-            std::lock_guard lck(movesMtx);
-            for (auto& m : moves) {
-                const auto age = now - m.sentAt;
-                if (age >= kMuteFrom && age <= kMuteTo) { mute = true; }
-                if (!m.committed && age >= kCommitAfter) {
-                    commits.push_back(m.w);
-                    m.committed = true;
-                }
-            }
-            while (!moves.empty() && now - moves.front().sentAt > kMuteTo && moves.front().committed) { moves.pop_front(); }
-        }
-        const uint64_t gen = moveGeneration.load();
-        if (mute) {
-            const int n = count + kRate / 100;
-            chain.scheduleMarker(first, [n] { sigpath::vfoManager.muteAllFor(n); });
-        }
-        for (double w : commits) {
-            chain.scheduleMarker(first, [this, w, gen] {
-                if (windowLive.load() && moveGeneration.load() == gen) { sigpath::vfoManager.commitIQWindowOffset(w); }
-            });
-        }
-    }
-
     // Session ---------------------------------------------------------------------
 
     static void start(void* ctx) {
-        OpenWebRxSourceModule* _this = (OpenWebRxSourceModule*)ctx;
-        if (_this->running.exchange(true)) { return; }
-        _this->sessionEnded = false;
-        _this->iqRequested = false;
-        _this->gotIq = false;
-        _this->iqConfirmed = false;
-        core::setInputSampleRate(kRate);
-        {
-            std::lock_guard lck(_this->statusMtx);
-            _this->statusSticky = false;
-        }
-        _this->linkSlow = false;
-        _this->slowWindows = 0;
-        _this->guardStart = {};
-        _this->configComplete = false;
-        _this->profileChanged = false;
-        _this->iqStarted = false;
-        _this->fellBack = false;
-        _this->profileApplied = false;
-        _this->sentOffsetHw = 0.0;
-        _this->intendedOffsetHw = 0.0;
-        _this->intendedW = 0.0;
-        _this->profileNotice.clear();
-        _this->tuneNoticeUntil = {};
-        {
-            std::lock_guard lck(_this->bufferModeMtx);
-            _this->rawStream.clearWriteStop();
-            _this->chain.setPrebufferMsec(_this->bufferMs.load(), true, false);
-            // A block left unread by the last session would shift this
-            // session's input indices (PrebufferedLink::discardUnreadInput).
-            _this->chain.discardUnreadInput();
-            _this->linkIndexBase = _this->chain.samplesIn();
-            _this->samplesPushed = 0;
-            _this->chain.start();
-        }
-        {
-            std::lock_guard lck(_this->movesMtx);
-            _this->moves.clear();
-        }
-        _this->rememberServer(_this->urlBuf);
-        _this->setStatus("Connecting...");
-        _this->openedAt = Clock::now();
-        _this->client.start(_this->urlBuf);
-        flog::info("OpenWebRxSourceModule '{0}': Start!", _this->name);
+        static_cast<OpenWebRxSourceModule*>(ctx)->beginSession();
+    }
+
+    void beginSession() {
+        if (session) { return; }
+        iqStarted = false;
+        iqConfirmed = false;
+        fellBack = false;
+        profileApplied = false;
+        sentOffsetHw = 0.0;
+        intendedOffsetHw = 0.0;
+        intendedW = 0.0;
+        profileNotice.clear();
+        tuneNoticeUntil = {};
+        rememberServer(urlBuf);
+        status = "Connecting...";
+        session = owrx::Session::open(urlBuf, output, bufferMs);
+        gui::mainWindow.deferPlaybackStart();
     }
 
     static void stop(void* ctx) {
-        OpenWebRxSourceModule* _this = (OpenWebRxSourceModule*)ctx;
-        const bool wasRunning = _this->running.exchange(false);
-        if (!wasRunning && !_this->client.running()) { return; }
-        _this->frameSink = false;
-        _this->windowLive = false;
-        // Release a writer blocked in rawStream.swap() before joining the
-        // network thread that is that writer.
-        _this->rawStream.stopWriter();
-        _this->client.stop();
-        _this->unregisterProvider();
-        {
-            std::lock_guard lck(_this->bufferModeMtx);
-            _this->chain.stop();
-            _this->rawStream.clearWriteStop();
-        }
-        _this->connected = false;
-        _this->iqStarted = false;
-        {
-            std::lock_guard lck(_this->statusMtx);
-            if (!_this->statusSticky) { _this->status = "Stopped"; }
-        }
-        flog::info("OpenWebRxSourceModule '{0}': Stop!", _this->name);
+        static_cast<OpenWebRxSourceModule*>(ctx)->retireSession();
     }
 
-    // Any thread (rigctl tunes too): recorded, applied by the UI tick.
+    void retireSession() {
+        if (!session) { return; }
+        session->retire();
+        unregisterProvider(false);
+        session.reset();
+        iqStarted = false;
+        pendingProfile.clear();
+        status = "Stopped";
+    }
+
+    void failPlayback(std::string reason) {
+        gui::mainWindow.reportPlaybackFailure(reason);
+        status = std::move(reason);
+    }
+
+    // Any thread: record the latest request for the selected-source tick.
     static void tune(double freq, void* ctx) {
-        OpenWebRxSourceModule* _this = (OpenWebRxSourceModule*)ctx;
-        _this->requestedHw = freq;
-    }
-
-    // Network thread: one decoded IQ message into the link.
-    void onIQ(const dsp::complex_t* samples, int count) {
-        if (!iqRequested || count <= 0) { return; }
-        gotIq = true;
-        const uint64_t first = linkIndexBase.load() + samplesPushed.load();
-        moveProgress(Clock::now(), first, count);
-        for (int done = 0; done < count;) {
-            const int n = std::min(count - done, rawStream.capacity());
-            memcpy(rawStream.writeBuf, samples + done, (size_t)n * sizeof(dsp::complex_t));
-            if (!rawStream.swap(n)) { return; }
-            samplesPushed += (uint64_t)n;
-            done += n;
-        }
-        linkGuard(count);
-    }
-
-    // Network thread: compare the arrival rate with 48 kS/s.
-    void linkGuard(int count) {
-        const auto now = Clock::now();
-        if (guardStart == Clock::time_point{}) {
-            guardStart = now;
-            guardSamples = 0;
-            return;
-        }
-        guardSamples += (uint64_t)count;
-        const auto elapsed = now - guardStart;
-        if (elapsed < kGuardWindow) { return; }
-        const double seconds = std::chrono::duration<double>(elapsed).count();
-        const double ratio = (double)guardSamples / seconds / (double)kRate;
-        arrivalRatio = (float)ratio;
-        slowWindows = (ratio < kGuardThreshold) ? slowWindows + 1 : 0;
-        if (slowWindows >= 2) { linkSlow = true; }
-        guardStart = now;
-        guardSamples = 0;
-    }
-
-    void applyBufferMode(bool resetBuffer) {
-        std::lock_guard lck(bufferModeMtx);
-        applyBufferModeLocked(resetBuffer);
-    }
-
-    // As in kiwisdr_source: a live switch between prebuffer and bypass
-    // re-plumbs the link while the network thread may sit in swap().
-    void applyBufferModeLocked(bool resetBuffer) {
-        chain.setSampleRate(kRate);
-        const bool live = running.load();
-        const bool replumb = live && (bufferMs.load() > 0) != chain.prebuffering();
-        if (replumb) { rawStream.stopWriter(); }
-        chain.setPrebufferMsec(bufferMs.load(), resetBuffer, live);
-        if (replumb) { rawStream.clearWriteStop(); }
+        static_cast<OpenWebRxSourceModule*>(ctx)->requestedHw = freq;
     }
 
     void rememberServer(const std::string& url) {
@@ -776,7 +573,7 @@ private:
 
     static void menuHandler(void* ctx) {
         OpenWebRxSourceModule* _this = (OpenWebRxSourceModule*)ctx;
-        const bool playing = _this->running.load();
+        const bool playing = bool(_this->session);
         const ImVec4 warn(1.0f, 0.75f, 0.2f, 1.0f);
 
         // The shared remote browser, OpenWebRX+ only. Its Connect stops the
@@ -811,7 +608,7 @@ private:
         // Profiles: the receiver's bands, shared with every listener.
         const bool live = playing && _this->iqStarted;
         if (live) {
-            const auto profiles = _this->client.profiles();
+            const auto profiles = _this->session->client().profiles();
             const std::string current = _this->profile.profileKey();
             std::string currentName = current;
             for (const auto& p : profiles) {
@@ -828,42 +625,49 @@ private:
             if (!_this->profileNotice.empty()) { ImGui::TextColored(warn, "%s", _this->profileNotice.c_str()); }
         }
         if (_this->profileDialog.begin(("Change profile##_owrx_profile_dlg_" + _this->name).c_str(), ImGuiWindowFlags_AlwaysAutoResize)) {
-            const int others = std::max(0, _this->client.clients() - 1);
-            ImGui::TextUnformatted("Changing the profile retunes the receiver's SDR");
-            ImGui::Text("for every listener on it (%d other%s connected now).", others, others == 1 ? "" : "s");
-            ImGui::TextUnformatted("Change it anyway?");
-            if (_this->profileDialog.applyButton("Change")) {
-                _this->client.selectProfile(_this->pendingProfile);
-                _this->lastProfileChange = Clock::now();
+            if (!live || _this->pendingProfile.empty()) {
                 _this->profileDialog.close();
             }
-            ImGui::SameLine();
-            if (_this->profileDialog.cancelButton()) { _this->profileDialog.close(); }
+            else {
+                const int others = std::max(0, _this->session->client().clients() - 1);
+                ImGui::TextUnformatted("Changing the profile retunes the receiver's SDR");
+                ImGui::Text("for every listener on it (%d other%s connected now).", others, others == 1 ? "" : "s");
+                ImGui::TextUnformatted("Change it anyway?");
+                if (_this->profileDialog.applyButton("Change")) {
+                    if (_this->session->selectProfile(_this->pendingProfile)) {
+                        _this->lastProfileChange = Clock::now();
+                        _this->profileDialog.close();
+                    }
+                    else { _this->profileNotice = "The receiver could not accept the profile request. Try again."; }
+                }
+                ImGui::SameLine();
+                if (_this->profileDialog.cancelButton()) { _this->profileDialog.close(); }
+            }
             _this->profileDialog.end();
         }
 
-        int ms = _this->bufferMs.load();
+        int ms = _this->bufferMs;
         ImGui::LeftLabel("Buffer (ms)");
         ImGui::FillWidth();
         if (ImGui::SliderInt(("##_owrx_buffer_" + _this->name).c_str(), &ms, BUFFER_MS_MIN, BUFFER_MS_MAX)) {
             _this->bufferMs = ms;
-            _this->applyBufferMode(true);
+            if (_this->session) { _this->session->setBufferMs(ms); }
             config.edit().set("bufferMs", ms);
         }
 
-        ImGui::TextWrapped("Status: %s", _this->getStatus().c_str());
+        ImGui::TextWrapped("Status: %s", _this->status.c_str());
         if (!live) { return; }
-        const auto d = _this->client.details();
+        const auto d = _this->session->client().details();
         if (!d.name.empty()) { ImGui::TextWrapped("%s%s%s", d.name.c_str(), d.location.empty() ? "" : ", ", d.location.c_str()); }
-        ImGui::Text("%s %s, %.0f kHz wide around %.3f MHz", _this->client.serverVersion().c_str(), _this->profile.sdrId.c_str(),
+        ImGui::Text("%s %s, %.0f kHz wide around %.3f MHz", _this->session->client().serverVersion().c_str(), _this->profile.sdrId.c_str(),
                     _this->profileSpan() / 1e3, _this->profileCentre() / 1e6);
-        ImGui::Text("IQ arrival %.1f %%, %d listener%s", 100.0f * _this->arrivalRatio.load(), _this->client.clients(),
-                    _this->client.clients() == 1 ? "" : "s");
+        ImGui::Text("IQ arrival %.1f %%, %d listener%s", 100.0f * _this->session->arrivalRatio(), _this->session->client().clients(),
+                    _this->session->client().clients() == 1 ? "" : "s");
         if (_this->profile.audioCompression == "adpcm") {
             ImGui::TextColored(warn, "IQ is 4-bit ADPCM compressed (lossy) on this receiver");
         }
         if (d.sessionTimeoutS > 0) {
-            const auto since = Clock::now() - fromTicks(_this->connectedAt.load());
+            const auto since = Clock::now() - _this->session->connectedAt();
             const int left = d.sessionTimeoutS - (int)std::chrono::duration_cast<std::chrono::seconds>(since).count();
             ImGui::Text("Session time left: %d min", std::max(0, left) / 60);
         }
@@ -871,82 +675,41 @@ private:
             ImGui::TextColored(warn, "That frequency is outside the receiver's current profile");
         }
         if (_this->fellBack) { ImGui::TextColored(warn, "Server waterfall unavailable; local FFT of the IQ"); }
-        if (_this->linkSlow.load()) { ImGui::TextColored(warn, "Link too slow for 48 kHz IQ"); }
+        if (_this->session->linkSlow()) { ImGui::TextColored(warn, "Link too slow for 48 kHz IQ"); }
     }
 
     std::string name;
     bool enabled = true;
-    bool iqConfirmed = false;
-    Clock::time_point iqRequestedAt{};
-    Clock::time_point openedAt{};
-    std::atomic<bool> iqRequested{false};
-    std::atomic<bool> gotIq{false};
-    std::atomic<bool> sessionEnded{false};
-    bool selected = false;
-
-    Client client;
     char urlBuf[512] = "";
     bool serverWaterfall = true;
     std::vector<std::string> recent;
+    int bufferMs = 150;
+    std::atomic<double> requestedHw{7100000.0};
 
-    std::atomic<bool> running{false};
-    std::atomic<bool> connected{false};
-    std::atomic<bool> configComplete{false};
-    std::atomic<bool> profileChanged{false};
-    std::atomic<int64_t> configAt{0};
-    std::atomic<int64_t> connectedAt{0};
-    std::atomic<int> bufferMs{150};
-    std::atomic<float> arrivalRatio{1.0f};
-    std::atomic<bool> linkSlow{false};
-    std::atomic<double> requestedHw{7100000.0};  // the last tune() request
-
-    std::mutex statusMtx;
+    std::shared_ptr<owrx::Session> session;
+    const std::shared_ptr<owrx::Session::Stream> output = std::make_shared<owrx::Session::Stream>(8192);
+    SourceManager::SourceHandler handler{};
     std::string status = "Not connected";
-    bool statusSticky = false;  // an error or refusal stop() keeps
+    bool iqStarted = false;
+    bool iqConfirmed = false;
+    Clock::time_point iqRequestedAt{};
 
-    // UI thread.
-    std::atomic<bool> iqStarted{false};  // stop() may clear it from the network thread
     bool profileApplied = false;
     Client::Config profile;
-    double sentOffsetHw = 0.0;       // the W the server was last sent, hardware Hz
-    double intendedOffsetHw = 0.0;   // local FFT: the W tuning asks for
-    Clock::time_point lastOffsetSend{};
+    double sentOffsetHw = 0.0;
+    double intendedOffsetHw = 0.0;
+    Clock::time_point lastOffsetAttempt{};
     Clock::time_point tuneNoticeUntil{};
     std::string profileNotice;
     std::string pendingProfile;
     PopupDialog profileDialog;
-    Clock::time_point lastProfileChange{};  // kept across sessions
+    Clock::time_point lastProfileChange{};
 
-    // Network thread.
-    std::atomic<uint64_t> samplesPushed{0};
-    Clock::time_point guardStart{};
-    uint64_t guardSamples = 0;
-    int slowWindows = 0;
-    SpectrumFrame specFrame;
-
-    dsp::stream<dsp::complex_t> rawStream{8192};
-    dsp::stream<dsp::complex_t> stream{8192};
-    dsp::buffer::PrebufferedLink<dsp::complex_t> chain;
-    std::mutex bufferModeMtx;
-    SourceManager::SourceHandler handler;
-
-    // Server waterfall and IQ window, UI thread.
     Provider provider;
     bool providerRegistered = false;
-    bool fellBack = false;  // core fell back this session
-    double intendedW = 0.0;  // display Hz
-    // Written by one thread, read by another.
-    std::atomic<int64_t> lastFrameTicks{0};
-    std::atomic<bool> frameSink{false};
-    std::atomic<bool> windowLive{false};
-    std::atomic<double> uiDisplayCentre{0.0};
-    std::atomic<double> profileSpanNet{0.0};
-    std::atomic<bool> uiInvertIQ{false};
-    std::atomic<uint64_t> linkIndexBase{0};
-    std::atomic<uint64_t> moveGeneration{0};
-    // Offset changes sent and not yet past their mute.
-    std::mutex movesMtx;
-    std::deque<Move> moves;
+    bool fellBack = false;
+    double intendedW = 0.0;  // Display Hz.
+
 };
 
 MOD_EXPORT void _INIT_() {
@@ -969,5 +732,9 @@ MOD_EXPORT void _DELETE_INSTANCE_(ModuleManager::Instance* instance) {
 }
 
 MOD_EXPORT void _END_() {
+    for (auto& [name, entry] : core::moduleManager.instances) {
+        if (entry.module.info == &_INFO_) { static_cast<OpenWebRxSourceModule*>(entry.instance)->shutdownReceiver(); }
+    }
+    owrx::Session::waitForShutdown();
     config.shutdown();
 }

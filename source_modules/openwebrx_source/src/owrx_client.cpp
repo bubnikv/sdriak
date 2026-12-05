@@ -144,37 +144,26 @@ namespace owrx {
         }
     }
 
-    void OpenWebRxClient::sendDsp(const nlohmann::json& params, const char* key) {
-        nlohmann::json j;
-        j["type"] = "dspcontrol";
-        j["params"] = params;
-        m_ws.queueString(j.dump(), key);
+    bool OpenWebRxClient::startIq(double offsetHz) {
+        if (!m_connected.load()) { return false; }
+        const nlohmann::json params = {{"mod", "iq"}, {"offset_freq", std::llround(offsetHz)},
+                                       {"low_cut", -kIqCut}, {"high_cut", kIqCut}};
+        const nlohmann::json command = {{"type", "dspcontrol"}, {"params", params}};
+        return m_ws.queueBatch({"{\"type\":\"dspcontrol\",\"action\":\"start\"}", command.dump()});
     }
 
-    void OpenWebRxClient::startIq(double offsetHz) {
-        if (!m_connected.load()) { return; }
-        m_ws.queueString("{\"type\":\"dspcontrol\",\"action\":\"start\"}");
-        nlohmann::json p;
-        p["mod"] = "iq";
-        p["offset_freq"] = (int64_t)std::llround(offsetHz);
-        p["low_cut"] = -kIqCut;
-        p["high_cut"] = kIqCut;
-        sendDsp(p);
+    bool OpenWebRxClient::setOffset(double offsetHz) {
+        if (!m_connected.load()) { return false; }
+        const nlohmann::json command = {{"type", "dspcontrol"}, {"params", {{"offset_freq", std::llround(offsetHz)}}}};
+        return m_ws.queueString(command.dump(), "offset");
     }
 
-    void OpenWebRxClient::setOffset(double offsetHz) {
-        if (!m_connected.load()) { return; }
-        nlohmann::json p;
-        p["offset_freq"] = (int64_t)std::llround(offsetHz);
-        sendDsp(p, "offset");
-    }
-
-    void OpenWebRxClient::selectProfile(const std::string& profileKey) {
-        if (!m_connected.load()) { return; }
+    bool OpenWebRxClient::selectProfile(const std::string& profileKey) {
+        if (!m_connected.load()) { return false; }
         nlohmann::json j;
         j["type"] = "selectprofile";
         j["params"]["profile"] = profileKey;
-        m_ws.queueString(j.dump(), "profile");
+        return m_ws.queueString(j.dump(), "profile");
     }
 
     std::string OpenWebRxClient::serverVersion() const {

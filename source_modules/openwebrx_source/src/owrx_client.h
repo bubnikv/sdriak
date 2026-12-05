@@ -74,11 +74,11 @@ namespace owrx {
         bool running() const { return m_running.load(); }
         bool connected() const { return m_connected.load(); }
 
-        // Any thread; dropped while not connected. offsetHz is from the
-        // profile centre, in hardware Hz.
-        void startIq(double offsetHz);
-        void setOffset(double offsetHz);
-        void selectProfile(const std::string& profileKey);
+        // Any thread. Return whether the transport queue accepted the
+        // command. offsetHz is from the profile centre, in hardware Hz.
+        bool startIq(double offsetHz);
+        bool setOffset(double offsetHz);
+        bool selectProfile(const std::string& profileKey);
 
         // Any thread: copies of what the server reported.
         std::string serverVersion() const;
@@ -107,7 +107,6 @@ namespace owrx {
 
     private:
         bool trySend(const std::string& msg);
-        void sendDsp(const nlohmann::json& params, const char* key = "");
 
         net::websock::WSClient m_ws;
         std::mutex m_lifeMtx;   // start() / stop()
