@@ -1,126 +1,69 @@
 #pragma once
-#include <qmxserver_protocol.h>
+
+#include "qmxserver_protocol.h"
+
 #include <dsp/stream.h>
 #include <dsp/types.h>
+#include <utils/source_session.h>
 
-#include <atomic>
-#include <condition_variable>
-#include <cstdint>
-#include <mutex>
-#include <string>
-#include <thread>
-#include <vector>
-
-#include <enet/enet.h>
-
-#define EXTIO_EXPORTS       1
-#define HWNAME              "ExtIO_Omnia-0.3"
-#define HWMODEL             "ExtIO_Omnia"
-#define SETTINGS_IDENTIFIER "ExtIO_Omnia-0.3"
-// 5.3ms latency
-#define EXT_BLOCKLEN        (512)           /* only multiples of 512 */
-#define ZEROS_TO_MUTE       (32)
-#define SAMPLE_RATE         (48000)
-#define MUTE_ENVELOPE_LEN   (96*2)
-#define CW_IQ_TONE_OFFSET   (1000)
-
-enum KeyerMode {
-    KEYER_MODE_SK = 0,
-    KEYER_MODE_IAMBIC_A = 1,
-    KEYER_MODE_IAMBIC_B = 2,
-};
-
-struct Config
-{
-    // Serialize the config into a list of key=value pairs, separated by newlines.
-    std::string serialize() const;
-    // Deserialize the config from a list of key=value pairs, separated by newlines.
-    void        deserialize(const char *str);
-    // Validate the config data, set reasonable defaults if the values are out of bounds.
-    void        validate();
-
-    // TX IQ amplitude balance correction, 0.8 to 1.2;
-    double      tx_iq_balance_amplitude_correction  = 1.;
-    // TX IQ phase balance adjustment correcton, - 15 degrees to + 15 degrees.
-    double      tx_iq_balance_phase_correction      = 0.;
-    // TX power adjustment, from 0 to 1.
-    double      tx_power                            = 1.;
-
-    KeyerMode   keyer_mode                          = KEYER_MODE_IAMBIC_B;
-    int         keyer_wpm                           = 18;
-
-    bool        amp_enabled                         = false;
-    int         tx_delay                            = 8000; // 8ms
-    int         tx_hang                             = 500000; // 0.5s
-
-    bool        network_client                      = false;
-    std::string network_server_name;
-    int         network_server_port                 = 1234;
-};
-
-struct _ENetPacket;
+#include <chrono>
+#include <optional>
 
 namespace qmxserver {
-
-    class QmxServerClientClass {
+    class Client {
     public:
-        QmxServerClientClass(ENetHost *client, ENetPeer *peer, ENetAddress address, dsp::stream<dsp::complex_t>* out);
-        ~QmxServerClientClass();
+        using Stream = dsp::stream<dsp::complex_t>;
+        using Session = SourceSession<Client>;
 
-        bool waitForDevInfo(int timeoutMS);
+        static std::unique_ptr<Session> openSession(std::string host, uint16_t port, std::shared_ptr<Stream> output);
+        ~Client();
 
-        void startStream();
-        void stopStream();
-
-        void setSetting(uint32_t setting, uint32_t arg);
-        bool set_freq(int64_t frequency);
-
-        void close();
-        bool isOpen();
-
-        int computeDigitalGain(int serverBits, int deviceGain, int decimationId);
-
-        QmxServerDeviceInfo devInfo;
-
-        const std::string get_error() const { return error; }
-        std::string error;
+        void setFrequency(int64_t frequency);
+        bool initialTuneDelivered() const { return m_initialTuneDelivered.load(); }
+        bool receivedIq() const { return m_receivedIq.load(); }
+        const char* failureReason() const { return m_failure.load(); }
+        bool connectionLost() const { return m_connectionLost.load(); }
+        uint64_t droppedIqBlocks() const { return m_droppedIq.load(std::memory_order_relaxed); }
 
     private:
-        void sendCommand(uint32_t command, void* data, int len);
-        void sendHandshake(std::string appName);
+        class Connection;
+        using Clock = std::chrono::steady_clock;
 
-        int readSize(int count, uint8_t* buffer);
+        Client(std::unique_ptr<Connection> connection, Stream& output, const std::atomic<bool>& cancelled);
+        bool stopping() const;
+        void fail(const char* reason);
+        void runTransport();
+        bool sendPendingFrequency();
+        void enqueueIq(const uint8_t* data);
+        void runIq();
 
-        static void dataHandler(int count, uint8_t* buf, void* ctx);
+        Stream& m_output;
+        const std::atomic<bool>& m_cancelled;
+        std::atomic<bool> m_closing{false};
+        std::atomic<bool> m_receivedIq{false};
+        std::atomic<bool> m_initialTuneDelivered{false};
+        std::atomic<const char*> m_failure{nullptr};
+        std::atomic<bool> m_connectionLost{false};
+        std::atomic<uint64_t> m_droppedIq{0};
 
-        uint8_t* readBuf;
-        uint8_t* writeBuf;
+        std::mutex m_tuneMutex;
+        std::optional<int64_t> m_pendingFrequency;
 
-        bool deviceInfoAvailable = false;
-        std::mutex deviceInfoMtx;
-        std::condition_variable deviceInfoCnd;
+        // ENet worker only, including the packet release callback.
+        bool m_frequencyInFlight = false;
+        Clock::time_point m_tuneDeadline{};
 
-        QmxServerMessageHeader receivedHeader;
+        // Keep at most eight waiting packets when downstream is slow. The
+        // ENet worker never waits for the DSP consumer to accept samples.
+        std::mutex m_iqMutex;
+        std::condition_variable m_iqReady;
+        std::array<IqBlock, 8> m_iqQueue;
+        size_t m_iqHead = 0;
+        size_t m_iqCount = 0;
 
-        dsp::stream<dsp::complex_t>* output;
-
-        void run();
-        void thread_function();
-        void send_packet(char* buf, int buflen);
-        void send_packet(_ENetPacket *packet);
-
-        ENetHost                   *m_client{ nullptr };
-        ENetPeer                   *m_peer { nullptr };
-        ENetAddress                 m_address;
-        std::thread                 m_thread;
-        std::mutex                  m_mutex;
-        std::vector<_ENetPacket*>   m_queue;
-        bool                        m_connected { false };
-        std::atomic<bool>           m_exit_thread { false };
+        std::thread m_transportWorker;
+        std::thread m_iqWorker;
+        // Destroy before the state referenced by any queued ENet callback.
+        std::unique_ptr<Connection> m_connection;
     };
-
-    typedef std::unique_ptr<QmxServerClientClass> QmxServerClient;
-
-    QmxServerClient connect(std::string host, uint16_t port, dsp::stream<dsp::complex_t>* out);
-
 }
