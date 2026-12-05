@@ -503,11 +503,11 @@ gives at most 32 753 int8, 16 376 int16 or 8 188 int32 or float32 samples.
 
 #### 2.3.8 QMX server
 
-`source_modules/qmxserver_source/`. ENet over UDP. Rates =
-`MaximumSampleRate / 2^i`, as the server reports (48 kHz for a QMX). Sample
-packets are `EXT_BLOCKLEN` = 512 int16 samples (2 048 bytes): 10.67 ms at
-48 kHz, 192 kB/s. The SpyServer-style message path also accepts uint8, int16
-and float32 messages, one block per message.
+`source_modules/qmxserver_source/`. ENet over UDP at 48 kS/s. Each IQ packet
+carries 512 complex int16 samples in 2,048 bytes, or 10.67 ms at 192 kB/s.
+The network worker feeds an eight-block queue and drops the oldest waiting
+block under DSP backpressure. The IQ worker converts and publishes samples
+in pieces that fit the destination stream.
 
 #### 2.3.9 Spectran HTTP
 

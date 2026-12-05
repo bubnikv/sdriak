@@ -565,7 +565,7 @@ flowchart TB
         SPLIT["split: Splitter<br/>serial fan-out, fftIn first<br/>1 thread · owns no buffer"]
         FFT["fftSink: FFTSink<br/>cuts frames, windows into FFTW input,<br/>FFT, locks waterfall buf_mtx<br/>1 thread · fftIn 16 MB + FFTW in + out 1 MB<br/>+ window 0.25 MB"]
         VFO["RxVFO<br/>xlator, pre-decimator 8,<br/>polyphase 5/6, FIR 150 kHz<br/>1 thread · in 16 MB + out 16 MB<br/>+ resampler and FIR delay lines"]
-        XTRA["recorder baseband /<br/>iq_exporter<br/>1 thread each · bound stream 16 MB each"]
+        XTRA["recorder baseband /<br/>iq_exporter<br/>1 DSP thread + bound stream each<br/>IQ Exporter adds a network worker"]
     end
 
     subgraph RADIO["radio module (WFM) ≈ 260 MB"]
@@ -701,7 +701,7 @@ flowchart TB
         FFT["fftSink: FFTSink<br/>frames + window + FFTW, waterfall buf_mtx<br/>1 thread · fftIn 16 MB + 1.25 MB"]
         OVFO["other VFOs<br/>other radio / decoder instances<br/>1 thread + 32 MB each, plus their chains"]
         REC["recorder: baseband<br/>Handler, writes to disk<br/>1 thread · bound stream 16 MB"]
-        IQX["iq_exporter<br/>bound stream 16 MB + its own blocks"]
+        IQX["iq_exporter<br/>bound stream 16 MB<br/>network worker + up to 256 KiB of queued IQ per peer"]
         VFO["RxVFO<br/>xlator, power-of-two pre-decimator,<br/>polyphase → 3 kS/s (12.7 ms),<br/>FIR 500 Hz, 456 taps (76 ms)<br/>1 thread · in 16 MB + out 16 MB<br/>+ resampler and FIR delay lines"]
     end
 

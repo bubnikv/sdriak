@@ -656,8 +656,8 @@ invariant.
                             wrong.
     airspyhf        4 096   SAMPLES_TO_TRANSFER = 1024*4
     perseus         2 048   clamp(sr/200/1024, 1, 2) * 1024 — hard-capped
-    qmxserver         512   EXT_BLOCKLEN (qmxserver_client.h), and the packet
-                            length is checked against it before the write
+    qmxserver         512   kIqSamples (qmxserver_protocol.h), with packet
+                            length checked and publishing split at capacity
     kiwisdr           512   onSamples(decoded, 512), fixed
                             (core/src/utils/proto/kiwisdr.cpp)
     qmx               512   qmx::kStreamBlockSize (QmxDevice.h)
@@ -750,11 +750,10 @@ Producers whose block size a peer or the user decides. Each is bounded:
 * **USRP, Soapy and LimeSDR.** The library call receives
   `dsp::sourceBlockSize()` as its capacity, and LimeSDR publishes only what it
   received, after checking for an error.
-* **QMX Server.** The live data path is the ENet receive, which uses a fixed
-  `EXT_BLOCKLEN` of 512 and checks `event.packet->dataLength` against it before
-  writing. The file also carries a textual clone of the SpyServer handler,
-  including an unvalidated `readSize(BodySize, readBuf)`, inside an `#if 0`
-  block that is never compiled. Do not "fix" the dead code.
+* **QMX Server.** ENet accepts IQ only from channel 0 with exactly 512
+  complex int16 samples. The IQ worker splits an accepted block at the
+  destination stream's capacity. The ENet worker can continue servicing
+  control traffic when the IQ worker is blocked behind the DSP reader.
 
 What is not bounded is a fixed-size library callback larger than the stream
 (§3.1), which matters only below 131 072.

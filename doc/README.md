@@ -73,6 +73,6 @@ itself belongs in `design/` or `todo/`. Fork surveys live in
 - [cleanup.md](todo/cleanup.md) — mechanical improvements worth doing in passing, with what they actually cost
 
 **Bugs**
-- [ui-thread-sync.md](bugs/ui-thread-sync.md) — cross-thread GUI/DSP mutation; full fix postponed
+- [ui-thread-sync.md](bugs/ui-thread-sync.md) — cross-thread GUI/DSP mutation, the UI dispatcher, and the rigctl paths still to migrate
 - [state-ownership-bypass.md](bugs/state-ownership-bypass.md) — split module/VFO/UI/config ownership and bypass audit
 - [code-review-2026-07.md](bugs/code-review-2026-07.md) — whole-app review at `765bf8a9`
