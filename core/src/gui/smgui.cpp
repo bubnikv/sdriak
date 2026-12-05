@@ -64,7 +64,7 @@ namespace SmGui {
     #define SET_DIFF_DOUBLE(id, db) diffId = id; diffValue.type = DRAW_LIST_ELEM_TYPE_DOUBLE; diffValue.d = db; syncRequired = elem.forceSync;
     #define SET_DIFF_STRING(id, st) diffId = id; diffValue.type = DRAW_LIST_ELEM_TYPE_STRING; diffValue.str = st; syncRequired = elem.forceSync;
 
-    void DrawList::draw(std::string& diffId, DrawListElem& diffValue, bool& syncRequired) {
+    void DrawList::draw(std::string& diffId, DrawListElem& diffValue, bool& syncRequired, bool waitingForSync) {
         int elemCount = elements.size();
         nextItemFillWidth = false;
 
@@ -72,6 +72,32 @@ namespace SmGui {
             // Get element
             DrawListElem& elem = elements[i++];
             if (elem.type != DRAW_LIST_ELEM_TYPE_DRAW_STEP) { continue; }
+
+            bool disable = false;
+            if (waitingForSync) {
+                switch (elem.step) {
+                case DRAW_STEP_INPUT_TEXT:
+                    disable = !(elements[i+3].i & ImGuiInputTextFlags_EnterReturnsTrue);
+                    break;
+                case DRAW_STEP_INPUT_INT:
+                    disable = !(elements[i+4].i & ImGuiInputTextFlags_EnterReturnsTrue);
+                    break;
+                case DRAW_STEP_COMBO:
+                case DRAW_STEP_BUTTON:
+                case DRAW_STEP_RADIO_BUTTON:
+                case DRAW_STEP_SLIDER_INT:
+                case DRAW_STEP_SLIDER_FLOAT_WITH_STEPS:
+                case DRAW_STEP_INPUT_FLOAT:
+                case DRAW_STEP_INPUT_DOUBLE:
+                case DRAW_STEP_CHECKBOX:
+                case DRAW_STEP_SLIDER_FLOAT:
+                    disable = true;
+                    break;
+                default:
+                    break;
+                }
+            }
+            if (disable) { ImGui::BeginDisabled(); }
 
             // Format calls
             if (elem.step == DRAW_STEP_FILL_WIDTH) { FillWidth(); }
@@ -222,6 +248,7 @@ namespace SmGui {
                 flog::error("Invalid widget in Drawlist");
             }
 
+            if (disable) { ImGui::EndDisabled(); }
             if (elem.step != DRAW_STEP_FILL_WIDTH) { nextItemFillWidth = false; }
         }
     }

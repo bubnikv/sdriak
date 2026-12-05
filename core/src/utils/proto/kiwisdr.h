@@ -298,6 +298,9 @@ private:
     void resetSessionState();
 
 public:
+    // Signal cancellation without waiting for the receive thread. The owner
+    // still calls stop() to join before it releases the client.
+    bool requestStop();
     void stop();
     void start();
 };

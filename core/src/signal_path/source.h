@@ -1,4 +1,7 @@
 #pragma once
+#include <atomic>
+#include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 #include <map>
@@ -32,18 +35,35 @@ public:
     };
 
     void registerSource(std::string name, SourceHandler* handler);
+    struct ServerUpdate {
+        std::string playbackError;
+        bool menuChanged = false;
+    };
+
+    // Optional callback under the headless server's control lock.
+    void registerSource(std::string name, SourceHandler* handler, ServerUpdate (*serverTick)(void*));
     void unregisterSource(std::string name);
     void selectSource(std::string name);
     void showSelectedMenu();
     void start();
     void stop();
     void tune(double freq);
+    // Called by the selected source's owner for an observed receiver center.
+    // False means pending GUI input needs to be processed before applying it.
+    bool reportCenterFrequency(double hardwareFrequency);
     void setTuningOffset(double offset);
     // Converter offset: display frequency = hardware frequency + offset.
     double getTuningOffset() const { return tuneOffset; }
+    double getRadioFrequency() const { return currentFreq.load() + tuneOffset; }
     void setTuningMode(TuningMode mode);
+    // Changes the local IF and installs an optional frequency sink. The
+    // sink may be called by an off-thread tuning producer and must return promptly.
+    void setPanadapter(double ifFrequency, std::function<void(double)> tuneRadio);
+    // Replace the rig's frequency sink without retuning the SDR at its IF.
+    void setPanadapterTuneHandler(std::function<void(double)> tuneRadio);
     // UI thread, once per frame: the selected source's uiTickHandler.
     void uiTick();
+    ServerUpdate serverTick();
     void setPanadapterIF(double freq);
 
     // Constrain / release the main-window frequency selector. Sources pass
@@ -66,9 +86,14 @@ private:
     std::string selectedName;
     SourceHandler* selectedHandler = NULL;
     double tuneOffset = 0.0;
-    double currentFreq = 0.0;
+    std::atomic<double> currentFreq{0.0};
     double ifFreq = 0.0;
-    TuningMode tuneMode = TuningMode::NORMAL;
+    struct Panadapter {
+        double ifFrequency;
+        std::function<void(double)> tuneRadio;
+    };
+    std::shared_ptr<const Panadapter> panadapter;
+    void applyTuning(double frequency, bool tuneRadio);
     dsp::stream<dsp::complex_t> nullSource;
 
     // Native (hardware-domain) frequency limit last requested by the source,
@@ -78,4 +103,5 @@ private:
     double tuningLimitMin = 0.0;
     double tuningLimitMax = 0.0;
     void applyTuningLimits();
+    std::map<SourceHandler*, ServerUpdate (*)(void*)> serverTicks;
 };

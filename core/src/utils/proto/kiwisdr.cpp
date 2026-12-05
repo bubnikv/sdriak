@@ -539,9 +539,14 @@ void KiwiSDRClient::resetSessionState() {
     refusal.clear();
 }
 
-void KiwiSDRClient::stop() {
+bool KiwiSDRClient::requestStop() {
     const bool wasRunning = running.exchange(false);
     wsClient.stopSocket();
+    return wasRunning;
+}
+
+void KiwiSDRClient::stop() {
+    const bool wasRunning = requestStop();
     if (waterfall) { waterfall->stop(); }
     if (looperThread.joinable()) {
         if (looperThread.get_id() != std::this_thread::get_id()) {

@@ -36,12 +36,15 @@ public:
 
     // Any thread. Drops the frame when the UI holds the lock, and the
     // oldest frame when the ring is full; both count as dropped.
-    bool push(SpectrumFrame&& frame) {
+    bool push(SpectrumFrame&& frame, const std::atomic<bool>* accepting = nullptr) {
         std::unique_lock lck(m_mtx, std::try_to_lock);
         if (!lck.owns_lock()) {
             m_dropped.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
+        // Check under the same lock as clear() so a retired producer cannot
+        // publish after the queue was cleared for its replacement.
+        if (accepting && !*accepting) { return false; }
         if (m_count == kSlots) {
             m_head = (m_head + 1) % kSlots;
             m_count--;

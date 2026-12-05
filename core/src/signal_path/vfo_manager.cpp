@@ -271,7 +271,12 @@ void VFOManager::clearIQWindow() {
 }
 
 void VFOManager::commitIQWindowOffset(double offset) {
+    commitIQWindowOffset(offset, nullptr, 0);
+}
+
+void VFOManager::commitIQWindowOffset(double offset, const std::atomic<uint64_t>* generation, uint64_t expected) {
     std::lock_guard<std::mutex> lck(m_vfoMtx);
+    if (generation && *generation != expected) { return; }
     m_committedOffset.store(offset, std::memory_order_release);
     for (auto const& [name, vfo] : vfos) {
         if (vfo->m_routed.load(std::memory_order_acquire)) { continue; }
@@ -280,7 +285,12 @@ void VFOManager::commitIQWindowOffset(double offset) {
 }
 
 void VFOManager::muteAllFor(int inputSamples) {
+    muteAllFor(inputSamples, nullptr, 0);
+}
+
+void VFOManager::muteAllFor(int inputSamples, const std::atomic<uint64_t>* generation, uint64_t expected) {
     std::lock_guard<std::mutex> lck(m_vfoMtx);
+    if (generation && *generation != expected) { return; }
     for (auto const& [name, vfo] : vfos) {
         if (!vfo->m_routed.load(std::memory_order_acquire)) { vfo->dspVFO->muteFor(inputSamples); }
     }
@@ -323,7 +333,12 @@ void VFOManager::setVFOWindow(const std::string& name, double offset, double wid
 }
 
 void VFOManager::commitVFOWindowOffset(const std::string& name, double offset) {
+    commitVFOWindowOffset(name, offset, nullptr, 0);
+}
+
+void VFOManager::commitVFOWindowOffset(const std::string& name, double offset, const std::atomic<uint64_t>* generation, uint64_t expected) {
     std::lock_guard<std::mutex> lck(m_vfoMtx);
+    if (generation && *generation != expected) { return; }
     auto it = vfos.find(name);
     if (it == vfos.end() || !it->second->m_routed.load(std::memory_order_acquire)) { return; }
     it->second->m_routedOffset.store(offset, std::memory_order_release);
@@ -331,7 +346,12 @@ void VFOManager::commitVFOWindowOffset(const std::string& name, double offset) {
 }
 
 void VFOManager::muteVFOFor(const std::string& name, int inputSamples) {
+    muteVFOFor(name, inputSamples, nullptr, 0);
+}
+
+void VFOManager::muteVFOFor(const std::string& name, int inputSamples, const std::atomic<uint64_t>* generation, uint64_t expected) {
     std::lock_guard<std::mutex> lck(m_vfoMtx);
+    if (generation && *generation != expected) { return; }
     auto it = vfos.find(name);
     if (it != vfos.end() && it->second->m_routed.load(std::memory_order_acquire)) { it->second->dspVFO->muteFor(inputSamples); }
 }

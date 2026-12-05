@@ -617,16 +617,23 @@ namespace {
         // Queue before the worker runs so coalescing is deterministic.
         require(ws.queueString("superseded", "tune"), "enqueue tune");
         require(ws.queueString("latest tune", "tune"), "replace tune");
-        require(ws.queueString("setup"), "enqueue setup");
+        require(ws.queueBatch({"setup start", "setup parameters"}), "enqueue setup together");
         require(ws.queueString("next tune", "tune"), "enqueue tune after setup");
         ClientRun run;
         run.start(ws, srv.url("/echo"));
-        require(c.waitFor([&] { return c.msgs.size() >= 3; }, 3000), "queued commands were not delivered");
+        require(c.waitFor([&] { return c.msgs.size() >= 4; }, 3000), "queued commands were not delivered");
         ws.stopSocket();
         run.join(2000, "queued commands: loop did not stop");
         requireNoError(run, "queued commands");
-        require(c.msgs == std::vector<Message>{{false, "latest tune"}, {false, "setup"}, {false, "next tune"}},
+        require(c.msgs == std::vector<Message>{{false, "latest tune"}, {false, "setup start"},
+                                              {false, "setup parameters"}, {false, "next tune"}},
                 "queued commands arrived in the wrong order");
+
+        WSClient full;
+        for (int i = 0; i < 63; ++i) { require(full.queueString("control"), "fill the control queue"); }
+        require(!full.queueBatch({"setup start", "setup parameters"}), "a setup group exceeded queue capacity");
+        require(full.queueString("last control"), "a rejected setup group consumed capacity");
+        require(!full.queueString("overflow"), "the control queue exceeded capacity");
     }
 
     void queuedCommandsDuringStalledWrite() {

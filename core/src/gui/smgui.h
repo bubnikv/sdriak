@@ -108,7 +108,7 @@ namespace SmGui {
         void pushDouble(double d);
         void pushString(std::string str);
 
-        void draw(std::string& diffId, DrawListElem& diffValue, bool& syncRequired);
+        void draw(std::string& diffId, DrawListElem& diffValue, bool& syncRequired, bool waitingForSync = false);
         
         static int loadItem(DrawListElem& elem, uint8_t* data, int len);
         int load(void* data, int len);

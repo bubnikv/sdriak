@@ -4,6 +4,10 @@
 #include <signal_path/signal_path.h>
 #include <core.h>
 #include <gui/gui.h>
+#include <gui/main_window.h>
+#include <algorithm>
+#include <cmath>
+#include <utility>
 #ifdef __ANDROID__
 #include <android_backend.h>
 #endif
@@ -12,11 +16,16 @@ SourceManager::SourceManager() {
 }
 
 void SourceManager::registerSource(std::string name, SourceHandler* handler) {
+    registerSource(std::move(name), handler, nullptr);
+}
+
+void SourceManager::registerSource(std::string name, SourceHandler* handler, ServerUpdate (*serverTick)(void*)) {
     if (sources.find(name) != sources.end()) {
         flog::error("Tried to register new source with existing name: {0}", name);
         return;
     }
     sources[name] = handler;
+    if (serverTick) { serverTicks.emplace(handler, serverTick); }
     onSourceRegistered.emit(name);
 }
 
@@ -33,6 +42,7 @@ void SourceManager::unregisterSource(std::string name) {
         sigpath::iqFrontEnd.setInput(&nullSource);
         selectedHandler = NULL;
     }
+    serverTicks.erase(sources[name]);
     sources.erase(name);
     onSourceUnregistered.emit(name);
 }
@@ -47,6 +57,11 @@ void SourceManager::selectSource(std::string name) {
     if (sources.find(name) == sources.end()) {
         flog::error("Tried to select non existent source: {0}", name);
         return;
+    }
+    if (selectedHandler == sources[name]) { return; }
+    if (!core::args["server"].b()) {
+        if (gui::mainWindow.playbackRequested()) { gui::mainWindow.setPlayState(false); }
+        gui::mainWindow.clearPlaybackFailure();
     }
     if (selectedHandler != NULL) {
         sources[selectedName]->deselectHandler(sources[selectedName]->ctx);
@@ -91,13 +106,38 @@ void SourceManager::stop() {
 }
 
 void SourceManager::tune(double freq) {
+    applyTuning(freq, true);
+}
+
+void SourceManager::applyTuning(double freq, bool tuneRadio) {
     if (selectedHandler == NULL) {
         return;
     }
-    // TODO: No need to always retune the hardware in Panadapter mode
-    selectedHandler->tuneHandler(abs(((tuneMode == TuningMode::NORMAL) ? (freq + tuneOffset) : ifFreq)), selectedHandler->ctx);
-    onRetune.emit(freq + tuneOffset);
-    currentFreq = freq;
+    const auto adapter = std::atomic_load(&panadapter);
+    const double radioFrequency = freq + tuneOffset;
+    selectedHandler->tuneHandler(std::abs(adapter ? adapter->ifFrequency : radioFrequency), selectedHandler->ctx);
+    onRetune.emit(radioFrequency);
+    if (tuneRadio && adapter && adapter->tuneRadio) { adapter->tuneRadio(radioFrequency); }
+    if (tuneRadio) { currentFreq = freq; }
+}
+
+bool SourceManager::reportCenterFrequency(double hardwareFrequency) {
+    if (!selectedHandler || std::atomic_load(&panadapter)) { return true; }
+    const bool headless = core::args["server"].b();
+    if (!headless && (gui::waterfall.centerFreqMoved || gui::freqSelect.frequencyChanged)) { return false; }
+
+    const double displayFrequency = std::max(0.0, hardwareFrequency - tuneOffset);
+    const bool changed = currentFreq != displayFrequency;
+    currentFreq = displayFrequency;
+    if (!headless && gui::waterfall.getCenterFrequency() != displayFrequency) {
+        gui::waterfall.setCenterFrequency(displayFrequency);
+        const auto vfo = gui::waterfall.vfos.find(gui::waterfall.selectedVFO);
+        const double offset = vfo != gui::waterfall.vfos.end() && vfo->second ? vfo->second->generalOffset : 0.0;
+        gui::freqSelect.setFrequency(displayFrequency + offset);
+        core::configManager.edit().set("frequency", displayFrequency);
+    }
+    if (changed) { onRetune.emit(hardwareFrequency); }
+    return true;
 }
 
 void SourceManager::uiTick() {
@@ -105,6 +145,11 @@ void SourceManager::uiTick() {
         return;
     }
     selectedHandler->uiTickHandler(selectedHandler->ctx);
+}
+
+SourceManager::ServerUpdate SourceManager::serverTick() {
+    const auto tick = serverTicks.find(selectedHandler);
+    return tick == serverTicks.end() ? ServerUpdate{} : tick->second(selectedHandler->ctx);
 }
 
 void SourceManager::setTuningOffset(double offset) {
@@ -155,11 +200,29 @@ void SourceManager::applyTuningLimits() {
 }
 
 void SourceManager::setTuningMode(TuningMode mode) {
-    tuneMode = mode;
-    tune(currentFreq);
+    if (mode == PANADAPTER) {
+        setPanadapter(ifFreq, {});
+        return;
+    }
+    std::atomic_store(&panadapter, std::shared_ptr<const Panadapter>{});
+    applyTuning(currentFreq, false);
+}
+
+void SourceManager::setPanadapter(double ifFrequency, std::function<void(double)> tuneRadio) {
+    auto adapter = std::make_shared<const Panadapter>(Panadapter{ifFrequency, std::move(tuneRadio)});
+    ifFreq = ifFrequency;
+    std::atomic_store(&panadapter, std::move(adapter));
+    applyTuning(currentFreq, false);
+}
+
+void SourceManager::setPanadapterTuneHandler(std::function<void(double)> tuneRadio) {
+    if (auto adapter = std::atomic_load(&panadapter)) {
+        auto updated = std::make_shared<const Panadapter>(Panadapter{adapter->ifFrequency, std::move(tuneRadio)});
+        std::atomic_store(&panadapter, std::move(updated));
+    }
 }
 
 void SourceManager::setPanadapterIF(double freq) {
-    ifFreq = freq;
-    tune(currentFreq);
+    if (auto adapter = std::atomic_load(&panadapter)) { setPanadapter(freq, adapter->tuneRadio); }
+    else { ifFreq = freq; }
 }

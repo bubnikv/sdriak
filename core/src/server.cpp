@@ -53,10 +53,10 @@ namespace server {
     // greeting re-sends it all, so a later client still gets current values.
     std::mutex pushedStateMtx;
     double sampleRate = 1000000.0;
+    std::atomic<uint64_t> sampleRateRevision{1};
     bool tuningLimitEnabled = false;
     double tuningLimitMin = 0.0;
     double tuningLimitMax = 0.0;
-    bool samplerateDirty = false;
     bool tuningLimitsDirty = false;
     bool authRequired = false;
     std::array<uint8_t, SERVER_AUTH_RESPONSE_SIZE> authKey{};
@@ -79,10 +79,8 @@ namespace server {
     // a freshly accepted connection, and routing replies through the session
     // (rather than a global handle) keeps them going to the origin socket.
     struct ClientSession {
-        // Buffers are declared before `conn` on purpose: members are destroyed
-        // in reverse order, so `conn` (destroyed first) joins its read worker
-        // while these buffers — which a callback still running on that worker
-        // may be reading/writing — are still alive.
+        // The socket is declared last so it joins the read worker before the
+        // buffers and synchronization used by callbacks are destroyed.
         std::vector<uint8_t> rstore;
         std::vector<uint8_t> sstore;
 
@@ -96,16 +94,19 @@ namespace server {
         CommandHeader* s_cmd_hdr;
         uint8_t* s_cmd_data;
 
-        std::shared_ptr<net::ConnClass> conn;
         std::atomic<bool> protocolReady{false};
         std::atomic<bool> authenticated{false};
         std::atomic<bool> protocolRejected{false};
         std::atomic<uint32_t> peerCapabilities{0};
+        std::atomic<bool> sendingIq{false};
+        std::mutex streamSendMtx;
+        std::atomic<uint64_t> sentRateRevision{0};
         SteadyClock::time_point connectedAt = SteadyClock::now();
         uint32_t heartbeatSeq = 0;
         bool heartbeatAwaitingAck = false;
         SteadyClock::time_point heartbeatLastSend = SteadyClock::now();
         std::array<uint8_t, SERVER_AUTH_CHALLENGE_SIZE> authChallenge{};
+        std::shared_ptr<net::ConnClass> conn;
 
         ClientSession(net::Conn c)
             : rstore(SERVER_MAX_PACKET_SIZE), sstore(SERVER_MAX_PACKET_SIZE), conn(std::move(c)) {
@@ -149,10 +150,47 @@ namespace server {
             return sendPacket(PACKET_TYPE_ERROR, 1);
         }
 
-        bool sendSampleRate(double samplerate) {
-            // memcpy: s_cmd_data is not 8-byte aligned (header offsets).
-            memcpy(s_cmd_data, &samplerate, sizeof(double));
-            return sendCommand(COMMAND_SET_SAMPLERATE, sizeof(double));
+        void sendSourceError(const std::string& reason) {
+            s_pkt_data[0] = ERROR_UPSTREAM_SOURCE_FAILED;
+            const auto size = (peerCapabilities.load() & SERVER_PROTOCOL_CAP_SOURCE_ERROR)
+                ? std::min(reason.size(), size_t(SERVER_SOURCE_ERROR_MAX_BYTES)) : 0;
+            memcpy(s_pkt_data + 1, reason.data(), size);
+            sendPacket(PACKET_TYPE_ERROR, 1 + static_cast<int>(size));
+        }
+
+        // The rate packet has its own buffer because both the control path
+        // and the DSP sender can announce it. Hold streamSendMtx through the
+        // IQ write so it stays ordered with control-side rate announcements.
+        bool sendSampleRateLocked() {
+            if (sentRateRevision.load() == sampleRateRevision.load()) { return true; }
+            uint64_t revision;
+            double rate;
+            {
+                std::lock_guard lock(pushedStateMtx);
+                revision = sampleRateRevision;
+                rate = sampleRate;
+            }
+            std::array<uint8_t, sizeof(PacketHeader) + sizeof(CommandHeader) + sizeof(double)> packet;
+            const PacketHeader header{PACKET_TYPE_COMMAND, static_cast<uint32_t>(packet.size())};
+            const CommandHeader command{COMMAND_SET_SAMPLERATE};
+            memcpy(packet.data(), &header, sizeof(header));
+            memcpy(packet.data() + sizeof(header), &command, sizeof(command));
+            memcpy(packet.data() + sizeof(header) + sizeof(command), &rate, sizeof(rate));
+            if (!conn->write(static_cast<int>(packet.size()), packet.data())) { return false; }
+            sentRateRevision = revision;
+            return true;
+        }
+
+        void pushSampleRate() {
+            if (sentRateRevision.load() == sampleRateRevision.load()) { return; }
+            std::lock_guard lock(streamSendMtx);
+            if (!sendSampleRateLocked()) { protocolRejected = true; }
+        }
+
+        void sendBaseband(int size, uint8_t* data) {
+            std::lock_guard lock(streamSendMtx);
+            if (!sendingIq || protocolRejected) { return; }
+            if (!sendSampleRateLocked() || !conn->write(size, data)) { protocolRejected = true; }
         }
 
         bool sendTuningLimits(bool enabled, double minFreq, double maxFreq) {
@@ -169,7 +207,9 @@ namespace server {
         }
 
         bool sendHelloAck() {
-            HelloPayload hello = makeHelloPayload(SERVER_PROTOCOL_CAP_HEARTBEAT | (authRequired ? SERVER_PROTOCOL_CAP_AUTH : 0));
+            HelloPayload hello = makeHelloPayload(SERVER_PROTOCOL_CAP_HEARTBEAT | SERVER_PROTOCOL_CAP_SOURCE_ERROR |
+                                                   SERVER_PROTOCOL_CAP_MENU_INVALIDATION |
+                                                   (authRequired ? SERVER_PROTOCOL_CAP_AUTH : 0));
             memcpy(s_cmd_data, &hello, sizeof(hello));
             return sendCommandAck(COMMAND_HELLO, sizeof(hello));
         }
@@ -502,9 +542,7 @@ namespace server {
         // gate), so only liveness needs checking here.
         auto s = getSession();
         if (!s) { return; }
-        if (!s->isOpen() || !s->conn->write(bb_pkt_hdr->size, bbuf)) {
-            s->protocolRejected = true;
-        }
+        s->sendBaseband(bb_pkt_hdr->size, bbuf);
     }
 
     void setInput(dsp::stream<dsp::complex_t>* stream) {
@@ -613,7 +651,7 @@ namespace server {
         // controlMtx), so a displaced session's in-flight command can't slip
         // through the check and act on the new client's state.
         std::lock_guard lck(controlMtx);
-        if (!isActiveSession(s)) { return; }
+        if (s->protocolRejected.load() || !isActiveSession(s)) { return; }
 
         if (authRequired && !s->authenticated.load()) {
             if (cmd != COMMAND_AUTH_RESPONSE) {
@@ -700,10 +738,12 @@ namespace server {
             }
         }
         else if (cmd == COMMAND_START) {
+            s->sendingIq = true;
             sigpath::sourceManager.start();
             running = true;
         }
         else if (cmd == COMMAND_STOP) {
+            s->sendingIq = false;
             sigpath::sourceManager.stop();
             running = false;
         }
@@ -793,21 +833,18 @@ namespace server {
     }
 
     static void sendInitialStateLocked(ClientSession* s) {
-        double sr;
         bool limitsEnabled;
         double limitMin, limitMax;
         {
             std::lock_guard lck(pushedStateMtx);
-            sr = sampleRate;
             limitsEnabled = tuningLimitEnabled;
             limitMin = tuningLimitMin;
             limitMax = tuningLimitMax;
             // The greeting sends the freshest values; drop pending pushes so
             // the next flush doesn't immediately duplicate them.
-            samplerateDirty = false;
             tuningLimitsDirty = false;
         }
-        s->sendSampleRate(sr);
+        s->pushSampleRate();
         s->sendTuningLimits(limitsEnabled, limitMin, limitMax);
     }
 
@@ -819,22 +856,18 @@ namespace server {
         auto s = getSession();
         if (!s || !s->isOpen()) { return; }
 
-        bool sendSamplerate, sendLimits;
-        double sr;
+        bool sendLimits;
         bool limitsEnabled;
         double limitMin, limitMax;
         {
             std::lock_guard lck(pushedStateMtx);
-            sendSamplerate = samplerateDirty;
             sendLimits = tuningLimitsDirty;
-            samplerateDirty = false;
             tuningLimitsDirty = false;
-            sr = sampleRate;
             limitsEnabled = tuningLimitEnabled;
             limitMin = tuningLimitMin;
             limitMax = tuningLimitMax;
         }
-        if (sendSamplerate) { s->sendSampleRate(sr); }
+        s->pushSampleRate();
         if (sendLimits) { s->sendTuningLimits(limitsEnabled, limitMin, limitMax); }
     }
 
@@ -859,8 +892,9 @@ namespace server {
     // Record-only; see setTuningLimits.
     void setInputSampleRate(double samplerate) {
         std::lock_guard lck(pushedStateMtx);
+        if (sampleRate == samplerate) { return; }
         sampleRate = samplerate;
-        samplerateDirty = true;
+        ++sampleRateRevision;
     }
 
     static void heartbeatTick() {
@@ -895,43 +929,45 @@ namespace server {
             expired.reset();
         }
 
-        auto s = getSession();
-        if (!s) { return; }
-
-        // The current session completed hello and authentication before it
-        // was promoted, so only liveness needs tracking here.
-        bool shouldClose = false;
-        bool timedOut = false;
+        std::shared_ptr<ClientSession> s;
         {
             std::lock_guard lck(controlMtx);
+            s = getSession();
+            if (!s) { return; }
+            const auto update = sigpath::sourceManager.serverTick();
+            const bool upstreamOk = update.playbackError.empty();
             // Push state changes recorded by module worker threads (command
             // dispatch flushes its own; this covers everything else).
-            flushPushedStateLocked();
-            auto now = SteadyClock::now();
-            if (s->protocolRejected.load() || !s->isOpen()) {
-                shouldClose = true;
+            if (upstreamOk) { flushPushedStateLocked(); }
+            const auto now = SteadyClock::now();
+            const bool timedOut = s->heartbeatAwaitingAck && (now - s->heartbeatLastSend) >= HEARTBEAT_TIMEOUT;
+            if (!upstreamOk || s->protocolRejected.load() || !s->isOpen() || timedOut) {
+                if (timedOut) {
+                    flog::warn("SDRIAK server client heartbeat timed out; closing orphaned session");
+                }
+                // Guard against further commands from this session before
+                // releasing the control lock and closing its socket.
+                s->protocolRejected = true;
+                s->sendingIq = false;
+                if (!upstreamOk && s->isOpen()) { s->sendSourceError(update.playbackError); }
+                stopRunningSourceLocked(!upstreamOk ? "upstream source failed" :
+                                        timedOut ? "client heartbeat timed out" : "client disconnected");
             }
-            else if (s->heartbeatAwaitingAck && (now - s->heartbeatLastSend) >= HEARTBEAT_TIMEOUT) {
-                shouldClose = true;
-                timedOut = true;
-            }
-            else if ((s->peerCapabilities.load() & SERVER_PROTOCOL_CAP_HEARTBEAT) != 0 &&
-                !s->heartbeatAwaitingAck && (now - s->heartbeatLastSend) >= HEARTBEAT_INTERVAL) {
-                s->heartbeatAwaitingAck = true;
-                s->heartbeatSeq++;
-                s->heartbeatLastSend = now;
-                s->sendHeartbeat(s->heartbeatSeq);
+            else {
+                if (update.menuChanged && (s->peerCapabilities & SERVER_PROTOCOL_CAP_MENU_INVALIDATION)) {
+                    s->sendCommand(COMMAND_UI_INVALIDATED, 0);
+                }
+                if ((s->peerCapabilities.load() & SERVER_PROTOCOL_CAP_HEARTBEAT) != 0 &&
+                    !s->heartbeatAwaitingAck && (now - s->heartbeatLastSend) >= HEARTBEAT_INTERVAL) {
+                    s->heartbeatAwaitingAck = true;
+                    s->heartbeatSeq++;
+                    s->heartbeatLastSend = now;
+                    s->sendHeartbeat(s->heartbeatSeq);
+                }
+                return;
             }
         }
 
-        if (!shouldClose) { return; }
-        if (timedOut) {
-            flog::warn("SDRIAK server client heartbeat timed out; closing orphaned session");
-        }
-        {
-            std::lock_guard lck(controlMtx);
-            stopRunningSourceLocked(timedOut ? "client heartbeat timed out" : "client disconnected");
-        }
         if (s->conn) { s->conn->close(); }
         clearSessionIfCurrent(s);
     }

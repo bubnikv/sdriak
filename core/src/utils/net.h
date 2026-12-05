@@ -143,6 +143,12 @@ namespace net {
          */
         SocketType type();
 
+        // Address of the connected TCP peer, or the configured UDP destination.
+        Address peerAddress() const;
+
+        // Set before handing the socket to an I/O loop that must keep polling.
+        bool setNonblocking();
+
         /**
          * Send data on socket.
          * @param data Data to be sent.
@@ -264,6 +270,9 @@ namespace net {
     std::shared_ptr<Socket> connect(std::string host, int port);
     // Timed variant; timeout bounds name resolution and connection.
     std::shared_ptr<Socket> connect(std::string host, int port, int timeout);
+
+    // Resolve a host or numeric IPv4 address with the given timeout in milliseconds.
+    Address resolveAddress(const std::string& host, int port, int timeout);
 
     /**
      * Create UDP socket.

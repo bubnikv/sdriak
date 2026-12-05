@@ -3,6 +3,7 @@
 #include <dsp/buffer/prebuffer.h>
 #include <dsp/channel/rx_vfo.h>
 #include <signal_path/iq_window_policy.h>
+#include <signal_path/vfo_manager.h>
 
 #include <atomic>
 #include <cmath>
@@ -14,6 +15,17 @@ namespace {
 using test_support::expect;
 
 bool approxEqual(double a, double b) { return std::fabs(a - b) < 1e-6; }
+
+void testRetiredWindowMarker() {
+    VFOManager manager;
+    std::atomic<uint64_t> generation{1};
+    manager.commitIQWindowOffset(1000.0, &generation, 1);
+    expect(approxEqual(manager.committedIQWindowOffset(), 1000.0), "active IQ window marker ignored");
+    ++generation;
+    manager.commitIQWindowOffset(0.0);
+    manager.commitIQWindowOffset(2000.0, &generation, 1);
+    expect(approxEqual(manager.committedIQWindowOffset(), 0.0), "retired IQ window marker changed the offset");
+}
 
 IQWindowInput window(double current, std::vector<std::pair<double, double>> passbands) {
     IQWindowInput in;
@@ -187,6 +199,7 @@ void testMute() {
 int main() {
     return test_support::run("iq_window_tests", [] {
         testPolicy();
+        testRetiredWindowMarker();
         testStreamPositionOrder();
         testBypassMarkers();
         testPrebufferMarkers();

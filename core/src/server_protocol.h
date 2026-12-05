@@ -18,6 +18,9 @@ namespace server {
     inline constexpr uint16_t SERVER_PROTOCOL_MINOR = 0;
     inline constexpr uint32_t SERVER_PROTOCOL_CAP_HEARTBEAT = 1u << 0;
     inline constexpr uint32_t SERVER_PROTOCOL_CAP_AUTH = 1u << 1;
+    inline constexpr uint32_t SERVER_PROTOCOL_CAP_SOURCE_ERROR = 1u << 2;
+    inline constexpr uint32_t SERVER_PROTOCOL_CAP_MENU_INVALIDATION = 1u << 3;
+    inline constexpr int SERVER_SOURCE_ERROR_MAX_BYTES = 512;
     inline constexpr int SERVER_PROTOCOL_FORK_ID_SIZE = 32;
     inline constexpr char SERVER_PROTOCOL_FORK_ID[] = "sdriak";
     inline constexpr int SERVER_AUTH_CHALLENGE_SIZE = 32;
@@ -63,7 +66,9 @@ namespace server {
         // same payload in COMMAND_ACK so the server can reclaim orphaned slots.
         COMMAND_HEARTBEAT,
         // Payload: SERVER_AUTH_CHALLENGE_SIZE random bytes.
-        COMMAND_AUTH_CHALLENGE
+        COMMAND_AUTH_CHALLENGE,
+        // Ask a capable client to refresh the menu after an asynchronous change.
+        COMMAND_UI_INVALIDATED
     };
 
     enum Error {
@@ -73,7 +78,9 @@ namespace server {
         ERROR_INVALID_ARGUMENT,
         ERROR_PROTOCOL_MISMATCH,
         ERROR_AUTH_REQUIRED,
-        ERROR_AUTH_FAILED
+        ERROR_AUTH_FAILED,
+        // Optional diagnostic bytes follow the code for peers with CAP_SOURCE_ERROR.
+        ERROR_UPSTREAM_SOURCE_FAILED
     };
     
 #pragma pack(push, 1)

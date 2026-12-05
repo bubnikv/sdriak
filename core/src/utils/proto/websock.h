@@ -65,6 +65,9 @@ namespace net::websock {
         // only the immediately preceding command of that kind, preserving
         // order across setup commands and other control messages.
         bool queueString(std::string message, std::string key = {});
+        // Append an ordered group of unkeyed messages only if the whole
+        // group fits. The receive thread cannot observe a partial group.
+        bool queueBatch(std::vector<std::string> messages);
 
         // Signals the receive loop to exit. Safe to call from any thread,
         // including from inside a callback. The receive loop notices within
@@ -100,6 +103,7 @@ namespace net::websock {
         enum class Drain { Idle, More, Closed };
 
         static constexpr size_t kMaxMessageSize = 1024 * 1024;
+        static constexpr size_t kMaxPendingCommands = 64;
 
         // Guards m_conn: every libcurl call on the connected handle (recv,
         // send, getinfo) and its release happen under this mutex.

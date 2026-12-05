@@ -454,8 +454,22 @@ namespace net::websock {
             m_commands.back().message = std::move(message);
         }
         else {
-            if (m_commands.size() >= 64) { return false; }
+            if (m_commands.size() >= kMaxPendingCommands) { return false; }
             m_commands.push_back({std::move(message), std::move(key)});
+        }
+        return true;
+    }
+
+    bool WSClient::queueBatch(std::vector<std::string> messages) {
+        std::lock_guard lock(m_commandMtx);
+        const size_t previousSize = m_commands.size();
+        if (m_stopped || messages.size() > kMaxPendingCommands - previousSize) { return false; }
+        try {
+            for (auto& message : messages) { m_commands.push_back({std::move(message), {}}); }
+        }
+        catch (...) {
+            while (m_commands.size() > previousSize) { m_commands.pop_back(); }
+            throw;
         }
         return true;
     }

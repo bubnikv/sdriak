@@ -50,6 +50,9 @@ public:
     // Provider frames. push: any thread, never blocks (SpectrumQueue).
     // pop: UI thread, only frames that are due.
     bool pushSpectrum(SpectrumFrame&& frame) { return _spectrumQueue.push(std::move(frame)); }
+    bool pushSpectrum(SpectrumFrame&& frame, const std::atomic<bool>& accepting) {
+        return _spectrumQueue.push(std::move(frame), &accepting);
+    }
     bool popSpectrum(SpectrumFrame& out, std::chrono::steady_clock::time_point now) { return _spectrumQueue.pop(out, now); }
     uint64_t droppedSpectrumFrames() const { return _spectrumQueue.dropped(); }
 

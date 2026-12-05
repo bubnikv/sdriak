@@ -11,8 +11,9 @@ namespace sigpath {
     SDRPP_EXPORT VFOManager vfoManager;
     SDRPP_EXPORT SourceManager sourceManager;
     SDRPP_EXPORT SinkManager sinkManager;
-
-    // Emitted on transmit state changes (true = TX active). Consumed e.g. by
-    // noise reduction to freeze its noise profile while transmitting.
     SDRPP_EXPORT Event<bool> txState;
+
+    // The active source publishes TX status. DSP blocks sample it directly.
+    void setTransmitActive(bool active);
+    bool isTransmitting();
 };

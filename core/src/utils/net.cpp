@@ -124,6 +124,10 @@ namespace net {
 
     Socket::Socket(SockHandle_t sock, const Address* raddr) {
         this->sock = sock;
+#if !defined(_WIN32) && defined(SO_NOSIGPIPE)
+        const int enabled = 1;
+        setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled));
+#endif
         if (raddr) {
             this->raddr = new Address(*raddr);
         }
@@ -162,12 +166,32 @@ namespace net {
         return raddr ? SOCKET_TYPE_UDP : SOCKET_TYPE_TCP;
     }
 
+    Address Socket::peerAddress() const {
+        if (raddr) { return *raddr; }
+        Address peer;
+        socklen_t length = sizeof(peer.addr);
+        if (getpeername(sock.load(), reinterpret_cast<sockaddr*>(&peer.addr), &length) != 0) {
+            throw std::runtime_error("Could not get the remote socket address");
+        }
+        return peer;
+    }
+
+    bool Socket::setNonblocking() {
+        const auto handle = sock.load();
+        return validSocket(handle) && net::setNonblocking(handle);
+    }
+
     int Socket::send(const uint8_t* data, size_t len, const Address* dest) {
         SockHandle_t handle = sock.load();
         if (!validSocket(handle)) { return -1; }
 
-        // Send data
-        int err = sendto(handle, (const char*)data, len, 0, (sockaddr*)(dest ? &dest->addr : (raddr ? &raddr->addr : NULL)), sizeof(sockaddr_in));
+        // Report a peer that closes during a command as a socket error.
+#ifdef MSG_NOSIGNAL
+        constexpr int flags = MSG_NOSIGNAL;
+#else
+        constexpr int flags = 0;
+#endif
+        int err = sendto(handle, (const char*)data, len, flags, (sockaddr*)(dest ? &dest->addr : (raddr ? &raddr->addr : NULL)), sizeof(sockaddr_in));
 
         // On error, close socket
         if (err <= 0 && !WOULD_BLOCK) {
@@ -528,8 +552,18 @@ namespace net {
         }
 
         const auto started = std::chrono::steady_clock::now();
-        sockaddr_in resolved{};
-        detail::ResolveStatus resolveStatus = detail::resolveIPv4(host, port, timeout, resolved);
+        const auto address = resolveAddress(host, port, timeout);
+        const int remainingMS = detail::remainingTimeoutMs(started, timeout);
+        if (remainingMS <= 0) {
+            throw std::runtime_error("Connection timed out");
+        }
+        return connect(address, remainingMS);
+    }
+
+    Address resolveAddress(const std::string& host, int port, int timeout) {
+        init();
+        Address address;
+        const auto resolveStatus = detail::resolveIPv4(host, port, timeout, address.addr);
         if (resolveStatus == detail::ResolveStatus::TIMEOUT) {
             throw std::runtime_error("Host name resolution timed out");
         }
@@ -537,14 +571,7 @@ namespace net {
             throw std::runtime_error("Unknown host");
         }
 
-        int remainingMS = detail::remainingTimeoutMs(started, timeout);
-        if (remainingMS <= 0) {
-            throw std::runtime_error("Connection timed out");
-        }
-
-        Address address;
-        address.addr = resolved;
-        return connect(address, remainingMS);
+        return address;
     }
 
     std::shared_ptr<Socket> openudp(const Address& raddr, const Address& laddr, bool allowBroadcast) {
@@ -555,12 +582,8 @@ namespace net {
         SockHandle_t s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 
         // If the remote address is multicast, allow multicast connections
-        #ifdef _WIN32
-                const char enable = allowBroadcast;
-        #else
-                int enable = allowBroadcast;
-        #endif
-        if (setsockopt(s, SOL_SOCKET, SO_BROADCAST, &enable, sizeof(int)) < 0) {
+        const int enable = allowBroadcast;
+        if (setsockopt(s, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&enable), sizeof(enable)) < 0) {
             closeSocket(s);
             throw std::runtime_error("Could not enable broadcast on socket");
             return NULL;

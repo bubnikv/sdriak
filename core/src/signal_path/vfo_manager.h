@@ -82,10 +82,13 @@ public:
     // Any thread (a stream-position marker): the offset the IQ samples
     // carry from now on. Retunes every VFO's DSP.
     void commitIQWindowOffset(double offset);
+    // The guarded overloads check the producer generation under the VFO lock.
+    void commitIQWindowOffset(double offset, const std::atomic<uint64_t>* generation, uint64_t expected);
     double committedIQWindowOffset() const { return m_committedOffset.load(std::memory_order_acquire); }
     // Any thread (a stream-position marker): silence every VFO for the next
     // inputSamples IQ samples, to hide a window commit's transient.
     void muteAllFor(int inputSamples);
+    void muteAllFor(int inputSamples, const std::atomic<uint64_t>* generation, uint64_t expected);
     bool isOutOfWindow(const std::string& name) const;
 
     // Per-VFO input: a source feeds VFO `name` from a stream of its own
@@ -102,7 +105,9 @@ public:
     // Any thread (a marker on that stream): the offset it carries from now
     // on, and a mute for its next inputSamples samples.
     void commitVFOWindowOffset(const std::string& name, double offset);
+    void commitVFOWindowOffset(const std::string& name, double offset, const std::atomic<uint64_t>* generation, uint64_t expected);
     void muteVFOFor(const std::string& name, int inputSamples);
+    void muteVFOFor(const std::string& name, int inputSamples, const std::atomic<uint64_t>* generation, uint64_t expected);
 
     Event<VFOManager::VFO*> onVfoCreated;
     Event<VFOManager::VFO*> onVfoDelete;

@@ -53,6 +53,17 @@ void testQueueDropsOldest() {
     expect(!q.pop(out), "clear left frames");
 }
 
+void testQueueRejectsRetiredProducer() {
+    SpectrumQueue queue;
+    std::atomic<bool> accepting{true};
+    expect(queue.push(ramp(2, 0.0, 2.0), &accepting), "active producer rejected");
+    accepting = false;
+    queue.clear();
+    expect(!queue.push(ramp(2, 1.0, 2.0), &accepting), "retired producer accepted");
+    SpectrumFrame frame;
+    expect(!queue.pop(frame), "retired producer added a frame after clear");
+}
+
 void testDelayedRowsAndPeakReduction() {
     SpectrumQueue q;
     const auto now = Clock::now();
@@ -249,6 +260,7 @@ int main() {
     return test_support::run("spectrum_frame_tests", [] {
         testQueueOrderAndDue();
         testQueueDropsOldest();
+        testQueueRejectsRetiredProducer();
         testDelayedRowsAndPeakReduction();
         testMapShift();
         testCarrierWithTuningOffset();
