@@ -1,14 +1,18 @@
-#include <imgui.h>
-#include <utils/flog.h>
-#include <module.h>
-#include <gui/gui.h>
-#include <gui/style.h>
 #include <core.h>
 #include <discord_rpc.h>
-#include <cassert>
-#include <cstring>
-#include <thread>
+#include <gui/gui.h>
+#include <module.h>
 #include <radio_interface.h>
+#include <utils/session_worker.h>
+
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <ctime>
+#include <future>
+#include <memory>
+#include <mutex>
+#include <optional>
 
 SDRPP_MOD_INFO{
     /* Name:            */ "discord_integration",
@@ -18,150 +22,191 @@ SDRPP_MOD_INFO{
     /* Max instances    */ 1
 };
 
-#define DISCORD_APP_ID "834590435708108860"
+namespace {
+    using Clock = std::chrono::steady_clock;
+    using namespace std::chrono_literals;
+
+    struct PresenceSnapshot {
+        double frequency;
+        std::string vfo;
+        int mode = -1;
+    };
+
+    class PresenceSession {
+    public:
+        void publish(PresenceSnapshot snapshot) {
+            std::unique_lock lock(mutex, std::try_to_lock);
+            if (lock) { latest = std::move(snapshot); }
+        }
+
+        void cancel() {
+            {
+                std::lock_guard lock(mutex);
+                cancelled = true;
+            }
+            wake.notify_one();
+        }
+
+        void run() {
+            {
+                std::lock_guard lock(mutex);
+                if (cancelled) { return; }
+            }
+
+            DiscordEventHandlers handlers{};
+            Discord_Initialize("834590435708108860", &handlers, 1, "");
+            struct Shutdown {
+                ~Shutdown() { Discord_Shutdown(); }
+            } shutdown;
+
+            DiscordRichPresence presence{};
+            presence.details = "Initializing rich presence...";
+            presence.startTimestamp = std::time(nullptr);
+            presence.largeImageKey = "sdriak_large";
+            presence.smallImageKey = "github";
+            presence.smallImageText = "SDRIAK on GitHub";
+            Discord_UpdatePresence(&presence);
+
+            auto nextUpdate = Clock::now();
+            std::optional<PresenceSnapshot> sent;
+            bool pumped = false;
+
+            for (;;) {
+                std::optional<PresenceSnapshot> snapshot;
+                {
+                    std::lock_guard lock(mutex);
+                    if (cancelled) { break; }
+                    if (Clock::now() >= nextUpdate) { snapshot.swap(latest); }
+                }
+                if (snapshot && (!sent || sent->frequency != snapshot->frequency || sent->mode != snapshot->mode)) {
+                    updatePresence(presence, *snapshot);
+                    sent = std::move(snapshot);
+                    nextUpdate = Clock::now() + 10s;
+                }
+
+                Discord_UpdateConnection();
+                pumped = true;
+
+                std::unique_lock lock(mutex);
+                if (wake.wait_for(lock, 250ms, [this] { return cancelled; })) { break; }
+            }
+
+            Discord_ClearPresence();
+            if (pumped) { Discord_UpdateConnection(); }
+        }
+
+    private:
+        static void updatePresence(DiscordRichPresence presence, const PresenceSnapshot& snapshot) {
+            const double frequency = snapshot.frequency;
+            const char* mode = radioModeValid(snapshot.mode) ? radioModeName(snapshot.mode) : "Raw";
+            char label[128];
+            if (frequency >= 1000000.0) {
+                std::snprintf(label, sizeof label, "%.3fMHz %s", frequency / 1000000.0, mode);
+            } else if (frequency >= 1000.0) {
+                std::snprintf(label, sizeof label, "%.3fKHz %s", frequency / 1000.0, mode);
+            } else {
+                std::snprintf(label, sizeof label, "%.3fHz %s", frequency, mode);
+            }
+            presence.details = "Listening to";
+            presence.state = label;
+            Discord_UpdatePresence(&presence);
+        }
+
+        std::mutex mutex;
+        std::condition_variable wake;
+        std::optional<PresenceSnapshot> latest;
+        bool cancelled = false;
+    };
+
+    SessionWorker& presenceWorker() {
+        static auto* const worker = new SessionWorker;
+        return *worker;
+    }
+
+    // Only the app thread uses this handle. The worker owns each session
+    // until its IPC calls return, including during instance replacement.
+    std::weak_ptr<PresenceSession> activeSession;
+}
 
 class DiscordIntegrationModule : public ModuleManager::Instance {
 public:
-    DiscordIntegrationModule(std::string name) {
-        this->name = name;
-
-        // Change to timer start later on
-        workerRunning = true;
-        workerThread = std::thread(&DiscordIntegrationModule::worker, this);
-
-        startPresence();
+    ~DiscordIntegrationModule() override {
+        if (attached) { gui::mainWindow.onFrameDraw.unbindHandler(&frameHandler); }
+        disable();
     }
 
-    ~DiscordIntegrationModule() {
-        // Change to timer stop later on
-        workerRunning = false;
-        if (workerThread.joinable()) { workerThread.join(); }
-        Discord_ClearPresence();
-        Discord_Shutdown();
+    void postInit() override {
+        if (attached || core::args["server"].b()) { return; }
+        gui::mainWindow.onFrameDraw.bindHandler(&frameHandler);
+        attached = true;
+        if (enabled) { enable(); }
     }
 
-    void postInit() {}
-
-    void enable() {
-        // Change to timer start later on
-        workerRunning = true;
-        workerThread = std::thread(&DiscordIntegrationModule::worker, this);
+    void enable() override {
         enabled = true;
+        if (!attached || session) { return; }
+        session = std::make_shared<PresenceSession>();
+        activeSession = session;
+        nextSample = {};
+        presenceWorker().submit([lease = session] {
+            try { lease->run(); }
+            catch (const std::exception& e) { flog::warn("Discord presence worker: {}", e.what()); }
+            catch (...) { flog::warn("Discord presence worker failed"); }
+        });
     }
 
-    void disable() {
-        // Change to timer stop later on
-        workerRunning = false;
-        if (workerThread.joinable()) { workerThread.join(); }
-
+    void disable() override {
         enabled = false;
-        Discord_ClearPresence();
+        if (!session) { return; }
+        session->cancel();
+        session.reset();
     }
 
-    bool isEnabled() {
+    bool isEnabled() override {
         return enabled;
     }
 
 private:
-    // Main thread
-    void worker() {
-        // TODO: Switch out for condition variable to terminate thread instantly
-        // OR even better, the new timer class that I still need to add
-        while (workerRunning) {
-            workerCounter++;
-            if (workerCounter >= 1000) {
-                workerCounter = 0;
-                updatePresence();
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    void sample() {
+        if (!session) { return; }
+        const auto now = Clock::now();
+        if (now < nextSample) { return; }
+        nextSample = now + 250ms;
+
+        PresenceSnapshot snapshot{static_cast<double>(gui::freqSelect.frequency), gui::waterfall.selectedVFO};
+        if (!snapshot.vfo.empty()) {
+            const auto result = core::modComManager.tryCallInterface(snapshot.vfo, "radio",
+                                                                     RADIO_IFACE_CMD_GET_MODE, nullptr, &snapshot.mode);
+            if (result == ModuleComManager::TryCall::Busy) { return; }
         }
+        session->publish(std::move(snapshot));
     }
 
-    void updatePresence() {
-        char freq[32];
-        char mode[32];
-        double selectedFreq = gui::freqSelect.frequency;
-        std::string selectedName = gui::waterfall.selectedVFO;
-        strcpy(mode, "Raw");
-        if (core::modComManager.interfaceExists(selectedName)) {
-            if (core::modComManager.getModuleName(selectedName) == "radio") {
-                // Initialized: the radio rejects the command when it has no
-                // demodulator selected, and "Raw" is the right answer then.
-                // Above that, the radio only ever reports an ID that
-                // instantiateDemod() accepted, so the upper bound cannot trip;
-                // it is kept so an NDEBUG build shows "Raw" rather than
-                // radioModeName()'s "--" in the presence line.
-                int modeNum = -1;
-                core::modComManager.callInterface(selectedName, RADIO_IFACE_CMD_GET_MODE, NULL, &modeNum);
-                assert(modeNum < _RADIO_IFACE_MODE_COUNT);
-                if (radioModeValid(modeNum)) { strcpy(mode, radioModeName(modeNum)); }
-            }
-        }
-
-        if (selectedFreq != lastFreq || mode != lastMode) {
-            lastFreq = selectedFreq;
-            lastMode = mode;
-
-            // Print out frequency to buffer
-            if (selectedFreq >= 1000000.0) {
-                sprintf(freq, "%.3lfMHz %s", selectedFreq / 1000000.0, mode);
-            }
-            else if (selectedFreq >= 1000.0) {
-                sprintf(freq, "%.3lfKHz %s", selectedFreq / 1000.0, mode);
-            }
-            else {
-                sprintf(freq, "%.3lfHz %s", selectedFreq, mode);
-            }
-
-            // Fill in the rest of the details and send to discord
-            presence.details = "Listening to";
-            presence.state = freq;
-            Discord_UpdatePresence(&presence);
-        }
-    }
-
-    void startPresence() {
-        // Discord initialization
-        DiscordEventHandlers handlers;
-        memset(&handlers, 0, sizeof(handlers));
-        memset(&presence, 0, sizeof(presence));
-        Discord_Initialize(DISCORD_APP_ID, &handlers, 1, "");
-
-        // Set the first presence
-        presence.details = "Initializing rich presence...";
-        presence.startTimestamp = time(0);
-        presence.largeImageKey = "sdriak_large";
-        presence.smallImageKey = "github";
-        presence.smallImageText = "SDRIAK on GitHub";
-        Discord_UpdatePresence(&presence);
-    }
-
-    std::string name;
     bool enabled = true;
-
-    // Rich Presence
-    DiscordRichPresence presence;
-    double lastFreq;
-    std::string lastMode = "";
-
-    // Threading
-    int workerCounter = 0;
-    std::thread workerThread;
-    bool workerRunning;
+    bool attached = false;
+    Clock::time_point nextSample{};
+    std::shared_ptr<PresenceSession> session;
+    EventHandler<MainWindow::FrameDrawArgs> frameHandler{
+        [](MainWindow::FrameDrawArgs, void* ctx) { static_cast<DiscordIntegrationModule*>(ctx)->sample(); }, this
+    };
 };
 
-MOD_EXPORT void _INIT_() {
-    // Nothing here
-}
+MOD_EXPORT void _INIT_() {}
 
-MOD_EXPORT ModuleManager::Instance* _CREATE_INSTANCE_(std::string name) {
-    return new DiscordIntegrationModule(name);
+MOD_EXPORT ModuleManager::Instance* _CREATE_INSTANCE_(std::string) {
+    return new DiscordIntegrationModule;
 }
 
 MOD_EXPORT void _DELETE_INSTANCE_(void* instance) {
-    delete (DiscordIntegrationModule*)instance;
+    delete static_cast<DiscordIntegrationModule*>(instance);
 }
 
 MOD_EXPORT void _END_() {
-    // Nothing here
+    if (auto session = activeSession.lock()) { session->cancel(); }
+    // The app loop is over. Fence worker shutdown before the SDK's globals
+    // can be destroyed. A superseded waiting session has already been cancelled.
+    auto done = std::make_shared<std::promise<void>>();
+    auto completed = done->get_future();
+    presenceWorker().submit([done] { done->set_value(); });
+    completed.wait();
 }

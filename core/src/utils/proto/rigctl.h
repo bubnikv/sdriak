@@ -188,6 +188,11 @@ namespace net::rigctl {
 
         double getFreq();
         int setFreq(double freq);
+        // Worker-side round trip. The return value is the peer's RPRT code.
+        // Transport, framing, timeout and cancellation errors throw.
+        int setFreq(double freq, const std::atomic<bool>& cancelled);
+        // Discard unsolicited bytes without blocking. Returns true once drained.
+        bool checkIdle();
         
         Mode getMode();
         int setMode(Mode mode);

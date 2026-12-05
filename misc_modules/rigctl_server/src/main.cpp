@@ -3,6 +3,7 @@
 #include <module.h>
 #include <gui/gui.h>
 #include <gui/style.h>
+#include <gui/ui_dispatcher.h>
 #include <signal_path/signal_path.h>
 #include <core.h>
 #include <recorder_interface.h>
@@ -539,10 +540,10 @@ private:
 
             // Parse frequency and assign it to the VFO
             long long freq = std::stoll(parts[1]);
-            gui::mainWindow.runOnUiThread([vfo = selectedVfo, freq] {
+            const bool queued = gui::uiDispatcher().post([vfo = selectedVfo, freq] {
                 tuner::tune(tuner::TUNER_MODE_NORMAL, vfo, freq);
             });
-            resp = "RPRT 0\n";
+            resp = queued ? "RPRT 0\n" : "RPRT -9\n";
             client->write(resp.size(), (uint8_t*)resp.c_str());
         }
         else if (parts[0] == "f" || parts[0] == "\\get_freq") {
@@ -732,11 +733,12 @@ private:
         else if (parts[0] == "q" || parts[0] == "\\quit") {
             // Will close automatically
         }
-        else if (parts[0] == "\\start") {
-            gui::mainWindow.setPlayState(true);
-        }
-        else if (parts[0] == "\\stop") {
-            gui::mainWindow.setPlayState(false);
+        else if (parts[0] == "\\start" || parts[0] == "\\stop") {
+            const bool play = parts[0] == "\\start";
+            // Legacy clients send these commands without reading a reply.
+            if (!gui::uiDispatcher().post([play] { gui::mainWindow.setPlayState(play); })) {
+                flog::warn("Rigctl command '{}' rejected by the UI dispatcher", parts[0]);
+            }
         }
         else if (parts[0] == "\\dump_state") {
             std::lock_guard lck(vfoMtx);

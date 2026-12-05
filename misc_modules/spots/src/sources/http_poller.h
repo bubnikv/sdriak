@@ -19,7 +19,7 @@ public:
         stop();
     }
 
-    void start() {
+    void start() override {
         {
             std::lock_guard lk(mtx);
             if (running) { return; }
@@ -27,15 +27,25 @@ public:
         }
         if (workerThread.joinable()) { workerThread.join(); }
         flog::info("spots: starting worker thread");
-        workerThread = std::thread(&HTTPPoller::worker, this);
+        try {
+            workerThread = std::thread(&HTTPPoller::worker, this);
+        }
+        catch (...) {
+            requestStop();
+            throw;
+        }
     }
 
-    void stop() {
+    void requestStop() override {
         {
             std::lock_guard lk(mtx);
             running = false;
         }
         cv.notify_all();
+    }
+
+    void stop() override {
+        requestStop();
         if (workerThread.joinable()) { workerThread.join(); }
     }
 
@@ -60,6 +70,7 @@ private:
                 options.shouldCancel = [this]() { return !isRunning(); };
 
                 net::http::CurlResponse response = net::http::curlGet(url, options);
+                if (!isRunning()) { break; }
                 if (response.status != 200) {
                     flog::error("spots: got HTTP status {0} from {1}", response.status, url);
                 } else {

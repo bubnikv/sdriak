@@ -17,10 +17,15 @@
 #include <core.h>
 #include <config.h>
 #include <gui/widgets/waterfall.h>
-#include "utils/proto/kiwisdr.h"
+#include <utils/proto/kiwisdr.h>
+#include <utils/session_worker.h>
+#include "receiver_audio.h"
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <condition_variable>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 #define MAX_COMMAND_LENGTH 8192
@@ -34,6 +39,54 @@ SDRPP_MOD_INFO{
 };
 
 ConfigManager config;
+
+namespace {
+    class ReceiverRetirement {
+    public:
+        void retire(std::unique_ptr<KiwiSDRClient> client) {
+            client->requestStop();
+            {
+                std::lock_guard lock(mutex);
+                pending.push_back(std::move(client));
+            }
+            // A later notification can replace this one. Each client stays
+            // in the batch until the worker has joined and released it.
+            worker.submit([this] { drain(); });
+        }
+
+        void finish() {
+            std::unique_lock lock(mutex);
+            idle.wait(lock, [this] { return pending.empty() && !retiring; });
+        }
+
+    private:
+        void drain() {
+            std::vector<std::unique_ptr<KiwiSDRClient>> batch;
+            {
+                std::lock_guard lock(mutex);
+                batch.swap(pending);
+                retiring = !batch.empty();
+            }
+            batch.clear();
+            {
+                std::lock_guard lock(mutex);
+                retiring = false;
+            }
+            idle.notify_all();
+        }
+
+        std::mutex mutex;
+        std::condition_variable idle;
+        std::vector<std::unique_ptr<KiwiSDRClient>> pending;
+        bool retiring = false;
+        SessionWorker worker;
+    };
+
+    ReceiverRetirement& receiverRetirement() {
+        static auto* const retirement = new ReceiverRetirement;
+        return *retirement;
+    }
+}
 
 class ReportsMonitorModule : public ModuleManager::Instance {
 
@@ -50,14 +103,13 @@ public:
         std::string url;
         std::string loc;
         std::string bottomWindowName;
-        std::shared_ptr<KiwiSDRClient> client;
-        std::shared_ptr<SubWaterfall> wf;
+        std::unique_ptr<KiwiSDRClient> client;
+        std::unique_ptr<SubWaterfall> wf;
         bool started = false;
         Clock::time_point startTime;
         ReportsMonitorModule *mod;
-        uint64_t lastTunedFrequency = 0;
-        std::mutex sampleMtx;
-        std::vector<dsp::complex_t> samples;
+        std::optional<double> lastTunedFrequency;
+        std::shared_ptr<ReceiverAudio> audio;
 
 
         explicit SingleReceiver(const std::string &id, const std::string &url, const std::string &loc, ReportsMonitorModule *mod) : id(id), url(url), loc(loc), mod(mod) {
@@ -70,56 +122,66 @@ public:
         }
 
         void start() {
-            if (!started) {
-                {
-                    std::lock_guard<std::mutex> lock(sampleMtx);
-                    samples.clear();
-                }
-                client = std::make_shared<KiwiSDRClient>();
-                client->init(url);
-                client->onSamples = [this](const dsp::complex_t* data, int count) {
-                    std::lock_guard<std::mutex> lock(sampleMtx);
-                    samples.insert(samples.end(), data, data + count);
-                };
-                started = true;
-                startTime = Clock::now();
-                client->onConnected = [=]() {
-                    lastTunedFrequency = gui::freqSelect.frequency;
-                    client->tune(lastTunedFrequency, KiwiSDRClient::TUNE_REAL);
-                };
-                client->start();
-                wf = std::make_shared<SubWaterfall>(client->audioRate(), 6000, id);
-                wf->setFreqVisible(false);
-                wf->init();
-            }
+            if (started) { return; }
+            audio = std::make_shared<ReceiverAudio>();
+            client = std::make_unique<KiwiSDRClient>();
+            client->init(url);
+            client->onSamples = [buffer = audio, connection = client.get()](const dsp::complex_t* data, int count) {
+                buffer->push(data, count, connection->audioRate());
+            };
+            client->start();
+            started = true;
+            startTime = Clock::now();
         }
 
         std::vector<float> peaks;
 
         void stop() {
-            started = false;
-            if (client) {
-                client->stop();
-                client.reset();
-            }
-            {
-                std::lock_guard<std::mutex> lock(sampleMtx);
-                samples.clear();
-            }
+            retireClient();
             if (wf) {
-                peaks = wf->peaks;
+                peaks = std::move(wf->peaks);
                 if (peaks.size() > 10) {
-                    peaks.erase(peaks.begin(), peaks.begin() + 10); // remove first, because power-on noise.
+                    peaks.erase(peaks.begin(), peaks.begin() + 10); // Discard startup noise.
                 }
-                wf.reset();                                         // all destruction added
+                wf.reset();
             }
         }
 
-        void tuneIfNeeded() {
-            if (!client || !client->connected.load()) { return; }
-            if (lastTunedFrequency == gui::freqSelect.frequency) { return; }
-            lastTunedFrequency = gui::freqSelect.frequency;
-            client->tune(lastTunedFrequency, KiwiSDRClient::TUNE_REAL);
+        void retireClient() {
+            started = false;
+            lastTunedFrequency.reset();
+            audio.reset();
+            if (client) { receiverRetirement().retire(std::move(client)); }
+        }
+
+        void tick(double frequency) {
+            if (!client) { return; }
+            if (!client->running.load() || Clock::now() - startTime >= std::chrono::seconds(mod->receiveDuration)) {
+                stop();
+                return;
+            }
+            // Connection readiness is already a synchronized latest value.
+            // Use the owner's existing retune path for the first tune too.
+            if (!client->connected.load()) {
+                lastTunedFrequency.reset();
+                return;
+            }
+            if (lastTunedFrequency == frequency) { return; }
+            client->tune(frequency, KiwiSDRClient::TUNE_REAL);
+            lastTunedFrequency = frequency;
+        }
+
+        void pumpAudio() {
+            std::array<dsp::stereo_t, ReceiverAudio::Capacity> samples;
+            int sampleRate = 0;
+            const int count = audio->tryRead(samples.data(), static_cast<int>(samples.size()), sampleRate);
+            if (count == 0) { return; }
+            if (!wf) {
+                wf = std::make_unique<SubWaterfall>(sampleRate, 6000, id);
+                wf->setFreqVisible(false);
+                wf->init();
+            }
+            wf->addAudioSamples(samples.data(), count, sampleRate);
         }
 
         void DrawChart(const std::vector<float> &values, int width, int height) {
@@ -198,15 +260,11 @@ public:
                     //                    ImGui::SetCursorScreenPos(ImVec2(origin.x + posX, origin.y + ImGui::GetTextLineHeight()));
                     //                    ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "%.2f", maxValue);
                 }
-                ImGui::EndChild();
             }
+            ImGui::EndChild();
         }
 
         void draw() {
-            if (client && !client->running) {
-                stop();
-            }
-            tuneIfNeeded();
             if (!started) {
 //                ImGui::TextUnformatted(loc.c_str());
                 if (peaks.empty()) {
@@ -227,38 +285,13 @@ public:
                     DrawChart(peaks, avail.x, avail.y);
                 }
             } else {
-                using namespace std::chrono;
-                int remains = mod->receiveDuration - duration_cast<seconds>(Clock::now() - startTime).count();
-                //                    ImGui::Text("Remains: %d", remains);
-                if (remains <= 0) {
-                    stop();
-                } else if (client) {
-                    std::vector<dsp::complex_t> sampleData;
-                    {
-                        std::lock_guard<std::mutex> lock(sampleMtx);
-                        sampleData.swap(samples);
-                    }
-                    if (!sampleData.empty()) {
-                        std::vector<dsp::stereo_t> vec(sampleData.size(), {0, 0});
-                        for (int i = 0; i < sampleData.size(); i++) {
-                            vec[i].r = vec[i].l = sampleData[i].re;
-                        }
-                        //                            flog::info("addAudioSamples: {}", vec.size());
-                        wf->addAudioSamples(vec.data(), vec.size(), client->audioRate());
-                    }
-
-
-                    const ImVec2 sz = {0, 0}; // ImGui::GetContentRegionAvail();
-                    ImGui::BeginChild(("child_" + id).c_str(), sz, false, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove);
-                    const ImVec2 savePos = ImGui::GetCursorPos();
-                    //                        ImGui::TextUnformatted("Inside child");
-                    wf->draw();
-//                    ImGui::SetCursorPos(savePos);
-//                    doRightText(url);
-//                    doRightText(loc);
-//                    doRightText(client->connectionStatus);
-                    ImGui::EndChild();
+                if (ImGui::BeginChild(("child_" + id).c_str(), ImVec2(0, 0), false,
+                                      ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoScrollWithMouse |
+                                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove)) {
+                    if (wf) { wf->draw(); }
+                    else { ImGui::TextUnformatted("Waiting for audio"); }
                 }
+                ImGui::EndChild();
             }
         }
     };
@@ -308,6 +341,11 @@ public:
 
     void disable() {
         enabled = false;
+        for (auto& receiver : receivers) { receiver->stop(); }
+    }
+
+    void retireClients() {
+        for (auto& receiver : receivers) { receiver->retireClient(); }
     }
 
     bool isEnabled() {
@@ -368,7 +406,13 @@ private:
     }
 
     void drawReceiverWindows() {
-        if (!visible) { return; }
+        if (!enabled) { return; }
+        const double frequency = gui::freqSelect.frequency;
+        for (auto& receiver : receivers) {
+            if (receiver->started) { receiver->pumpAudio(); }
+            receiver->tick(frequency);
+        }
+        if (!visible || receivers.empty()) { return; }
 
         int index = 0;
         for (auto &receiver: receivers) {
@@ -414,5 +458,12 @@ MOD_EXPORT void _DELETE_INSTANCE_(void *instance) {
 }
 
 MOD_EXPORT void _END_() {
+    for (auto& [name, entry] : core::moduleManager.instances) {
+        if (entry.module.info == &_INFO_) {
+            static_cast<ReportsMonitorModule*>(entry.instance)->retireClients();
+        }
+    }
+    // Rendering has stopped. Join before the core releases libcurl.
+    receiverRetirement().finish();
     config.shutdown();
 }

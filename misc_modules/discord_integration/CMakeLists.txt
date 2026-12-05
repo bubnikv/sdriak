@@ -6,6 +6,8 @@ if (NOT MSVC)
 endif ()
 
 add_subdirectory("discord-rpc")
+# The presence worker pumps IPC and owns the SDK's process-wide state.
+target_compile_definitions(discord-rpc PUBLIC DISCORD_DISABLE_IO_THREAD)
 
 file(GLOB SRC "src/*.cpp")
 

@@ -6,6 +6,8 @@
 #include <ctime>
 #include <cstdio>
 #include <exception>
+#include <functional>
+#include <utility>
 #include <sstream>
 #include <vector>
 
@@ -125,32 +127,22 @@ struct Spot {
     std::string location;
 };
 
-typedef void (*AddSpot)(const Spot&, void*, void*);
-
 class SpotProvider {
 public:
+    using AddSpot = std::function<void(Spot)>;
+
     virtual ~SpotProvider() = default;
     virtual void start() = 0;
+    virtual void requestStop() = 0;
     virtual void stop() = 0;
 
-    void registerAddSpot(AddSpot a, void* sCtx, void* ctx) {
-        addSpotCallback = a;
-        addSpotSourceCtx = sCtx;
-        addSpotCtx = ctx;
-    }
-    void registerAddSpot(void* sCtx) {
-        // useful to re-register the sCtx which might have moved
-        addSpotSourceCtx = sCtx;
-    }
+    void registerAddSpot(AddSpot callback) { addSpotCallback = std::move(callback); }
+
 protected:
-    void addSpot(const Spot& spot) {
-        if (addSpotCallback)
-            addSpotCallback(spot, addSpotSourceCtx, addSpotCtx);
-    }
+    void addSpot(Spot spot) { if (addSpotCallback) { addSpotCallback(std::move(spot)); } }
+
 private:
-    AddSpot addSpotCallback = nullptr;
-    void* addSpotCtx = nullptr;
-    void* addSpotSourceCtx = nullptr;
+    AddSpot addSpotCallback;
 };
 
 #endif //__SDRPP_SPOTS_MAIN_H

@@ -1,19 +1,19 @@
-#include <utils/net.h>
+#include "export_session.h"
+
 #include <imgui.h>
 #include <module.h>
 #include <gui/gui.h>
 #include <gui/style.h>
 #include <utils/optionlist.h>
+#include <utils/session_worker.h>
 #include <algorithm>
 #include <dsp/sink/handler_sink.h>
-#include <volk/volk.h>
 #include <signal_path/signal_path.h>
 #include <gui/dialogs/dialog_box.h>
 #include <core.h>
-#include <atomic>
-#include <chrono>
+#include <cstdio>
 #include <memory>
-#include <mutex>
+#include <gui/widgets/narrow_iq_notice.h>
 
 SDRPP_MOD_INFO{
     /* Name:            */ "iq_exporter",
@@ -25,18 +25,11 @@ SDRPP_MOD_INFO{
 
 ConfigManager config;
 
-// Largest selectable packet, in bytes. Packet sizes are powers of two from 8,
-// so every one is a whole number of samples of every sample type.
-#define MAX_PACKET_SIZE 32768
-
 enum Mode {
     MODE_NONE = -1,
     MODE_BASEBAND,
     MODE_VFO
 };
-
-#include "export_session.h"
-#include <gui/widgets/narrow_iq_notice.h>
 
 using iq_exporter::ExportSession;
 
@@ -75,7 +68,8 @@ public:
         sampleTypes.define("Float32", SAMPLE_TYPE_FLOAT32);
 
         // Define packet sizes
-        for (int i = 8; i <= MAX_PACKET_SIZE; i <<= 1) {
+        // Powers of two from eight contain whole samples in all four formats.
+        for (int i = 8; i <= ExportSession::kMaxPacketSize; i <<= 1) {
             char buf[16];
             sprintf(buf, "%d Bytes", i);
             packetSizes.define(i, buf, i);
@@ -98,7 +92,7 @@ public:
             int size = 0;
             if (inst.tryGet("packetSize", size) && packetSizes.keyExists(size)) { packetSize = packetSizes.value(packetSizes.keyId(size)); }
             std::string hostStr;
-            if (inst.tryGet("host", hostStr)) { strcpy(hostname, hostStr.c_str()); }
+            if (inst.tryGet("host", hostStr)) { std::snprintf(hostname, sizeof hostname, "%s", hostStr.c_str()); }
             if (inst.tryGet("port", port)) { port = std::clamp<int>(port, 1, 65535); }
             inst.tryGet("running", autoStart);
         }
@@ -110,7 +104,7 @@ public:
         sampTypeId = sampleTypes.valueId(sampType);
         packetSizeId = packetSizes.valueId(packetSize);
 
-        // Init DSP. The handler cuts packets itself (see dataHandler()).
+        // The DSP callback transfers samples to the network worker.
         handler.init(&iqStream, dataHandler, this);
 
         // Set operating mode
@@ -121,9 +115,11 @@ public:
 
         // Register menu entry
         gui::menu.registerEntry(name, menuHandler, this, this);
+        if (!core::args["server"].b()) { gui::mainWindow.onFrameDraw.bindHandler(&frameHandler); }
     }
 
     ~IQExporterModule() {
+        if (!core::args["server"].b()) { gui::mainWindow.onFrameDraw.unbindHandler(&frameHandler); }
         // Un-register menu entry
         gui::menu.removeEntry(name);
 
@@ -150,7 +146,7 @@ public:
 
     void disable() {
         // Save running state
-        wasRunning = running;
+        wasRunning = bool(activeSession());
 
         // Stop networking
         stop();
@@ -167,96 +163,26 @@ public:
     }
 
     void start() {
-        if (running) { return; }
+        if (activeSession()) { return; }
 
-        if (listenWorkerThread.joinable()) { listenWorkerThread.join(); }
-
-        std::shared_ptr<net::Listener> newListener;
-        std::shared_ptr<ExportSession> newSession;
-
-        // Start listening or open UDP socket
+        showError = false;
+        errorStr.clear();
         try {
-            if (proto == PROTOCOL_TCP_SERVER) {
-                // Create listener
-                newListener = net::listen(hostname, port);
-            }
-            else if (proto == PROTOCOL_TCP_CLIENT) {
-                // Connect to TCP server. Runs on the GUI thread, so bound
-                // DNS + TCP connect instead of freezing the UI for the
-                // OS-level connect timeout.
-                newSession = std::make_shared<ExportSession>(
-                    net::connect(hostname, port, 5000), proto, sampType, packetSize);
-            }
-            else {
-                // Open UDP socket
-                newSession = std::make_shared<ExportSession>(
-                    net::openudp(hostname, port, "0.0.0.0", 0, true), proto, sampType, packetSize);
-            }
+            auto next = std::make_shared<ExportSession>(
+                ExportSession::Settings{hostname, port, proto, sampType, packetSize});
+            if (!networkWorker) { networkWorker = std::make_unique<SessionWorker>(); }
+            networkWorker->submit([next] { next->run(); });
+            std::atomic_store(&session, std::move(next));
         }
         catch (const std::exception& e) {
-            flog::error("[IQExporter] Could not start socket: {}", e.what());
-            errorStr = e.what();
-            showError = true;
-            return;
+            reportError(e.what());
         }
-
-        {
-            std::lock_guard lck(sessionMtx);
-            stopping = false;
-            listener = newListener;
-            session = newSession;
-        }
-
-        if (newListener) {
-            try {
-                listenWorkerThread = std::thread(&IQExporterModule::listenWorker, this,
-                                                 newListener, sampType, packetSize);
-            }
-            catch (const std::exception& e) {
-                std::shared_ptr<ExportSession> failedSession;
-                {
-                    std::lock_guard lck(sessionMtx);
-                    stopping = true;
-                    listener.reset();
-                    failedSession = std::move(session);
-                }
-                newListener->stop();
-                if (failedSession) { failedSession->close(); }
-                flog::error("[IQExporter] Could not start listener worker: {}", e.what());
-                errorStr = e.what();
-                showError = true;
-                return;
-            }
-        }
-
-        running = true;
     }
 
     void stop() {
-        if (!running && !listenWorkerThread.joinable()) { return; }
-
-        std::shared_ptr<net::Listener> oldListener;
-        std::shared_ptr<ExportSession> oldSession;
-        {
-            std::lock_guard lck(sessionMtx);
-            stopping = true;
-            oldListener = std::move(listener);
-            oldSession = std::move(session);
+        if (auto previous = std::atomic_exchange(&session, std::shared_ptr<ExportSession>{})) {
+            previous->cancel();
         }
-
-        // Never close or join while holding sessionMtx: an accept that won
-        // the race must be able to observe `stopping`, reject its session,
-        // and let the worker terminate.
-        // Wake the listen worker, then release the listener only after it has
-        // left accept(), so it never runs on a reused descriptor. Where
-        // shutdown() does not wake accept() (macOS), the worker's accept
-        // timeout bounds the join.
-        if (oldSession) { oldSession->close(); }
-        if (oldListener) { oldListener->shutdown(); }
-        if (listenWorkerThread.joinable()) { listenWorkerThread.join(); }
-        if (oldListener) { oldListener->stop(); }
-
-        running = false;
     }
 
 private:
@@ -276,6 +202,8 @@ private:
 
     static void menuHandler(void* ctx) {
         IQExporterModule* _this = (IQExporterModule*)ctx;
+        const auto session = _this->activeSession();
+        const bool running = bool(session);
         float menuWidth = ImGui::GetContentRegionAvail().x;
 
         // Error message box
@@ -285,7 +213,7 @@ private:
         
         if (!_this->enabled) { ImGui::BeginDisabled(); }
         
-        if (_this->running) { ImGui::BeginDisabled(); }
+        if (running) { ImGui::BeginDisabled(); }
 
         // Mode selector
         ImGui::LeftLabel("Mode");
@@ -345,10 +273,10 @@ private:
             config.edit().section(_this->name).set("port", _this->port);
         }
 
-        if (_this->running) { ImGui::EndDisabled(); }
+        if (running) { ImGui::EndDisabled(); }
 
         // Start/Stop buttons
-        if (_this->running || (!_this->enabled && _this->wasRunning)) {
+        if (running || (!_this->enabled && _this->wasRunning)) {
             if (ImGui::Button(("Stop##iq_exporter_stop_" + _this->name).c_str(), ImVec2(menuWidth, 0))) {
                 _this->stop();
                 config.edit().section(_this->name).set("running", false);
@@ -361,30 +289,25 @@ private:
             }
         }
 
-        bool sockOpen = false;
-        bool listening = false;
-        {
-            std::lock_guard lck(_this->sessionMtx);
-            sockOpen = _this->session && _this->session->isOpen();
-            listening = _this->listener && _this->listener->listening();
-        }
-
         // Status text
+        using Status = ExportSession::Status;
+        const auto current = _this->activeSession();
+        const auto status = current ? current->status() : Status::Closed;
         ImGui::TextUnformatted("Status:");
         ImGui::SameLine();
-        if (sockOpen) {
-            ImGui::TextColored(ImVec4(0.0, 1.0, 0.0, 1.0), (_this->proto == PROTOCOL_TCP_SERVER || _this->proto == PROTOCOL_TCP_CLIENT) ? "Connected" : "Sending");
+        if (status == Status::Connected || status == Status::Sending) {
+            ImGui::TextColored(ImVec4(0.0, 1.0, 0.0, 1.0), status == Status::Connected ? "Connected" : "Sending");
         }
-        else if (listening) {
+        else if (status == Status::Listening) {
             ImGui::TextColored(ImVec4(1.0, 1.0, 0.0, 1.0), "Listening");
+        }
+        else if (status == Status::Opening) {
+            ImGui::TextUnformatted(_this->proto == PROTOCOL_TCP_SERVER ? "Opening listener..." : "Opening connection...");
         }
         else if (!_this->enabled) {
             ImGui::TextUnformatted("Disabled");
         }
         else {
-            // If we're idle and still supposed to be running, the server has closed the connection (TODO: kinda jank...)
-            if (_this->running) { _this->stop(); }
-
             ImGui::TextUnformatted("Idle");
         }
 
@@ -436,55 +359,28 @@ private:
         modeId = modes.valueId(newMode);
     }
 
-    void listenWorker(std::shared_ptr<net::Listener> runListener,
-                      SampleType runSampleType, int runPacketSize) {
-        try {
-            while (true) {
-                // Accept a client
-                // A finite wait: an interrupted select() or a stop() that
-                // could not wake accept() must not leave the module showing
-                // "Listening" with nobody accepting, or hang stop()'s join.
-                auto newSock = runListener->accept(NULL, 1000);
-                if (!newSock) {
-                    bool retired = false;
-                    {
-                        std::lock_guard lck(sessionMtx);
-                        retired = stopping || listener != runListener;
-                    }
-                    if (retired || !runListener->listening()) { break; }
-                    continue;
-                }
+    std::shared_ptr<ExportSession> activeSession() const {
+        return std::atomic_load(&session);
+    }
 
-                auto newSession = std::make_shared<ExportSession>(
-                    std::move(newSock), PROTOCOL_TCP_SERVER, runSampleType, runPacketSize);
-                std::shared_ptr<ExportSession> oldSession;
-                bool reject = false;
-                {
-                    std::lock_guard lck(sessionMtx);
-                    reject = stopping || listener != runListener;
-                    if (!reject) {
-                        oldSession = std::move(session);
-                        session = newSession;
-                    }
-                }
-                if (reject) { newSession->close(); }
-                if (oldSession) { oldSession->close(); }
-            }
-        }
-        catch (const std::exception& e) {
-            runListener->stop();
-            flog::error("[IQExporter] Listener worker stopped: {}", e.what());
+    void reportError(const std::string& reason) {
+        errorStr = reason;
+        showError = true;
+        flog::error("[IQExporter] {}", reason);
+    }
+
+    static void serviceSession(MainWindow::FrameDrawArgs, void* ctx) {
+        auto& module = *static_cast<IQExporterModule*>(ctx);
+        if (const auto active = module.activeSession()) {
+            const auto status = active->status();
+            if (status == ExportSession::Status::Failed) { module.reportError(active->error()); }
+            if (status == ExportSession::Status::Failed || status == ExportSession::Status::Closed) { module.stop(); }
         }
     }
 
     static void dataHandler(dsp::complex_t* data, int count, void* ctx) {
-        IQExporterModule* _this = (IQExporterModule*)ctx;
-        std::shared_ptr<ExportSession> activeSession;
-        {
-            std::lock_guard lck(_this->sessionMtx);
-            activeSession = _this->session;
-        }
-        if (activeSession) { activeSession->consume(data, count); }
+        const auto& module = *static_cast<IQExporterModule*>(ctx);
+        if (const auto active = module.activeSession()) { active->consume(data, count); }
     }
 
     std::string name;
@@ -502,7 +398,6 @@ private:
     int packetSizeId;
     char hostname[1024] = "localhost";
     int port = 1234;
-    bool running = false;
     bool wasRunning = false;
 
     bool showError = false;
@@ -519,12 +414,9 @@ private:
     dsp::stream<dsp::complex_t> iqStream;
     dsp::sink::Handler<dsp::complex_t> handler;
 
-    std::thread listenWorkerThread;
-
-    std::mutex sessionMtx;
-    bool stopping = true;
+    EventHandler<MainWindow::FrameDrawArgs> frameHandler{serviceSession, this};
+    std::unique_ptr<SessionWorker> networkWorker;
     std::shared_ptr<ExportSession> session;
-    std::shared_ptr<net::Listener> listener;
 };
 
 MOD_EXPORT void _INIT_() {

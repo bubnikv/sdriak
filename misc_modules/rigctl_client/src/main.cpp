@@ -1,16 +1,17 @@
-#include <utils/proto/rigctl.h>
-#include <imgui.h>
-#include <module.h>
+#include "rigctl_client.h"
+
+#include <config.h>
+#include <core.h>
 #include <gui/gui.h>
 #include <gui/style.h>
+#include <imgui.h>
+#include <module.h>
 #include <signal_path/signal_path.h>
-#include <core.h>
-#include <recorder_interface.h>
-#include <meteor_demodulator_interface.h>
-#include <config.h>
-#include <cctype>
-#include <radio_interface.h>
-#define CONCAT(a, b) ((std::string(a) + b).c_str())
+#include <utils/flog.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
 
 SDRPP_MOD_INFO{
     /* Name:            */ "rigctl_client",
@@ -24,150 +25,135 @@ ConfigManager config;
 
 class RigctlClientModule : public ModuleManager::Instance {
 public:
-    RigctlClientModule(std::string name) {
-        this->name = name;
-
-        // Load default
-        strcpy(host, "127.0.0.1");
-
-        // Load config
+    explicit RigctlClientModule(std::string name)
+        : name(std::move(name)), hostLabel("##_rigctl_cli_host_" + this->name),
+          portLabel("##_rigctl_cli_port_" + this->name), ifLabel("##_rigctl_if_freq_" + this->name),
+          startLabel("Start##_rigctl_cli_stop_" + this->name), stopLabel("Stop##_rigctl_cli_stop_" + this->name) {
         {
-            auto configAccess = config.read();
-            ConfigManager::ReadSection inst = configAccess.section(name);
-            std::string h;
-            if (inst.tryGet("host", h)) { strcpy(host, h.c_str()); }
-            if (inst.tryGet("port", port)) { port = std::clamp<int>(port, 1, 65535); }
-            inst.tryGet("ifFreq", ifFreq);
+            auto access = config.read();
+            const auto saved = access.section(this->name);
+            std::string savedHost;
+            if (saved.tryGet("host", savedHost)) { std::snprintf(host, sizeof host, "%s", savedHost.c_str()); }
+            if (saved.tryGet("port", port)) { port = std::clamp(port, 1, 65535); }
+            double savedIf;
+            if (saved.tryGet("ifFreq", savedIf) && std::isfinite(savedIf)) { ifFreq = savedIf; }
         }
-
-        _retuneHandler.ctx = this;
-        _retuneHandler.handler = retuneHandler;
-
-        gui::menu.registerEntry(name, menuHandler, this, NULL);
+        gui::menu.registerEntry(this->name, menuHandler, this, nullptr);
+        if (!core::args["server"].b()) { gui::mainWindow.onFrameDraw.bindHandler(&frameHandler); }
     }
 
     ~RigctlClientModule() {
+        if (!core::args["server"].b()) { gui::mainWindow.onFrameDraw.unbindHandler(&frameHandler); }
         stop();
         gui::menu.removeEntry(name);
     }
 
-    void postInit() {
-        
-    }
+    void postInit() {}
+    void enable() { enabled = true; }
+    void disable() { stop(); enabled = false; }
+    bool isEnabled() { return enabled; }
 
-    void enable() {
-        enabled = true;
-    }
-
-    void disable() {
-        enabled = false;
-    }
-
-    bool isEnabled() {
-        return enabled;
-    }
+private:
+    using Connection = rigctl_client::Connection;
 
     void start() {
-        std::lock_guard<std::recursive_mutex> lck(mtx);
-        if (running) { return; }
-
-        // Connect to rigctl server. Runs on the GUI thread, so bound DNS +
-        // TCP connect instead of freezing the UI for the OS-level timeout.
-        try {
-            client = net::rigctl::connect(host, port, 5000);
-        }
-        catch (const std::exception& e) {
-            flog::error("Could not connect: {}", e.what());
-            return;
-        }
-
-        // Switch source to panadapter mode
-        sigpath::sourceManager.setPanadapterIF(ifFreq);
-        sigpath::sourceManager.setTuningMode(SourceManager::TuningMode::PANADAPTER);
-        sigpath::sourceManager.onRetune.bindHandler(&_retuneHandler);
-
-        running = true;
+        if (enabled) { connection.start(host, port); }
     }
 
     void stop() {
-        std::lock_guard<std::recursive_mutex> lck(mtx);
-        if (!running) { return; }
-
-        // Switch source back to normal mode
-        sigpath::sourceManager.onRetune.unbindHandler(&_retuneHandler);
-        sigpath::sourceManager.setTuningMode(SourceManager::TuningMode::NORMAL);
-
-        // Disconnect from rigctl server
-        client->close();
-
-        running = false;
+        connection.stop();
+        if (panadapterActive) {
+            panadapterActive = false;
+            sigpath::sourceManager.setTuningMode(SourceManager::NORMAL);
+        }
     }
 
-private:
-    static void menuHandler(void* ctx) {
-        RigctlClientModule* _this = (RigctlClientModule*)ctx;
-        float menuWidth = ImGui::GetContentRegionAvail().x;
+    void serviceSession() {
+        const auto update = connection.tick(Connection::Clock::now());
+        if (update == Connection::Update::None) { return; }
+        if (update == Connection::Update::Disconnected) {
+            flog::warn("[Rigctl client] Disconnected: {}, reconnecting", connection.error());
+            return;
+        }
 
-        if (_this->running) { style::beginDisabled(); }
-        if (ImGui::InputText(CONCAT("##_rigctl_cli_host_", _this->name), _this->host, 1023)) {
-            config.edit().section(_this->name).set("host", std::string(_this->host));
+        auto tune = connection.tuneHandler();
+        if (panadapterActive) { sigpath::sourceManager.setPanadapterTuneHandler(tune); }
+        else {
+            sigpath::sourceManager.setPanadapter(ifFreq, tune);
+            panadapterActive = true;
+        }
+        if (update == Connection::Update::Reconnected) { tune(sigpath::sourceManager.getRadioFrequency()); }
+    }
+
+    static void frame(MainWindow::FrameDrawArgs, void* ctx) {
+        static_cast<RigctlClientModule*>(ctx)->serviceSession();
+    }
+
+    static void menuHandler(void* ctx) {
+        static_cast<RigctlClientModule*>(ctx)->drawMenu();
+    }
+
+    void drawMenu() {
+        const float menuWidth = ImGui::GetContentRegionAvail().x;
+        const bool active = connection.state() != Connection::State::Idle;
+        if (!enabled || active) { style::beginDisabled(); }
+        if (ImGui::InputText(hostLabel.c_str(), host, sizeof host)) {
+            config.edit().section(name).set("host", std::string(host));
         }
         ImGui::SameLine();
         ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
-        if (ImGui::InputInt(CONCAT("##_rigctl_cli_port_", _this->name), &_this->port, 0, 0)) {
-            config.edit().section(_this->name).set("port", _this->port);
+        if (ImGui::InputInt(portLabel.c_str(), &port, 0, 0)) {
+            port = std::clamp(port, 1, 65535);
+            config.edit().section(name).set("port", port);
         }
-        if (_this->running) { style::endDisabled(); }
+        if (!enabled || active) { style::endDisabled(); }
 
+        if (!enabled) { style::beginDisabled(); }
+        double editedIf = ifFreq;
         ImGui::LeftLabel("IF Frequency");
         ImGui::FillWidth();
-        if (ImGui::InputDouble(CONCAT("##_rigctl_if_freq_", _this->name), &_this->ifFreq, 100.0, 100000.0, "%.0f")) {
-            if (_this->running) {
-                sigpath::sourceManager.setPanadapterIF(_this->ifFreq);
-            }
-            config.edit().section(_this->name).set("ifFreq", _this->ifFreq);
+        if (ImGui::InputDouble(ifLabel.c_str(), &editedIf, 100.0, 100000.0, "%.0f") && std::isfinite(editedIf)) {
+            ifFreq = editedIf;
+            if (panadapterActive) { sigpath::sourceManager.setPanadapterIF(ifFreq); }
+            config.edit().section(name).set("ifFreq", ifFreq);
         }
 
-        if (_this->running && ImGui::ActionButton(CONCAT("Stop##_rigctl_cli_stop_", _this->name))) {
-            _this->stop();
+        if (ImGui::ActionButton(active ? stopLabel.c_str() : startLabel.c_str())) {
+            if (active) { stop(); }
+            else { start(); }
         }
-        else if (!_this->running && ImGui::ActionButton(CONCAT("Start##_rigctl_cli_stop_", _this->name))) {
-            _this->start();
-        }
+        if (!enabled) { style::endDisabled(); }
 
-        ImGui::TextUnformatted("Status:");
-        ImGui::SameLine();
-        if (_this->client && _this->client->isOpen() && _this->running) {
+        const auto state = connection.state();
+        if (state == Connection::State::Connected) {
             ImGui::TextColored(ImVec4(0.0, 1.0, 0.0, 1.0), "Connected");
+            const int code = connection.tuneStatus();
+            if (code != 0) { ImGui::TextWrapped("Tune rejected (RPRT %d)", code); }
         }
-        else if (_this->client && _this->running) {
-            ImGui::TextColored(ImVec4(1.0, 1.0, 0.0, 1.0), "Disconnected");
+        else if (state == Connection::State::Connecting) { ImGui::TextUnformatted("Connecting..."); }
+        else if (state == Connection::State::Synchronizing) { ImGui::TextWrapped("Reconnected, sending frequency..."); }
+        else if (state == Connection::State::Reconnecting) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.85f, 0.0f, 1.0f));
+            ImGui::TextWrapped("Disconnected: %s, reconnecting", connection.error().c_str());
+            ImGui::PopStyleColor();
         }
-        else {
-            ImGui::TextUnformatted("Idle");
-        }
+        else { ImGui::TextUnformatted("Idle"); }
     }
 
-    static void retuneHandler(double freq, void* ctx) {
-        RigctlClientModule* _this = (RigctlClientModule*)ctx;
-        if (!_this->client || !_this->client->isOpen()) { return; }
-        if (_this->client->setFreq(freq)) {
-            flog::error("Could not set frequency");
-        }
-    }
-
-    std::string name;
+    const std::string name;
+    const std::string hostLabel;
+    const std::string portLabel;
+    const std::string ifLabel;
+    const std::string startLabel;
+    const std::string stopLabel;
     bool enabled = true;
-    bool running = false;
-    std::recursive_mutex mtx;
-
-    char host[1024];
+    bool panadapterActive = false;
+    char host[1024] = "127.0.0.1";
     int port = 4532;
-    std::shared_ptr<net::rigctl::Client> client;
-
     double ifFreq = 8830000.0;
 
-    EventHandler<double> _retuneHandler;
+    EventHandler<MainWindow::FrameDrawArgs> frameHandler{frame, this};
+    Connection connection;
 };
 
 MOD_EXPORT void _INIT_() {
@@ -177,11 +163,11 @@ MOD_EXPORT void _INIT_() {
 }
 
 MOD_EXPORT ModuleManager::Instance* _CREATE_INSTANCE_(std::string name) {
-    return new RigctlClientModule(name);
+    return new RigctlClientModule(std::move(name));
 }
 
 MOD_EXPORT void _DELETE_INSTANCE_(void* instance) {
-    delete (RigctlClientModule*)instance;
+    delete static_cast<RigctlClientModule*>(instance);
 }
 
 MOD_EXPORT void _END_() {

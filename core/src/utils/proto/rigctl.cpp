@@ -1,7 +1,55 @@
 #include "rigctl.h"
 #include <math.h>
+#include <array>
+#include <charconv>
+#include <chrono>
+#include <cmath>
+#include <iomanip>
+#include <locale>
+#include <sstream>
+#include <stdexcept>
+#include <string_view>
 
 namespace net::rigctl {
+    namespace {
+        using Clock = std::chrono::steady_clock;
+        using namespace std::chrono_literals;
+        constexpr auto kTuneTimeout = 3s;
+        constexpr int kReplyPollMs = 25;
+
+        void checkWait(Socket& socket, const std::atomic<bool>& cancelled,
+                       Clock::time_point deadline, const char* timeoutMessage) {
+            if (cancelled) { throw std::runtime_error("Rigctl request cancelled"); }
+            if (!socket.isOpen()) { throw std::runtime_error("Rigctl peer disconnected"); }
+            if (Clock::now() >= deadline) { throw std::runtime_error(timeoutMessage); }
+        }
+
+        int parseTuneReply(std::string_view line) {
+            constexpr std::string_view whitespace = " \t\r";
+            const auto start = line.find_first_not_of(whitespace);
+            if (start != std::string_view::npos) { line.remove_prefix(start); }
+            if (line.size() < 5 || line.substr(0, 4) != "RPRT" || whitespace.find(line[4]) == std::string_view::npos) {
+                throw std::runtime_error("Invalid Rigctl tune reply");
+            }
+            const auto codeStart = line.find_first_not_of(whitespace, 4);
+            const auto codeEnd = line.find_last_not_of(whitespace);
+            if (codeStart == std::string_view::npos) { throw std::runtime_error("Invalid Rigctl status code"); }
+            auto code = line.substr(codeStart, codeEnd - codeStart + 1);
+            if (code.front() == '+') {
+                code.remove_prefix(1);
+                if (code.empty() || code.front() < '0' || code.front() > '9') {
+                    throw std::runtime_error("Invalid Rigctl status code");
+                }
+            }
+            int result;
+            const auto parsed = std::from_chars(code.data(), code.data() + code.size(), result);
+            if (parsed.ec != std::errc() || parsed.ptr != code.data() + code.size()) {
+                throw std::runtime_error("Invalid Rigctl status code");
+            }
+            return result;
+        }
+    }
+
     Client::Client(std::shared_ptr<Socket> sock) {
         this->sock = sock;
     }
@@ -23,7 +71,72 @@ namespace net::rigctl {
     }
 
     int Client::setFreq(double freq) {
-        return setFloat("F", freq);
+        try {
+            const std::atomic<bool> cancelled{false};
+            return setFreq(freq, cancelled);
+        }
+        catch (const std::exception&) {
+            close();
+            return -1;
+        }
+    }
+
+    int Client::setFreq(double freq, const std::atomic<bool>& cancelled) {
+        if (!std::isfinite(freq)) { throw std::runtime_error("Invalid Rigctl frequency"); }
+        std::ostringstream line;
+        line.imbue(std::locale::classic());
+        line << "F " << std::fixed << std::setprecision(6) << freq << '\n';
+        const auto command = line.str();
+        const auto deadline = Clock::now() + kTuneTimeout;
+        // Clear any idle data that arrived since the worker last polled.
+        for (;;) {
+            checkWait(*sock, cancelled, deadline, "Rigctl tune send timed out");
+            if (checkIdle()) { break; }
+        }
+        for (size_t offset = 0; offset < command.size();) {
+            checkWait(*sock, cancelled, deadline, "Rigctl tune send timed out");
+            const auto* data = reinterpret_cast<const uint8_t*>(command.data() + offset);
+            const int count = sock->send(data, command.size() - offset);
+            if (count > 0) { offset += count; }
+            else { std::this_thread::sleep_for(2ms); }
+        }
+
+        std::array<char, 64> reply;
+        size_t size = 0;
+        while (size < reply.size()) {
+            checkWait(*sock, cancelled, deadline, "Rigctl tune reply timed out");
+            const int count = sock->recv(reinterpret_cast<uint8_t*>(reply.data() + size), reply.size() - size,
+                                         false, kReplyPollMs);
+            if (count < 0 && sock->isOpen()) { throw std::runtime_error("Could not read the Rigctl tune reply"); }
+            if (count <= 0) { continue; }
+            size += count;
+            const std::string_view bytes(reply.data(), size);
+            const auto first = bytes.find_first_not_of(" \t\r\n");
+            if (first == std::string_view::npos) {
+                size = 0;
+                continue;
+            }
+            const auto end = bytes.find('\n', first);
+            if (end != std::string_view::npos) {
+                if (bytes.substr(end + 1).find_first_not_of(" \t\r\n") != std::string_view::npos) {
+                    throw std::runtime_error("Unexpected data after the Rigctl tune reply");
+                }
+                return parseTuneReply(bytes.substr(first, end - first));
+            }
+        }
+        throw std::runtime_error("Rigctl tune reply exceeded 64 bytes");
+    }
+
+    bool Client::checkIdle() {
+        std::array<uint8_t, 512> discarded;
+        // Bound each pass even if the peer keeps sending unsolicited data.
+        for (int i = 0; i < 16; ++i) {
+            if (sock->recv(discarded.data(), discarded.size(), false, net::NONBLOCKING) <= 0) {
+                if (!sock->isOpen()) { throw std::runtime_error("Rigctl peer disconnected"); }
+                return true;
+            }
+        }
+        return false;
     }
 
     // TODO: get/setMode

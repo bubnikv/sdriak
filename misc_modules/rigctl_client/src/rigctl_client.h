@@ -1,10 +1,77 @@
 #pragma once
-#include <utils/networking.h>
 
-class RigCTLClient {
-public:
-    
+#include <utils/session_worker.h>
 
-private:
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <functional>
+#include <mutex>
+#include <optional>
+#include <string>
 
-};
+namespace rigctl_client {
+    // The worker owns the connection. Tuning producers only publish the
+    // latest requested frequency, even when a command is awaiting its reply.
+    class Session {
+    public:
+        enum class Status { Connecting, Connected, Failed };
+
+        Session(std::string host, int port);
+        void run();
+        void cancel();
+        void tune(double frequency);
+
+        Status status() const { return m_status.load(); }
+        // Read only after observing Status::Failed.
+        const std::string& error() const { return m_error; }
+        int tuneStatus() const { return m_tuneStatus.load(); }
+        bool receivedTuneReply() const { return m_receivedTuneReply.load(); }
+
+    private:
+        const std::string m_host;
+        const int m_port;
+        std::atomic<bool> m_cancelled{false};
+        std::atomic<Status> m_status{Status::Connecting};
+        std::atomic<int> m_tuneStatus{0};
+        std::atomic<bool> m_receivedTuneReply{false};
+        std::string m_error;
+        std::mutex m_mutex;
+        std::condition_variable m_ready;
+        std::optional<double> m_frequency;
+    };
+
+    // The UI owner polls the current request and schedules retries. Only the
+    // new session's tune callback is installed when a connection is admitted.
+    class Connection {
+    public:
+        using Clock = std::chrono::steady_clock;
+        enum class State { Idle, Connecting, Connected, Reconnecting, Synchronizing };
+        enum class Update { None, Connected, Disconnected, Reconnected };
+
+        ~Connection();
+        void start(std::string host, int port);
+        void stop();
+        Update tick(Clock::time_point now);
+
+        State state() const { return m_state; }
+        const std::string& error() const { return m_error; }
+        int tuneStatus() const { return m_session ? m_session->tuneStatus() : 0; }
+        std::function<void(double)> tuneHandler() const;
+
+    private:
+        void openSession();
+        void cancelSession();
+        Update retry(std::string reason, Clock::time_point now);
+
+        std::string m_host;
+        int m_port = 0;
+        std::unique_ptr<SessionWorker> m_worker;
+        std::shared_ptr<Session> m_session;
+        State m_state = State::Idle;
+        bool m_wasConnected = false;
+        std::string m_error;
+        Clock::time_point m_retryAt{};
+        std::size_t m_attempt = 0;
+    };
+}

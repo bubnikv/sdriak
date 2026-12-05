@@ -1,11 +1,19 @@
 #include <imgui.h>
+#include <core.h>
 #include <module.h>
 #include <gui/gui.h>
+#include <gui/menus/source.h>
 #include <gui/style.h>
-#include <signal_path/signal_path.h>
+#include <gui/ui_dispatcher.h>
 #include <gui/widgets/narrow_iq_notice.h>
-#include <chrono>
+#include <signal_path/signal_path.h>
+#include <utils/session_worker.h>
+#include "scan_search.h"
+#include <algorithm>
+#include <array>
 #include <atomic>
+#include <cmath>
+#include <memory>
 
 SDRPP_MOD_INFO{
     /* Name:            */ "scanner",
@@ -17,14 +25,22 @@ SDRPP_MOD_INFO{
 
 class ScannerModule : public ModuleManager::Instance {
 public:
-    ScannerModule(std::string name) {
-        this->name = name;
-        gui::menu.registerEntry(name, menuHandler, this, NULL);
+    explicit ScannerModule(std::string name) : name(std::move(name)) {
+        if (core::args["server"].b()) { return; }
+        gui::menu.registerEntry(this->name, menuHandler, this, NULL);
+        gui::mainWindow.onFrameDraw.bindHandler(&frameHandler);
+        gui::mainWindow.onPlayStateChange.bindHandler(&playHandler);
+        sigpath::vfoManager.onVfoDeleted.bindHandler(&vfoDeletedHandler);
+        attached = true;
     }
 
     ~ScannerModule() {
-        gui::menu.removeEntry(name);
         stop();
+        if (!attached) { return; }
+        sigpath::vfoManager.onVfoDeleted.unbindHandler(&vfoDeletedHandler);
+        gui::mainWindow.onPlayStateChange.unbindHandler(&playHandler);
+        gui::mainWindow.onFrameDraw.unbindHandler(&frameHandler);
+        gui::menu.removeEntry(name);
     }
 
     void postInit() {}
@@ -35,6 +51,7 @@ public:
 
     void disable() {
         enabled = false;
+        stop();
     }
 
     bool isEnabled() {
@@ -42,36 +59,75 @@ public:
     }
 
 private:
+    using Clock = scanner::Clock;
+    static constexpr int MaxBins = 16384;
+    static constexpr auto ScanPeriod = std::chrono::milliseconds(100);
+
+    struct Target {
+        double frequency;
+        double viewStart;
+        double viewWidth;
+        double bandwidth;
+
+        bool matches(const Target& other) const {
+            return frequency == other.frequency && viewStart == other.viewStart &&
+                   viewWidth == other.viewWidth && bandwidth == other.bandwidth;
+        }
+    };
+
+    // The worker receives only copied values. The result is written before
+    // publishing ready and stays immutable until the owner consumes it.
+    struct SearchJob {
+        SearchJob(scanner::Settings settings, scanner::Reception reception, Target target, double current,
+                  bool up, bool forceDirection)
+            : settings(settings), reception(reception), target(target), current(current), up(up),
+              forceDirection(forceDirection) {}
+
+        scanner::Decision search(int size, Clock::time_point capturedAt) const {
+            return scanner::search(settings, {bins.data(), size, target.viewStart, target.viewWidth,
+                                               target.bandwidth, capturedAt},
+                                   reception, current, up, forceDirection);
+        }
+
+        scanner::Settings settings;
+        scanner::Reception reception;
+        Target target;
+        double current;
+        bool up;
+        bool forceDirection;
+        std::array<float, MaxBins> bins;
+        scanner::Decision result;
+        std::atomic<bool> cancelled{false};
+        std::atomic<bool> ready{false};
+    };
+
     static void menuHandler(void* ctx) {
         ScannerModule* _this = (ScannerModule*)ctx;
         float menuWidth = ImGui::GetContentRegionAvail().x;
-
-        // Snapshot once: worker() can clear running mid-frame from its own
-        // thread, and reading the guard twice would leave the BeginDisabled/
-        // EndDisabled pair below unbalanced (the #1437 stack-mismatch pattern).
-        bool running = _this->running.load(std::memory_order_relaxed);
+        const bool running = _this->running;
+        auto& settings = _this->settings;
 
         ImGui::NarrowIQNotice();
         if (running) { ImGui::BeginDisabled(); }
         ImGui::LeftLabel("Start");
         ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
-        if (ImGui::InputDouble("##start_freq_scanner", &_this->startFreq, 100.0, 100000.0, "%0.0f")) {
-            _this->startFreq = round(_this->startFreq);
+        if (ImGui::InputDouble("##start_freq_scanner", &settings.start, 100.0, 100000.0, "%0.0f")) {
+            settings.start = round(settings.start);
         }
         ImGui::LeftLabel("Stop");
         ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
-        if (ImGui::InputDouble("##stop_freq_scanner", &_this->stopFreq, 100.0, 100000.0, "%0.0f")) {
-            _this->stopFreq = round(_this->stopFreq);
+        if (ImGui::InputDouble("##stop_freq_scanner", &settings.stop, 100.0, 100000.0, "%0.0f")) {
+            settings.stop = round(settings.stop);
         }
         ImGui::LeftLabel("Interval");
         ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
-        if (ImGui::InputDouble("##interval_scanner", &_this->interval, 100.0, 100000.0, "%0.0f")) {
-            _this->interval = round(_this->interval);
+        if (ImGui::InputDouble("##interval_scanner", &settings.interval, 100.0, 100000.0, "%0.0f")) {
+            settings.interval = round(settings.interval);
         }
         ImGui::LeftLabel("Passband Ratio (%)");
         ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
-        if (ImGui::InputDouble("##pb_ratio_scanner", &_this->passbandRatio, 1.0, 10.0, "%0.0f")) {
-            _this->passbandRatio = std::clamp<double>(round(_this->passbandRatio), 1.0, 100.0);
+        if (ImGui::InputDouble("##pb_ratio_scanner", &settings.passbandRatio, 1.0, 10.0, "%0.0f")) {
+            settings.passbandRatio = std::clamp(round(settings.passbandRatio), 1.0, 100.0);
         }
         ImGui::LeftLabel("Tuning Time (ms)");
         ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
@@ -80,48 +136,49 @@ private:
         }
         ImGui::LeftLabel("Linger Time (ms)");
         ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
-        if (ImGui::InputInt("##linger_time_scanner", &_this->lingerTime, 100, 1000)) {
-            _this->lingerTime = std::clamp<int>(_this->lingerTime, 100, 10000.0);
+        int lingerTime = static_cast<int>(settings.linger.count());
+        if (ImGui::InputInt("##linger_time_scanner", &lingerTime, 100, 1000)) {
+            settings.linger = std::chrono::milliseconds(std::clamp(lingerTime, 100, 10000));
         }
         if (running) { ImGui::EndDisabled(); }
 
         ImGui::LeftLabel("Level");
         ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
-        ImGui::SliderFloat("##scanner_level", &_this->level, -150.0, 0.0);
+        if (ImGui::SliderFloat("##scanner_level", &settings.level, -150.0, 0.0)) {
+            _this->cancelSearch();
+        }
 
         ImGui::BeginTable(("scanner_bottom_btn_table" + _this->name).c_str(), 2, 0, ImVec2(ImGui::BeginActionRow(), 0));
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
         if (ImGui::Button(("<<##scanner_back_" + _this->name).c_str(), ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
-            std::lock_guard<std::mutex> lck(_this->scanMtx);
-            _this->reverseLock = true;
-            _this->receiving = false;
-            _this->scanUp = false;
+            _this->setDirection(false);
         }
         ImGui::TableSetColumnIndex(1);
         if (ImGui::Button((">>##scanner_forw_" + _this->name).c_str(), ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
-            std::lock_guard<std::mutex> lck(_this->scanMtx);
-            _this->reverseLock = true;
-            _this->receiving = false;
-            _this->scanUp = true;
+            _this->setDirection(true);
         }
         ImGui::EndTable();
 
         if (!running) {
-            if (ImGui::ActionButton("Start##scanner_start")) {
+            const bool valid = settings.valid();
+            ImGui::BeginDisabled(!_this->enabled || !valid || gui::waterfall.selectedVFO.empty());
+            const bool startPressed = ImGui::ActionButton("Start##scanner_start");
+            ImGui::EndDisabled();
+            if (startPressed) {
                 _this->start();
             }
-            ImGui::Text("Status: Idle");
+            ImGui::TextUnformatted(valid ? "Status: Idle" : "Set a valid frequency range and interval.");
         }
         else {
             if (ImGui::ActionButton("Stop##scanner_start")) {
                 _this->stop();
             }
-            if (_this->receiving) {
-                ImGui::TextColored(ImVec4(0, 1, 0, 1), "Status: Receiving");
-            }
-            else if (_this->tuning) {
+            if (Clock::now() < _this->settledAt) {
                 ImGui::TextColored(ImVec4(0, 1, 1, 1), "Status: Tuning");
+            }
+            else if (_this->reception.receiving) {
+                ImGui::TextColored(ImVec4(0, 1, 0, 1), "Status: Receiving");
             }
             else {
                 ImGui::TextColored(ImVec4(1, 1, 0, 1), "Status: Scanning");
@@ -129,181 +186,166 @@ private:
         }
     }
 
+    std::optional<Target> selectedTarget() const {
+        if (gui::waterfall.selectedVFO != vfoName || sourcemenu::selectedSourceName() != sourceName) { return {}; }
+        const auto it = gui::waterfall.vfos.find(vfoName);
+        if (it == gui::waterfall.vfos.end() || !it->second) { return {}; }
+        const auto& vfo = *it->second;
+        const double center = gui::waterfall.getCenterFrequency();
+        const double width = gui::waterfall.getViewBandwidth();
+        const double start = center + gui::waterfall.getViewOffset() - width / 2;
+        const double frequency = center + vfo.generalOffset;
+        if (!std::isfinite(frequency) || !std::isfinite(start) || !std::isfinite(start + width) ||
+            width <= 0 || !std::isfinite(vfo.bandwidth) || vfo.bandwidth <= 0) { return {}; }
+        return Target{frequency, start, width, vfo.bandwidth};
+    }
+
     void start() {
-        if (running) { return; }
-        // The worker can exit on its own (e.g. it clears running when no VFO is
-        // selected), which leaves workerThread joinable-but-unjoined. Reap it
-        // before reassigning, or std::thread::operator= calls std::terminate.
-        if (workerThread.joinable()) { workerThread.join(); }
-        current = startFreq;
+        if (!enabled || !settings.valid()) { return; }
+        vfoName = gui::waterfall.selectedVFO;
+        sourceName = sourcemenu::selectedSourceName();
+        target = selectedTarget();
+        if (vfoName.empty() || !target) { return; }
+        generation = gui::uiDispatcher().generation();
+        lastFFT = {};
+        reception = {true, {}};
         running = true;
-        workerThread = std::thread(&ScannerModule::worker, this);
+        tune(settings.start);
     }
 
     void stop() {
-        // Don't gate the join on 'running': a self-terminated worker has already
-        // cleared it while leaving the thread joinable, and destroying a joinable
-        // std::thread (via ~ScannerModule) would call std::terminate.
         running = false;
-        if (workerThread.joinable()) {
-            workerThread.join();
-        }
+        reception = {};
+        cancelSearch();
     }
 
-    void worker() {
-        // 10Hz scan loop
-        while (running) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            {
-                std::lock_guard<std::mutex> lck(scanMtx);
-                auto now = std::chrono::high_resolution_clock::now();
+    void cancelSearch() {
+        if (!pending) { return; }
+        pending->cancelled.store(true, std::memory_order_relaxed);
+        pending.reset();
+    }
 
-                // Enforce tuning
-                if (gui::waterfall.selectedVFO.empty()) {
-                    running = false;
-                    return;
-                }
-                tuner::tune(tuner::TUNER_MODE_NORMAL, gui::waterfall.selectedVFO, current);
+    void setDirection(bool up) {
+        cancelSearch();
+        scanUp = up;
+        forceDirection = true;
+        reception = {};
+    }
 
-                // Check if we are waiting for a tune
-                if (tuning) {
-                    flog::warn("Tuning");
-                    if ((std::chrono::duration_cast<std::chrono::milliseconds>(now - lastTuneTime)).count() > tuningTime) {
-                        tuning = false;
-                    }
-                    continue;
-                }
+    void tune(double frequency) {
+        const auto before = target;
+        if (target && target->frequency != frequency) {
+            tuner::tune(tuner::TUNER_MODE_NORMAL, vfoName, frequency);
+        }
+        current = frequency;
+        target = selectedTarget();
+        const bool settle = !before || !target ||
+                            scanner::hopNeedsSettle({before->viewStart, before->viewWidth},
+                                                    {target->viewStart, target->viewWidth},
+                                                    frequency, target->bandwidth);
+        // The next trace must be captured after this deadline. A retune waits
+        // the tuning time even if the displayed axis held; a hop within the
+        // unchanged view only needs a trace from after the hop.
+        settledAt = Clock::now();
+        if (settle) { settledAt += std::chrono::milliseconds(tuningTime); }
+        nextSample = settledAt;
+    }
 
-                // Get FFT data
-                int dataWidth = 0;
-                float* data = gui::waterfall.acquireLatestFFT(dataWidth);
-                if (!data) { continue; }
-
-                // Get gather waterfall data
-                double wfCenter = gui::waterfall.getViewOffset() + gui::waterfall.getCenterFrequency();
-                double wfWidth = gui::waterfall.getViewBandwidth();
-                double wfStart = wfCenter - (wfWidth / 2.0);
-                double wfEnd = wfCenter + (wfWidth / 2.0);
-
-                // Gather VFO data
-                double vfoWidth = sigpath::vfoManager.getBandwidth(gui::waterfall.selectedVFO);
-
-                if (receiving) {
-                    flog::warn("Receiving");
-                
-                    float maxLevel = getMaxLevel(data, current, vfoWidth, dataWidth, wfStart, wfWidth);
-                    if (maxLevel >= level) {
-                        lastSignalTime = now;
-                    }
-                    else if ((std::chrono::duration_cast<std::chrono::milliseconds>(now - lastSignalTime)).count() > lingerTime) {
-                        receiving = false;
-                    }
-                }
-                else {
-                    flog::warn("Seeking signal");
-                    double bottomLimit = current;
-                    double topLimit = current;
-                    
-                    // Search for a signal in scan direction
-                    if (findSignal(scanUp, bottomLimit, topLimit, wfStart, wfEnd, wfWidth, vfoWidth, data, dataWidth)) {
-                        gui::waterfall.releaseLatestFFT();
-                        continue;
-                    }
-                    
-                    // Search for signal in the inverse scan direction if direction isn't enforced
-                    if (!reverseLock) {
-                        if (findSignal(!scanUp, bottomLimit, topLimit, wfStart, wfEnd, wfWidth, vfoWidth, data, dataWidth)) {
-                            gui::waterfall.releaseLatestFFT();
-                            continue;
-                        }
-                    }
-                    else { reverseLock = false; }
-                    
-
-                    // There is no signal on the visible spectrum, tune in scan direction and retry
-                    if (scanUp) {
-                        current = topLimit + interval;
-                        if (current > stopFreq) { current = startFreq; }
-                    }
-                    else {
-                        current = bottomLimit - interval;
-                        if (current < startFreq) { current = stopFreq; }
-                    }
-
-                    // If the new current frequency is outside the visible bandwidth, wait for retune
-                    if (current - (vfoWidth/2.0) < wfStart || current + (vfoWidth/2.0) > wfEnd) {
-                        lastTuneTime = now;
-                        tuning = true;
-                    }
-                }
-
-                // Release FFT Data
-                gui::waterfall.releaseLatestFFT();
+    void tick() {
+        if (!running) { return; }
+        const auto observed = selectedTarget();
+        if (!observed || generation != gui::uiDispatcher().generation()) { stop(); return; }
+        const auto now = Clock::now();
+        if (!target || !target->matches(*observed)) {
+            cancelSearch();
+            if (!target || target->frequency != observed->frequency) {
+                current = observed->frequency;
+                reception = {};
             }
+            target = observed;
+            settledAt = std::max(settledAt, now);
+        }
+
+        if (pending) {
+            apply(pending);
+            return;
+        }
+        if (now < nextSample || now < settledAt) { return; }
+        nextSample = now + ScanPeriod;
+
+        auto job = std::make_shared<SearchJob>(settings, reception, *target, current, scanUp, forceDirection);
+        Clock::time_point capturedAt;
+        const int size = gui::waterfall.tryCopyLatestFFT(job->bins.data(), MaxBins,
+                                                        std::max(settledAt, lastFFT), capturedAt);
+        if (size == 0) { return; }
+        lastFFT = capturedAt;
+        pending = job;
+        worker.submit([this, job, size, capturedAt, uiGeneration = generation] {
+            if (job->cancelled.load(std::memory_order_relaxed)) { return; }
+            job->result = job->search(size, capturedAt);
+            job->ready.store(true, std::memory_order_release);
+            if (job->cancelled.load(std::memory_order_relaxed)) { return; }
+
+            (void)gui::uiDispatcher().post([this, weak = std::weak_ptr<SearchJob>(job)] {
+                // Stop and destruction cancel before releasing the owner's
+                // reference. Even if the worker still holds it, stay detached.
+                if (auto live = weak.lock(); live && !live->cancelled.load(std::memory_order_relaxed)) {
+                    apply(live);
+                }
+            }, uiGeneration);
+        });
+    }
+
+    void apply(std::shared_ptr<SearchJob> job) {
+        // Frame ticks also consume a ready result if the dispatcher rejected
+        // the notification. In either path only the still-pending job wins.
+        if (job != pending || !job->ready.load(std::memory_order_acquire)) { return; }
+        cancelSearch();
+        const auto observed = selectedTarget();
+        if (!observed || !observed->matches(job->target) ||
+            gui::freqSelect.frequencyChanged || gui::waterfall.centerFreqMoved) { return; }
+
+        reception = job->result.reception;
+        if (job->result.tune) {
+            if (!reception.receiving) { forceDirection = false; }
+            if (current != *job->result.tune) { tune(*job->result.tune); }
         }
     }
 
-    bool findSignal(bool scanDir, double& bottomLimit, double& topLimit, double wfStart, double wfEnd, double wfWidth, double vfoWidth, float* data, int dataWidth) {
-        bool found = false;
-        double freq = current;
-        for (freq += scanDir ? interval : -interval;
-            scanDir ? (freq <= stopFreq) : (freq >= startFreq);
-            freq += scanDir ? interval : -interval) {
-
-            // Check if signal is within bounds
-            if (freq - (vfoWidth/2.0) < wfStart) { break; }
-            if (freq + (vfoWidth/2.0) > wfEnd) { break; }
-
-            if (freq < bottomLimit) { bottomLimit = freq; }
-            if (freq > topLimit) { topLimit = freq; }
-            
-            // Check signal level
-            float maxLevel = getMaxLevel(data, freq, vfoWidth * (passbandRatio * 0.01f), dataWidth, wfStart, wfWidth);
-            if (maxLevel >= level) {
-                found = true;
-                receiving = true;
-                current = freq;
-                break;
-            }
-        }
-        return found;
-    }
-
-    float getMaxLevel(float* data, double freq, double width, int dataWidth, double wfStart, double wfWidth) {
-        double low = freq - (width/2.0);
-        double high = freq + (width/2.0);
-        int lowId = std::clamp<int>((low - wfStart) * (double)dataWidth / wfWidth, 0, dataWidth - 1);
-        int highId = std::clamp<int>((high - wfStart) * (double)dataWidth / wfWidth, 0, dataWidth - 1);
-        float max = -INFINITY;
-        for (int i = lowId; i <= highId; i++) {
-            if (data[i] > max) { max = data[i]; }
-        }
-        return max;
-    }
-
-    std::string name;
+    const std::string name;
     bool enabled = true;
-    
-    // Written by start()/stop() (GUI thread) and by worker() itself; read in the
-    // worker's loop condition. Atomic so the stop handshake is well-defined.
-    std::atomic<bool> running = false;
-    //std::string selectedVFO = "Radio";
-    double startFreq = 88000000.0;
-    double stopFreq = 108000000.0;
-    double interval = 100000.0;
-    double current = 88000000.0;
-    double passbandRatio = 10.0;
+    bool attached = false;
+    bool running = false;
+    scanner::Settings settings;
     int tuningTime = 250;
-    int lingerTime = 1000.0;
-    float level = -50.0;
-    bool receiving = true;
-    bool tuning = false;
     bool scanUp = true;
-    bool reverseLock = false;
-    std::chrono::time_point<std::chrono::high_resolution_clock> lastSignalTime;
-    std::chrono::time_point<std::chrono::high_resolution_clock> lastTuneTime;
-    std::thread workerThread;
-    std::mutex scanMtx;
+    bool forceDirection = false;
+    scanner::Reception reception;
+    double current = 0.0;
+    std::string vfoName;
+    std::string sourceName;
+    std::optional<Target> target;
+    uint64_t generation = 0;
+    Clock::time_point settledAt{};
+    Clock::time_point nextSample{};
+    Clock::time_point lastFFT{};
+    std::shared_ptr<SearchJob> pending;
+    SessionWorker worker;
+
+    EventHandler<MainWindow::FrameDrawArgs> frameHandler{
+        [](MainWindow::FrameDrawArgs, void* ctx) { static_cast<ScannerModule*>(ctx)->tick(); }, this
+    };
+    EventHandler<bool> playHandler{
+        [](bool playing, void* ctx) {
+            if (!playing) { static_cast<ScannerModule*>(ctx)->stop(); }
+        }, this
+    };
+    EventHandler<std::string> vfoDeletedHandler{
+        [](std::string name, void* ctx) {
+            auto& self = *static_cast<ScannerModule*>(ctx);
+            if (name == self.vfoName) { self.stop(); }
+        }, this
+    };
 };
 
 MOD_EXPORT void _INIT_() {

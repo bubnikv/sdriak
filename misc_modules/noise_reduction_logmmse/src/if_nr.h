@@ -56,6 +56,7 @@ namespace dsp {
 
         // IN-PLACE: safe (in == out).
         void process(complex_t* in, int count, complex_t* out, int& outCount) {
+            params.hold.store(sigpath::isTransmitting(), std::memory_order_relaxed);
             // Detect sample rate / decimation changes: the noise profile is
             // only valid for the rate it was sampled at.
             int curFreq = (int)sigpath::iqFrontEnd.getSampleRate();
@@ -133,19 +134,9 @@ namespace dsp {
             return runMMSE(_in, out);
         }
 
-        void start() override {
-            txHandler.ctx = this;
-            txHandler.handler = [](bool txActive, void* ctx) {
-                auto _this = (IFNRLogMMSE*)ctx;
-                _this->params.hold = txActive;
-            };
-            sigpath::txState.bindHandler(&txHandler);
-            block::start();
-        }
         void stop() override {
             percentUsage = -1;
             block::stop();
-            sigpath::txState.unbindHandler(&txHandler);
         }
 
         bool bypass = true;
@@ -153,7 +144,6 @@ namespace dsp {
         // to a string literal (or nullptr) so the load is a single atomic read.
         std::atomic<const char*> stopReason { nullptr };
         bool disableCpuDeactivation = false;
-        EventHandler<bool> txHandler;
     };
 
 
