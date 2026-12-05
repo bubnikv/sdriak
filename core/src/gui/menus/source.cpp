@@ -267,7 +267,7 @@ namespace sourcemenu {
         float itemWidth = ImGui::GetContentRegionAvail().x;
         float lineHeight = ImGui::GetTextLineHeightWithSpacing();
         float spacing = lineHeight - ImGui::GetTextLineHeight();
-        bool running = gui::mainWindow.sdrIsRunning();
+        bool running = gui::mainWindow.playbackRequested();
 
         if (running) { style::beginDisabled(); }
 

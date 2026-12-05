@@ -4,7 +4,7 @@
 #include <utils/flog.h>
 
 ModuleManager::Module_t ModuleManager::loadModule(std::string path) {
-    Module_t mod;
+    Module_t mod{};
 
     // On android, the path has to be relative, don't make it absolute
 #ifndef __ANDROID__
@@ -22,10 +22,14 @@ ModuleManager::Module_t ModuleManager::loadModule(std::string path) {
 #ifdef _WIN32
     mod.handle = LoadLibraryA(path.c_str());
     if (mod.handle == NULL) {
-        flog::error("Couldn't load {0}. Error code: {1}", path, (int)GetLastError());
-        mod.handle = NULL;
+        const auto error = GetLastError();
+        if (error == ERROR_PROC_NOT_FOUND) {
+            flog::error("Couldn't load {0}: missing entry point. Rebuild the module and its dependencies for this SDRIAK version.", path);
+        }
+        else { flog::error("Couldn't load {0}. Error code: {1}", path, (int)error); }
         return mod;
     }
+    const auto* abi = reinterpret_cast<const std::uint32_t*>(GetProcAddress(mod.handle, "_SDRIAK_MODULE_ABI_"));
     mod.info = (ModuleInfo_t*)GetProcAddress(mod.handle, "_INFO_");
     mod.init = (void (*)())GetProcAddress(mod.handle, "_INIT_");
     mod.createInstance = (Instance * (*)(std::string)) GetProcAddress(mod.handle, "_CREATE_INSTANCE_");
@@ -38,12 +42,22 @@ ModuleManager::Module_t ModuleManager::loadModule(std::string path) {
         mod.handle = NULL;
         return mod;
     }
+    const auto* abi = static_cast<const std::uint32_t*>(dlsym(mod.handle, "_SDRIAK_MODULE_ABI_"));
     mod.info = (ModuleInfo_t*)dlsym(mod.handle, "_INFO_");
     mod.init = (void (*)())dlsym(mod.handle, "_INIT_");
     mod.createInstance = (Instance * (*)(std::string)) dlsym(mod.handle, "_CREATE_INSTANCE_");
     mod.deleteInstance = (void (*)(Instance*))dlsym(mod.handle, "_DELETE_INSTANCE_");
     mod.end = (void (*)())dlsym(mod.handle, "_END_");
 #endif
+    if (!abi || *abi != ABI) {
+        flog::error("Incompatible module ABI for {0}. Rebuild the module for this SDRIAK version.", path);
+#ifdef _WIN32
+        FreeLibrary(mod.handle);
+#else
+        dlclose(mod.handle);
+#endif
+        return {};
+    }
     if (mod.info == NULL) {
         flog::error("{0} is missing _INFO_ symbol", path);
         mod.handle = NULL;

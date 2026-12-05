@@ -23,6 +23,7 @@
 #include <gui/icons.h>
 #include <gui/style.h>
 #include <gui/menus/theme.h>
+#include <gui/ui_dispatcher.h>
 #include <filesystem>
 
 // Credit to the ImGui android OpenGL3 example for a lot of this code!
@@ -181,7 +182,7 @@ namespace backend {
         case APP_CMD_PAUSE:
             flog::warn("APP_CMD_PAUSE");
             handleImGuiAppFocusChange(false);
-            wasPlayingBeforeSuspend = gui::mainWindow.sdrIsRunning();
+            wasPlayingBeforeSuspend = gui::mainWindow.playbackRequested();
             // Android may kill the process while it is backgrounded. Commit
             // while the radio interface is still alive, then force the config
             // to disk instead of waiting for the auto-save interval.
@@ -211,6 +212,7 @@ namespace backend {
                 doPartialInit();
                 pauseRendering = false;
             }
+            gui::uiDispatcher().setPostingEnabled(_EglDisplay != EGL_NO_DISPLAY);
             exited = false;
             resumeSleepTimer();
             break;
@@ -219,6 +221,7 @@ namespace backend {
             handleImGuiAppFocusChange(false);
             suspendSleepTimer();
             pauseRendering = true;
+            gui::uiDispatcher().setPostingEnabled(false);
             backend::end();
             break;
         case APP_CMD_GAINED_FOCUS:
@@ -830,6 +833,7 @@ namespace backend {
             }
 
             if (_EglDisplay == EGL_NO_DISPLAY) { continue; }
+            gui::uiDispatcher().drain();
 
             if (!pauseRendering && !sleepRenderPaused) {
                 sleepBlackFrameSent = false;
@@ -1189,7 +1193,10 @@ extern "C" {
             flog::warn("android_main called again");
             backend::doPartialInit();
             backend::pauseRendering = false;
+            gui::uiDispatcher().open();
+            gui::uiDispatcher().setPostingEnabled(backend::_EglDisplay != EGL_NO_DISPLAY);
             backend::renderLoop();
+            gui::uiDispatcher().close();
             return;
         }
         backend::initialized = true;

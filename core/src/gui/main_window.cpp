@@ -3,7 +3,6 @@
 #include "imgui.h"
 #include <imgui_internal.h>
 #include <stdio.h>
-#include <thread>
 #include <complex>
 #include <gui/widgets/waterfall.h>
 #include <gui/widgets/frequency_select.h>
@@ -33,8 +32,10 @@
 #include <gui/colormaps.h>
 #include <gui/widgets/snr_meter.h>
 #include <gui/tuner.h>
+#include <gui/ui_dispatcher.h>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace {
     void invalidateChildLayoutCache(ImGuiWindow* parent, const char* childName) {
@@ -57,7 +58,6 @@ namespace {
 }
 
 void MainWindow::init() {
-    uiThread = std::this_thread::get_id();
     LoadingScreen::show("Initializing UI");
     gui::waterfall.init();
     gui::waterfall.setRawFFTSize(fftSize);
@@ -389,7 +389,7 @@ static void pumpSpectrumFrames() {
         int size = provider->binCount();
         if (size <= 0) { size = (int)frame.bins.size(); }
         if (size <= 0) { continue; }
-        // setRawFFTSize() reallocates the history: only on a real change.
+        // A bin-count change invalidates history from the prior FFT size.
         if (size != gui::waterfall.getRawFFTSize()) { gui::waterfall.setRawFFTSize(size); }
 
         const double span = gui::waterfall.getBandwidth();
@@ -446,12 +446,6 @@ void MainWindow::vfoAddedHandler(VFOManager::VFO* vfo, void* ctx) {
 
 void MainWindow::draw() {
     ImGui::Begin("Main", NULL, WINDOW_FLAGS);
-    std::deque<std::function<void()>> actions;
-    {
-        std::lock_guard lock(uiActionsMtx);
-        actions.swap(uiActions);
-    }
-    for (auto& action : actions) { action(); }
     ImVec4 textCol = ImGui::GetStyleColorVec4(ImGuiCol_Text);
 
     // On a scale change, child windows still carry the previous
@@ -595,9 +589,10 @@ void MainWindow::draw() {
 
     ImGui::SameLine();
 
-    bool tmpPlaySate = playing;
-    if (playButtonLocked && !tmpPlaySate) { style::beginDisabled(); }
-    if (playing) {
+    const bool canStop = playbackRequested();
+    const bool playDisabled = playButtonLocked && !canStop;
+    if (playDisabled) { style::beginDisabled(); }
+    if (canStop) {
         ImGui::PushID(ImGui::GetID("sdrpp_stop_btn"));
         if (ImGui::ImageButton(icons::STOP, btnSize, ImVec2(0, 0), ImVec2(1, 1), toolbarButtonPadding, ImVec4(0, 0, 0, 0), textCol) || ImGui::IsKeyPressed(ImGuiKey_End, false)) {
             setPlayState(false);
@@ -611,7 +606,7 @@ void MainWindow::draw() {
         }
         ImGui::PopID();
     }
-    if (playButtonLocked && !tmpPlaySate) { style::endDisabled(); }
+    if (playDisabled) { style::endDisabled(); }
 
     // Handle auto-start
     if (autostart) {
@@ -909,6 +904,17 @@ void MainWindow::draw() {
         if (ImGui::CollapsingHeader("Debug")) {
             ImGui::Text("Frame time: %.3f ms/frame", ImGui::GetIO().DeltaTime * 1000.0f);
             ImGui::Text("Framerate: %.1f FPS", ImGui::GetIO().Framerate);
+            if (auto queue = gui::uiDispatcher().diagnostics()) {
+                using Milliseconds = std::chrono::duration<double, std::milli>;
+                ImGui::Text("UI queue: %zu pending, %zu peak, %.2f ms oldest",
+                            queue->pending, queue->highWaterMark, Milliseconds(queue->oldestQueuedAge).count());
+                ImGui::Text("UI work: %.2f ms last pump, %.2f ms peak task, %.2f ms peak wait",
+                            Milliseconds(queue->lastDrain).count(), Milliseconds(queue->maxTask).count(),
+                            Milliseconds(queue->maxQueueDelay).count());
+                ImGui::Text("UI tasks: %llu rejected, %llu failed, %llu budget yields",
+                            (unsigned long long)queue->rejected, (unsigned long long)queue->failed,
+                            (unsigned long long)queue->budgetYields);
+            }
             ImGui::Text("Center Frequency: %.0f Hz", gui::waterfall.getCenterFrequency());
             ImGui::Text("Source name: %s", sourceName.c_str());
             ImGui::Checkbox("Show demo window", &demoWindow);
@@ -1062,7 +1068,7 @@ void MainWindow::draw() {
     }
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopupModal("Exit##sdrpp_exit_confirm", NULL, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextUnformatted(playing ? "Stop the radio and exit the application?" : "Exit the application?");
+        ImGui::TextUnformatted(playbackRequested() ? "Stop the radio and exit the application?" : "Exit the application?");
         ImGui::Spacing();
         ImVec2 exitBtnSize(style::dp(120.0f), 0.0f);
         if (ImGui::Button("Cancel##sdrpp_exit_cancel", exitBtnSize)) {
@@ -1083,7 +1089,24 @@ void MainWindow::draw() {
     // the menu column does.
     remote::drawBrowser();
 
+    const ImVec2 statusPosition(ImGui::GetWindowPos().x + ImGui::GetWindowWidth() * 0.5f,
+                                ImGui::GetWindowPos().y + rowTop + style::topBarRowHeight() + style::dp(8));
+    const float statusWidth = std::clamp(ImGui::GetWindowWidth() - style::dp(32), 1.0f, style::dp(420));
     ImGui::End();
+
+    if (playbackPending || (!playbackFailure.empty() && std::chrono::steady_clock::now() < playbackFailureUntil)) {
+        ImGui::SetNextWindowPos(statusPosition, ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+        ImGui::SetNextWindowBgAlpha(0.92f);
+        constexpr auto flags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDecoration |
+                               ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoInputs |
+                               ImGuiWindowFlags_NoFocusOnAppearing;
+        if (ImGui::Begin("##playback_status", nullptr, flags)) {
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + statusWidth);
+            ImGui::TextUnformatted(playbackPending ? "Starting..." : playbackFailure.c_str());
+            ImGui::PopTextWrapPos();
+        }
+        ImGui::End();
+    }
 
     if (showCredits) {
         showCredits = credits::show();
@@ -1255,33 +1278,62 @@ void MainWindow::drawWaterfallControls(ImGui::WaterfallVFO* vfo, const ImVec4& t
 }
 
 void MainWindow::runOnUiThread(std::function<void()> action) {
-    if (std::this_thread::get_id() == uiThread) {
+    auto& dispatcher = gui::uiDispatcher();
+    if (dispatcher.isUiThread()) {
         action();
-        return;
     }
-    std::lock_guard lock(uiActionsMtx);
-    uiActions.push_back(std::move(action));
+    else if (!dispatcher.post(std::move(action))) {
+        flog::warn("UI task rejected");
+    }
 }
 
 void MainWindow::setPlayState(bool _playing) {
-    if (std::this_thread::get_id() != uiThread) {
+    if (!gui::uiDispatcher().isUiThread()) {
         runOnUiThread([this, _playing] { setPlayState(_playing); });
         return;
     }
-    if (_playing == playing) { return; }
+    if (_playing == playbackRequested()) { return; }
     if (_playing) {
+        playbackFailure.clear();
         sigpath::iqFrontEnd.flushInputBuffer();
         sigpath::sourceManager.start();
         sigpath::sourceManager.tune(gui::waterfall.getCenterFrequency());
-        playing = true;
-        onPlayStateChange.emit(true);
+        if (!playbackPending) {
+            playing = true;
+            onPlayStateChange.emit(true);
+        }
     }
     else {
-        playing = false;
-        onPlayStateChange.emit(false);
+        playbackPending = false;
+        if (playing.exchange(false)) { onPlayStateChange.emit(false); }
         sigpath::sourceManager.stop();
         sigpath::iqFrontEnd.flushInputBuffer();
     }
+}
+
+bool MainWindow::playbackRequested() const {
+    return playing || playbackPending;
+}
+
+void MainWindow::deferPlaybackStart() {
+    playbackPending = true;
+}
+
+void MainWindow::confirmPlaybackStarted() {
+    if (!playbackPending) { return; }
+    playbackPending = false;
+    playing = true;
+    onPlayStateChange.emit(true);
+}
+
+void MainWindow::reportPlaybackFailure(std::string reason) {
+    setPlayState(false);
+    playbackFailure = std::move(reason);
+    playbackFailureUntil = std::chrono::steady_clock::now() + std::chrono::seconds(6);
+}
+
+void MainWindow::clearPlaybackFailure() {
+    playbackFailure.clear();
 }
 
 void MainWindow::setViewBandwidthSlider(float bandwidth) {

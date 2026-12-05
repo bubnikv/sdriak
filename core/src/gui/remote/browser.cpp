@@ -937,7 +937,7 @@ namespace remote {
         if (!sigpath::remoteRegistry.unavailableReason(entry).empty()) { return false; }
         if (handler->connectBlockedReason && !handler->connectBlockedReason().empty()) { return false; }
         sigpath::remoteRegistry.cancelProbe();
-        if (gui::mainWindow.isPlaying()) { gui::mainWindow.setPlayState(false); }
+        if (gui::mainWindow.playbackRequested()) { gui::mainWindow.setPlayState(false); }
         if (sourcemenu::selectedSourceName() != handler->sourceName) {
             sourcemenu::selectSource(handler->sourceName);
             core::configManager.edit().set("source", handler->sourceName);

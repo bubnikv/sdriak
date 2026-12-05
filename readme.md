@@ -48,6 +48,8 @@ Download the latest version from the [Releases page](https://github.com/bubnikv/
 * **macOS:** extract the Apple Silicon (`arm`) or Intel `.zip`.
 * **Android:** install from [Google Play](https://play.google.com/store/apps/details?id=org.ok1iak.sdrpp) or use an `.apk` from the Releases page.
 
+When upgrading, install the application, core library, and bundled modules together. Rebuild any third-party modules against the matching SDRIAK headers.
+
 ## Building
 
 All third-party libraries are built from source by the CMake project in [deps](deps/CMakeLists.txt). See [doc/build-windows.md](doc/build-windows.md) for Windows, and the [CI workflows](.github/workflows) for the exact steps on every platform.

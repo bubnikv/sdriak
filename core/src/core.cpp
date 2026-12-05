@@ -26,6 +26,7 @@
 #include <gui/gui.h>
 #include <signal_path/signal_path.h>
 #include <gui/remote/browser.h>
+#include <gui/ui_dispatcher.h>
 
 #ifdef _WIN32
 #include <Windows.h>
@@ -576,16 +577,19 @@ int sdrpp_main(int argc, char* argv[]) {
     flog::info("Loading band plans color table");
     bandplan::loadColorTable(bandColors);
 
+    gui::uiDispatcher().open();
     gui::mainWindow.init();
 
     flog::info("Ready.");
 
     // Run render loop (TODO: CHECK RETURN VALUE)
     backend::renderLoop();
+    gui::uiDispatcher().close();
 
     bool coreConfigSaved = true;
 
-    // On android, none of this shutdown should happen due to the way the UI works
+    // On Android the activity can restart the render loop in the same process.
+    // The modules and libcurl stay initialized across that restart.
 #ifndef __ANDROID__
     // The render loop has ended but modules are still alive, so the selected
     // radio mode can still be sampled for the active band's stack.
@@ -622,9 +626,8 @@ int sdrpp_main(int argc, char* argv[]) {
     sigpath::iqFrontEnd.stop();
 
     coreConfigSaved = core::configManager.shutdown();
-#endif
-
     curl::cleanup();
+#endif
 
     if (coreConfigSaved) {
         flog::info("Exiting successfully");

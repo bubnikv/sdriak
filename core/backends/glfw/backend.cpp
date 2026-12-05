@@ -8,6 +8,7 @@
 #include <utils/opengl_include_code.h>
 #include <version.h>
 #include <core.h>
+#include <gui/ui_dispatcher.h>
 // Desktop integration that applies to every Unix-like platform driving GLFW's
 // X11/Wayland backends, as opposed to macOS (bundle ICNS) and Windows (ICO
 // resource), which identify the application through packaging metadata instead.
@@ -251,6 +252,7 @@ namespace backend {
             glfwPollEvents();
 
             common::applyPendingScaleChanges(scaleState, scaleState.detectedContentScale, false);
+            gui::uiDispatcher().drain();
 
             beginFrame();
             

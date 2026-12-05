@@ -1,0 +1,102 @@
+#pragma once
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <mutex>
+#include <optional>
+#include <thread>
+
+namespace gui {
+    // Hands short UI state changes from workers to the app thread. Tasks run
+    // between frames and may rely on UI thread affinity. Widget drawing needs
+    // its own frame callback. Capture values or check the lifetime of owners
+    // that may be destroyed before a queued task runs.
+    class UiDispatcher {
+    public:
+        using Clock = std::chrono::steady_clock;
+        using Task = std::function<void()>;
+        using Now = Clock::time_point (*)();
+        static constexpr std::size_t kMaxPendingTasks = 1024;
+        static constexpr auto kDefaultBudget = std::chrono::milliseconds(1);
+        // Rejections and task failures each log at most once per interval.
+        static constexpr auto kLogInterval = std::chrono::seconds(1);
+
+        struct Diagnostics {
+            std::size_t pending = 0;
+            std::size_t highWaterMark = 0;
+            uint64_t rejected = 0;
+            uint64_t discarded = 0;
+            uint64_t completed = 0;
+            uint64_t failed = 0;
+            // Failures written to the log. The rest are summarized in the next line.
+            uint64_t loggedFailures = 0;
+            uint64_t budgetYields = 0;
+            Clock::duration oldestQueuedAge{};
+            Clock::duration maxQueueDelay{};
+            Clock::duration lastDrain{};
+            Clock::duration maxDrain{};
+            Clock::duration lastTask{};
+            Clock::duration maxTask{};
+        };
+
+        UiDispatcher() = default;
+        explicit UiDispatcher(Now now) : m_now(now) {}
+
+        // Called by the app thread at the start of its UI lifetime.
+        void open();
+        bool isUiThread() const;
+        // The UI owner can reject new posts temporarily while its rendering
+        // context is unavailable. Already queued tasks keep their FIFO order.
+        void setPostingEnabled(bool enabled);
+        // Changes when the app opens or closes the dispatcher.
+        uint64_t generation() const { return m_generation.load(std::memory_order_relaxed); }
+
+        // Any thread. Always queues in FIFO order. False means the task was
+        // rejected because the dispatcher is closed, full, the task is empty,
+        // or its expected UI generation has ended.
+        [[nodiscard]] bool post(Task task, std::optional<uint64_t> expectedGeneration = std::nullopt);
+
+        // Called by the app loop. Work posted during this batch waits for the
+        // next pass. The deadline is checked before starting each task. Tasks
+        // and their destructors run outside the lock and must return promptly.
+        void drain(std::size_t maxTasks = 256, Clock::duration budget = kDefaultBudget);
+
+        // App thread. Returns no sample if producers currently hold the lock.
+        std::optional<Diagnostics> diagnostics() const;
+
+        // Called by the app thread before UI teardown. Discards pending work
+        // and stops accepting tasks until opened on the next UI lifetime.
+        void close();
+
+    private:
+        enum class Rejection { EmptyTask, PostingDisabled, QueueFull, StaleGeneration, Count, None };
+
+        struct Entry {
+            Task task;
+            Clock::time_point queuedAt;
+        };
+
+        void reportFailure(const char* reason);
+
+        Now m_now = &Clock::now;
+        mutable std::mutex m_mutex;
+        std::thread::id m_uiThread;
+        bool m_postingEnabled = false;
+        std::atomic<uint64_t> m_generation{0};
+        std::deque<Entry> m_tasks;
+        std::array<std::optional<Clock::time_point>, static_cast<std::size_t>(Rejection::Count)> m_nextRejectionLog{};
+        // Queue counters are protected by m_mutex. Execution counters are
+        // read and written only by the app thread.
+        Diagnostics m_diagnostics;
+        std::optional<Clock::time_point> m_nextFailureLog;
+        uint64_t m_unloggedFailures = 0;
+    };
+
+    // Available to the core and source modules. Closed in headless mode.
+    UiDispatcher& uiDispatcher();
+}

@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <string>
 #include <map>
 #include <json.hpp>
@@ -36,6 +37,9 @@
 
 class ModuleManager {
 public:
+    // Bump when changing core layouts or symbols consumed by modules.
+    static constexpr std::uint32_t ABI = 1;
+
     struct ModuleInfo_t {
         const char* name;
         const char* description;
@@ -107,4 +111,6 @@ public:
     std::map<std::string, ModuleManager::Instance_t> instances;
 };
 
-#define SDRPP_MOD_INFO MOD_EXPORT const ModuleManager::ModuleInfo_t _INFO_
+#define SDRPP_MOD_INFO \
+    MOD_EXPORT const std::uint32_t _SDRIAK_MODULE_ABI_ = ModuleManager::ABI; \
+    MOD_EXPORT const ModuleManager::ModuleInfo_t _INFO_

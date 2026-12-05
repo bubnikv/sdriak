@@ -61,3 +61,14 @@ bool ModuleComManager::callInterface(std::string name, int code, void* in, void*
     iface.handler(code, in, out, iface.ctx);
     return true;
 }
+
+ModuleComManager::TryCall ModuleComManager::tryCallInterface(const std::string& name, const std::string& moduleName,
+                                                            int code, void* in, void* out) {
+    std::unique_lock lock(mtx, std::try_to_lock);
+    if (!lock) { return TryCall::Busy; }
+    const auto it = interfaces.find(name);
+    if (it == interfaces.end() || it->second.moduleName != moduleName) { return TryCall::Missing; }
+    const auto iface = it->second;
+    iface.handler(code, in, out, iface.ctx);
+    return TryCall::Called;
+}

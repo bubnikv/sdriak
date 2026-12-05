@@ -7,9 +7,8 @@
 #include <utils/event.h>
 #include <mutex>
 #include <atomic>
-#include <deque>
+#include <chrono>
 #include <functional>
-#include <thread>
 #include <gui/tuner.h>
 #include <gui/waterfall_autorange.h>
 #include <signal_path/server_zoom.h>
@@ -40,6 +39,14 @@ public:
     void setVFO(double freq);
 
     void setPlayState(bool _playing);
+    // Called on the UI thread by sources that start asynchronously. Defer
+    // during startHandler, then confirm or fail the still-current request.
+    void deferPlaybackStart();
+    void confirmPlaybackStarted();
+    void reportPlaybackFailure(std::string reason);
+    void clearPlaybackFailure();
+    bool playbackRequested() const;
+    // Runs inline on the UI thread. Workers can post directly to gui::uiDispatcher().
     void runOnUiThread(std::function<void()> action);
     bool isPlaying();
 
@@ -96,9 +103,6 @@ private:
     float bw = 8000000;
     float wheelAccum = 0.0f;
     std::atomic<bool> playing{false};
-    std::thread::id uiThread;
-    std::mutex uiActionsMtx;
-    std::deque<std::function<void()>> uiActions;
     bool showCredits = false;
     std::string audioStreamName = "";
     std::string sourceName = "";
@@ -125,4 +129,7 @@ private:
     bool autostart = false;
 
     EventHandler<VFOManager::VFO*> vfoCreatedHandler;
+    bool playbackPending = false;
+    std::string playbackFailure;
+    std::chrono::steady_clock::time_point playbackFailureUntil;
 };
