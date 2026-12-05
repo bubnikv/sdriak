@@ -171,13 +171,13 @@ namespace ubersdr {
         }
     }
 
-    void UberSDRClient::tune(double freqHz, const std::string& mode) {
-        if (!m_connected.load()) { return; }
+    bool UberSDRClient::tune(double freqHz, const std::string& mode) {
+        if (!m_connected.load()) { return false; }
         nlohmann::json j;
         j["type"] = "tune";
         j["frequency"] = (int64_t)std::llround(freqHz);
         j["mode"] = mode;
-        m_ws.queueString(j.dump(), "tune");
+        return m_ws.queueString(j.dump(), "tune");
     }
 
     void UberSDRClient::requestStatus() {
@@ -329,22 +329,22 @@ namespace ubersdr {
         }
     }
 
-    void UberSpectrumClient::zoom(double freqHz, double binBandwidth) {
-        if (!m_connected.load()) { return; }
+    bool UberSpectrumClient::zoom(double freqHz, double binBandwidth) {
+        if (!m_connected.load()) { return false; }
         nlohmann::json j;
         j["type"] = "zoom";
         j["frequency"] = (int64_t)std::llround(freqHz);
         j["binBandwidth"] = binBandwidth;
-        m_ws.queueString(j.dump(), "zoom");
+        return m_ws.queueString(j.dump(), "zoom");
     }
 
-    void UberSpectrumClient::pan(double freqHz, double binBandwidth) {
-        if (!m_connected.load()) { return; }
+    bool UberSpectrumClient::pan(double freqHz, double binBandwidth) {
+        if (!m_connected.load()) { return false; }
         nlohmann::json j;
         j["type"] = "pan";
         j["frequency"] = (int64_t)std::llround(freqHz);
         j["binBandwidth"] = binBandwidth;
-        m_ws.queueString(j.dump(), "pan");
+        return m_ws.queueString(j.dump(), "pan");
     }
 
     void UberSpectrumClient::onBinary(const std::string& msg) {

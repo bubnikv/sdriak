@@ -68,8 +68,8 @@ namespace ubersdr {
         bool connected() const { return m_connected.load(); }
         const std::string& sessionId() const { return m_sessionId; }
 
-        // Any thread; answered by a status echo. Dropped while not connected.
-        void tune(double freqHz, const std::string& mode);
+        // Any thread; true when queued. The receiver answers with a status echo.
+        bool tune(double freqHz, const std::string& mode);
         void requestStatus();
 
         // Network thread. onIQ gets complex samples scaled to +-1.
@@ -137,11 +137,11 @@ namespace ubersdr {
         void stop();
         bool connected() const { return m_connected.load(); }
 
-        // Any thread; dropped while not connected. The server clamps the view
+        // Any thread; true when queued. The server clamps the view
         // to its range, and may not answer at all near 0 Hz: never wait on a
         // reply.
-        void zoom(double freqHz, double binBandwidth);
-        void pan(double freqHz, double binBandwidth);
+        bool zoom(double freqHz, double binBandwidth);
+        bool pan(double freqHz, double binBandwidth);
 
         // Network thread.
         std::function<void(const Frame&)> onFrame = [](const Frame&) {};
