@@ -1,19 +1,20 @@
 #include <rfspace_client.h>
 #include <imgui.h>
 #include <utils/flog.h>
+#include <utils/first_iq_timeout.h>
 #include <module.h>
 #include <gui/gui.h>
 #include <signal_path/signal_path.h>
 #include <core.h>
-#include <gui/style.h>
 #include <config.h>
-#include <gui/widgets/stepped_slider.h>
 #include <utils/optionlist.h>
 #include <gui/smgui.h>
 #include <gui/remote/recent.h>
 #include <gui/remote/tcp_probe.h>
-#include <atomic>
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <cstring>
 
 #define CONCAT(a, b) ((std::string(a) + b).c_str())
 
@@ -39,17 +40,18 @@ public:
         handler.startHandler = start;
         handler.stopHandler = stop;
         handler.tuneHandler = tune;
-        handler.stream = &stream;
+        handler.uiTickHandler = uiTick;
+        handler.stream = stream.get();
 
         // Load config
         {
             auto configAccess = config.read();
             std::string hostStr;
-            if (configAccess.tryGet("hostname", hostStr)) { strcpy(hostname, hostStr.c_str()); }
+            if (configAccess.tryGet("hostname", hostStr)) { std::snprintf(hostname, sizeof hostname, "%s", hostStr.c_str()); }
             configAccess.tryGet("port", port);
         }
 
-        sigpath::sourceManager.registerSource("RFspace", &handler);
+        sigpath::sourceManager.registerSource("RFspace", &handler, serverTick);
 
         // The remote browser runs in the GUI only.
         if (!core::args["server"].b()) {
@@ -66,7 +68,7 @@ public:
     }
 
     ~RFSpaceSourceModule() {
-        stop(this);
+        retireSession();
         if (!core::args["server"].b()) { sigpath::remoteRegistry.unregisterHandler(remote::RemoteKind::NetSDR); }
         sigpath::sourceManager.unregisterSource("RFspace");
     }
@@ -86,24 +88,23 @@ public:
     }
 
 private:
-    // Connect with the host/port the menu holds, as its Connect button.
-    void connectNow() {
+    void connectNow(bool playAfterConnect = false) {
+        retireSession();
+        if (playAfterConnect) { playback = Playback::Starting; }
+        updatePlayButton();
+        connectionError.clear();
+        if (!core::args["server"].b()) { gui::mainWindow.clearPlaybackFailure(); }
         try {
-            if (client) { client.reset(); }
-            client = rfspace::connect(hostname, port, &stream);
-            deviceInit();
-            if (!core::args["server"].b()) {
-                remote::recordRecent(remote::manualEntry(remote::RemoteKind::NetSDR, remote::RemoteTarget{ "tcp", hostname, port, "" }));
-            }
+            if (port <= 0 || port > 65535) { throw std::runtime_error("Port must be between 1 and 65535"); }
+            session = rfspace::Client::openSession(hostname, static_cast<uint16_t>(port), stream);
         }
         catch (const std::exception& e) {
-            flog::error("Could not connect to SDR: {}", e.what());
+            connectionError = e.what();
         }
     }
 
     // The remote browser's Connect: the browser has selected this source.
     void connectRemote(const remote::RemoteEntry& entry) {
-        if (client && client->isOpen()) { client->close(); }
         std::snprintf(hostname, sizeof hostname, "%s", entry.target.host.c_str());
         port = entry.target.port;
         {
@@ -114,98 +115,186 @@ private:
         connectNow();
     }
 
-    std::string getBandwdithScaled(double bw) {
-        char buf[1024];
+    static std::string formatSampleRate(double bw) {
+        char buf[48];
         if (bw >= 1000000.0) {
-            sprintf(buf, "%.1lfMHz", bw / 1000000.0);
+            std::snprintf(buf, sizeof buf, "%.1fMHz", bw / 1000000.0);
         }
         else if (bw >= 1000.0) {
-            sprintf(buf, "%.1lfKHz", bw / 1000.0);
+            std::snprintf(buf, sizeof buf, "%.1fKHz", bw / 1000.0);
         }
         else {
-            sprintf(buf, "%.1lfHz", bw);
+            std::snprintf(buf, sizeof buf, "%.1fHz", bw);
         }
         return std::string(buf);
     }
 
+    static float clampGain(float gain) {
+        return std::isfinite(gain) ? std::clamp(gain, -30.0f, 0.0f) : 0.0f;
+    }
+
     static void menuSelected(void* ctx) {
-        RFSpaceSourceModule* _this = (RFSpaceSourceModule*)ctx;
-        core::setInputSampleRate(_this->sampleRate);
-        gui::mainWindow.playButtonLocked = !(_this->client && _this->client->isOpen());
-        flog::info("RFSpaceSourceModule '{0}': Menu Select!", _this->name);
+        auto& source = *static_cast<RFSpaceSourceModule*>(ctx);
+        core::setInputSampleRate(source.sampleRate);
+        source.updatePlayButton();
     }
 
     static void menuDeselected(void* ctx) {
-        RFSpaceSourceModule* _this = (RFSpaceSourceModule*)ctx;
-        gui::mainWindow.playButtonLocked = false;
-        flog::info("RFSpaceSourceModule '{0}': Menu Deselect!", _this->name);
+        auto& source = *static_cast<RFSpaceSourceModule*>(ctx);
+        source.stopPlayback();
+        // Keep an established idle connection across source changes. An
+        // in-flight admission belongs to the selection that requested it.
+        if (!source.client) { source.retireSession(); }
+        if (!core::args["server"].b()) { gui::mainWindow.playButtonLocked = false; }
     }
 
     static void start(void* ctx) {
-        RFSpaceSourceModule* _this = (RFSpaceSourceModule*)ctx;
-        if (_this->running) { return; }
-
-        // TODO: Set configuration here
-        if (_this->client) { _this->client->start(rfspace::RFSPACE_SAMP_FORMAT_COMPLEX, rfspace::RFSPACE_SAMP_FORMAT_16BIT); }
-
-        _this->running = true;
-        flog::info("RFSpaceSourceModule '{0}': Start!", _this->name);
+        auto& source = *static_cast<RFSpaceSourceModule*>(ctx);
+        if (source.playbackRequested()) { return; }
+        if (!core::args["server"].b()) { gui::mainWindow.deferPlaybackStart(); }
+        source.playback = Playback::Starting;
+        if (!source.session) { source.connectNow(true); }
     }
 
     static void stop(void* ctx) {
-        RFSpaceSourceModule* _this = (RFSpaceSourceModule*)ctx;
-        if (!_this->running) { return; }
-
-        if (_this->client) { _this->client->stop(); }
-
-        _this->running = false;
-        flog::info("RFSpaceSourceModule '{0}': Stop!", _this->name);
+        static_cast<RFSpaceSourceModule*>(ctx)->stopPlayback();
     }
 
     static void tune(double freq, void* ctx) {
-        RFSpaceSourceModule* _this = (RFSpaceSourceModule*)ctx;
-        if (_this->running && _this->client) {
-            _this->client->setFrequency(freq);
+        auto& source = *static_cast<RFSpaceSourceModule*>(ctx);
+        source.freq = freq;
+        if (source.client && source.run != 0) { source.client->setFrequency(freq); }
+    }
+
+    static void uiTick(void* ctx) {
+        static_cast<RFSpaceSourceModule*>(ctx)->serviceSession();
+    }
+
+    static SourceManager::ServerUpdate serverTick(void* ctx) {
+        auto& source = *static_cast<RFSpaceSourceModule*>(ctx);
+        const bool hadSession = bool(source.session);
+        const bool wasConnected = source.client != nullptr;
+        if (!source.serviceSession()) { return {source.connectionError}; }
+        return {{}, hadSession != bool(source.session) || wasConnected != (source.client != nullptr)};
+    }
+
+    bool playbackRequested() const { return playback != Playback::Idle; }
+
+    void updatePlayButton() {
+        if (!core::args["server"].b()) { gui::mainWindow.playButtonLocked = !client && !playbackRequested(); }
+    }
+
+    void retireSession() {
+        playback = Playback::Idle;
+        run = 0;
+        client = nullptr;
+        session.reset();
+    }
+
+    void stopPlayback() {
+        if (!playbackRequested()) { return; }
+        if (!client) {
+            retireSession();
+            updatePlayButton();
+            return;
         }
-        _this->freq = freq;
-        flog::info("RFSpaceSourceModule '{0}': Tune: {1}!", _this->name, freq);
+        playback = Playback::Idle;
+        run = 0;
+        client->stop();
+    }
+
+    bool failSession(std::string reason) {
+        const bool wasPlaying = playbackRequested();
+        retireSession();
+        updatePlayButton();
+        connectionError = std::move(reason);
+        flog::warn("RFSpace: {}", connectionError);
+        if (wasPlaying && !core::args["server"].b()) { gui::mainWindow.reportPlaybackFailure(connectionError); }
+        return !wasPlaying;
+    }
+
+    bool serviceSession() {
+        // This mailbox is serviced by the selected-source tick, including
+        // when the menu is hidden or the owner is the headless server.
+        if (!session) {
+            return playbackRequested() ? failSession(connectionError) : true;
+        }
+        if (const auto* error = session->error()) { return failSession(*error); }
+        const bool connecting = client == nullptr;
+        if (connecting) {
+            client = session->client();
+            if (!client) { return true; }
+        }
+        if (const auto* reason = client->failureReason()) { return failSession(reason); }
+        if (connecting) {
+            deviceInit();
+            updatePlayButton();
+            if (!core::args["server"].b()) {
+                remote::recordRecent(remote::manualEntry(remote::RemoteKind::NetSDR, { "tcp", hostname, port, "" }));
+            }
+        }
+
+        if (playback == Playback::Starting) {
+            client->setFrequency(freq);
+            run = client->start();
+            firstIqDeadline = Clock::now() + sources::kFirstIqTimeout;
+            playback = Playback::WaitingForIq;
+        }
+        if (playback == Playback::WaitingForIq) {
+            if (client->receivedIq(run)) {
+                playback = Playback::Streaming;
+                if (!core::args["server"].b()) { gui::mainWindow.confirmPlaybackStarted(); }
+            }
+            else if (Clock::now() >= firstIqDeadline) { return failSession("RFSpace did not send IQ samples"); }
+        }
+        return true;
     }
 
     static void menuHandler(void* ctx) {
         RFSpaceSourceModule* _this = (RFSpaceSourceModule*)ctx;
 
-        bool connected = (_this->client && _this->client->isOpen());
-        gui::mainWindow.playButtonLocked = !connected;
-
-        if (connected) { SmGui::BeginDisabled(); }
-        if (SmGui::InputText(CONCAT("##_rfspace_srv_host_", _this->name), _this->hostname, 1023)) {
-            config.edit().set("hostname", _this->hostname);
+        const bool connecting = _this->session && !_this->client;
+        const bool connected = _this->client != nullptr;
+        const bool playing = _this->playbackRequested();
+        const bool lockTarget = connected || connecting || playing;
+        // SmGui still evaluates incoming headless actions for disabled items.
+        char host[sizeof _this->hostname];
+        std::memcpy(host, _this->hostname, sizeof host);
+        int port = _this->port;
+        if (lockTarget) { SmGui::BeginDisabled(); }
+        if (SmGui::InputText(CONCAT("##_rfspace_srv_host_", _this->name), host, sizeof host) && !lockTarget) {
+            std::memcpy(_this->hostname, host, sizeof host);
+            config.edit().set("hostname", host);
         }
         SmGui::SameLine();
         SmGui::FillWidth();
-        if (SmGui::InputInt(CONCAT("##_rfspace_srv_port_", _this->name), &_this->port, 0, 0)) {
-            config.edit().set("port", _this->port);
+        if (SmGui::InputInt(CONCAT("##_rfspace_srv_port_", _this->name), &port, 0, 0) && !lockTarget) {
+            _this->port = port;
+            config.edit().set("port", port);
         }
-        if (connected) { SmGui::EndDisabled(); }
+        if (lockTarget) { SmGui::EndDisabled(); }
 
-        if (_this->running) { SmGui::BeginDisabled(); }
+        if (playing) { SmGui::BeginDisabled(); }
         SmGui::FillWidth();
         SmGui::ForceSync();
-        if (!connected && SmGui::Button("Connect##rfspace_source")) {
-            _this->connectNow();
+        if (connected || connecting) {
+            if (SmGui::Button(connected ? "Disconnect##rfspace_source" : "Cancel##rfspace_source") && !playing) {
+                _this->retireSession();
+                _this->updatePlayButton();
+            }
         }
-        else if (connected && SmGui::Button("Disconnect##rfspace_source")) {
-            _this->client->close();
-        }
-        if (_this->running) { SmGui::EndDisabled(); }
+        else if (SmGui::Button("Connect##rfspace_source") && !playing) { _this->connectNow(); }
+        if (playing) { SmGui::EndDisabled(); }
 
+        if (_this->client) {
+            if (playing) { SmGui::BeginDisabled(); }
 
-        if (connected) {
-            if (_this->running) { SmGui::BeginDisabled(); }
-
+            int srId = _this->srId;
             SmGui::LeftLabel("Samplerate");
             SmGui::FillWidth();
-            if (SmGui::Combo("##rfspace_source_samp_rate", &_this->srId, _this->sampleRates.txt)) {
+            if (SmGui::Combo("##rfspace_source_samp_rate", &srId, _this->sampleRates.txt) && !playing
+                && srId >= 0 && srId < _this->sampleRates.size()) {
+                _this->srId = srId;
                 _this->sampleRate = _this->sampleRates[_this->srId];
                 _this->client->setSampleRate(_this->sampleRate);
                 core::setInputSampleRate(_this->sampleRate);
@@ -213,12 +302,15 @@ private:
                 config.edit().section("devices", _this->devConfName).set("sampleRate", _this->sampleRates.key(_this->srId));
             }
 
-            if (_this->running) { SmGui::EndDisabled(); }
+            if (playing) { SmGui::EndDisabled(); }
 
-            if (_this->client->deviceId == rfspace::RFSPACE_DEV_ID_CLOUD_IQ) {
+            if (_this->client->deviceId() == rfspace::RFSPACE_DEV_ID_CLOUD_IQ) {
+                int rfPortId = _this->rfPortId;
                 SmGui::LeftLabel("Antenna Port");
                 SmGui::FillWidth();
-                if (SmGui::Combo("##rfspace_source_rf_port", &_this->rfPortId, _this->rfPorts.txt)) {
+                if (SmGui::Combo("##rfspace_source_rf_port", &rfPortId, _this->rfPorts.txt)
+                    && rfPortId >= 0 && rfPortId < _this->rfPorts.size()) {
+                    _this->rfPortId = rfPortId;
                     _this->client->setPort(_this->rfPorts[_this->rfPortId]);
 
                     config.edit().section("devices", _this->devConfName).set("rfPort", _this->rfPorts.key(_this->rfPortId));
@@ -228,49 +320,45 @@ private:
             SmGui::LeftLabel("Gain");
             SmGui::FillWidth();
             if (SmGui::SliderFloatWithSteps("##rfspace_source_gain", &_this->gain, -30, 0, 10, SmGui::FMT_STR_FLOAT_DB_NO_DECIMAL)) {
+                _this->gain = clampGain(_this->gain);
                 _this->client->setGain(_this->gain);
 
                 config.edit().section("devices", _this->devConfName).set("gain", _this->gain);
             }
 
-            SmGui::Text("Status:");
-            SmGui::SameLine();
-            SmGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), _this->connectedStr.c_str());
         }
-        else {
-            SmGui::Text("Status:");
-            SmGui::SameLine();
-            SmGui::Text("Not connected");
+
+        SmGui::Text("Status:");
+        SmGui::SameLine();
+        if (_this->playback == Playback::Streaming) { SmGui::Text("Streaming"); }
+        else if (_this->playback == Playback::WaitingForIq) { SmGui::Text("Waiting for IQ..."); }
+        else if (_this->client) { SmGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), _this->connectedStr.c_str()); }
+        else if (_this->session) { SmGui::Text("Connecting..."); }
+        else if (!_this->connectionError.empty()) {
+            SmGui::TextColoredF(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "%s", _this->connectionError.c_str());
         }
+        else { SmGui::Text("Not connected"); }
     }
 
     void deviceInit() {
-        // Generate the config name
-        char buf[4096];
-        sprintf(buf, "%s:%05d", hostname, port);
+        // Keep the saved host:port keys, including the port padding.
+        char buf[sizeof hostname + 8];
+        std::snprintf(buf, sizeof buf, "%s:%05d", hostname, port);
         devConfName = buf;
-        sprintf(buf, "Connected (%s:%05d)", hostname, port);
-        connectedStr = buf;
-
-        // Get device name
-        if (deviceNames.find(client->deviceId) != deviceNames.end()) {
-            deviceName = deviceNames[client->deviceId];
-        }
-        else {
-            deviceName = "Unknown";
-        }
+        connectedStr = "Connected (" + devConfName + ")";
+        const bool hasMultiplePorts = client->deviceId() == rfspace::RFSPACE_DEV_ID_CLOUD_IQ;
         
         // Create samplerate list
         auto srs = client->getSamplerates();
         sampleRates.clear();
         for (auto& sr : srs) {
-            sampleRates.define(sr, getBandwdithScaled(sr), sr);
+            sampleRates.define(sr, formatSampleRate(sr), sr);
         }
         
         // Create RF port list
         rfPorts.clear();
         rfPorts.define("Port 1", rfspace::RFSPACE_RF_PORT_1);
-        if (client->deviceId == rfspace::RFSPACE_DEV_ID_CLOUD_IQ) {
+        if (hasMultiplePorts) {
             rfPorts.define("Port 2", rfspace::RFSPACE_RF_PORT_2);
         }
 
@@ -285,7 +373,7 @@ private:
             // before is the whole block.
             dev.ensure("sampleRate", sampleRates.key(0));
             dev.ensure("gain", 0);
-            if (client->deviceId == rfspace::RFSPACE_DEV_ID_CLOUD_IQ) {
+            if (hasMultiplePorts) {
                 dev.ensure("rfPort", rfPorts.key(0));
             }
 
@@ -293,7 +381,9 @@ private:
             if (dev.tryGet("sampleRate", sr) && sampleRates.keyExists(sr)) {
                 srId = sampleRates.keyId(sr);
             }
+            gain = 0;
             dev.tryGet("gain", gain);
+            gain = clampGain(gain);
             std::string port;
             if (dev.tryGet("rfPort", port) && rfPorts.keyExists(port)) {
                 rfPortId = rfPorts.keyId(port);
@@ -306,18 +396,19 @@ private:
         core::setInputSampleRate(sampleRate);
         client->setFrequency(freq);
         client->setGain(gain);
-        if (client->deviceId == rfspace::RFSPACE_DEV_ID_CLOUD_IQ) {
-            client->setPort(rfPorts[rfPortId]);
-        }
-
-        flog::warn("End");
+        client->setPort(rfPorts[rfPortId]);
     }
+
+    using Clock = std::chrono::steady_clock;
+    enum class Playback { Idle, Starting, WaitingForIq, Streaming };
 
     std::string name;
     bool enabled = true;
-    bool running = false;
+    Playback playback = Playback::Idle;
+    uint64_t run = 0;
+    Clock::time_point firstIqDeadline{};
     double sampleRate = 1228800;
-    double freq;
+    double freq = 0;
 
     OptionList<uint32_t, uint32_t> sampleRates;
     int srId = 0;
@@ -327,23 +418,17 @@ private:
 
     float gain = 0;
 
-    char hostname[1024];
+    char hostname[1024] = "192.168.0.111";
     int port = 50000;
     std::string devConfName = "";
     std::string connectedStr = "";
+    std::string connectionError;
 
-    std::string deviceName = "Unknown";
-    std::map<rfspace::DeviceID, std::string> deviceNames = {
-        { rfspace::RFSPACE_DEV_ID_CLOUD_SDR, "CloudSDR" },
-        { rfspace::RFSPACE_DEV_ID_CLOUD_IQ, "CloudIQ" },
-        { rfspace::RFSPACE_DEV_ID_NET_SDR, "NetSDR" },
-        { rfspace::RFSPACE_DEV_ID_SDR_IP, "SDR-IP" }
-    };
-
-    dsp::stream<dsp::complex_t> stream;
+    std::shared_ptr<rfspace::Client::Stream> stream = std::make_shared<rfspace::Client::Stream>();
     SourceManager::SourceHandler handler;
 
-    std::shared_ptr<rfspace::Client> client;
+    std::unique_ptr<rfspace::Client::Session> session;
+    rfspace::Client* client = nullptr;
 };
 
 MOD_EXPORT void _INIT_() {

@@ -2,10 +2,11 @@
 #include <utils/net.h>
 #include <dsp/stream.h>
 #include <dsp/types.h>
+#include <utils/source_session.h>
+#include <deque>
 #include <thread>
 #include <vector>
 #include <mutex>
-#include <chrono>
 
 #define RFSPACE_MAX_SIZE                8192
 // Largest legal message, header included: a data item whose 13-bit length
@@ -62,7 +63,7 @@ namespace rfspace {
         RFSPACE_SAMP_FORMAT_24BIT   = 0x80
     };
 
-    enum DeviceID {
+    enum DeviceID : uint32_t {
         RFSPACE_DEV_ID_CLOUD_SDR    = 0x44534C43,
         RFSPACE_DEV_ID_CLOUD_IQ     = 0x51494C43,
         RFSPACE_DEV_ID_NET_SDR      = 0x53445204,
@@ -107,62 +108,59 @@ namespace rfspace {
 
     class Client {
     public:
-        Client(std::shared_ptr<net::Socket> tcp, std::shared_ptr<net::Socket> udp, dsp::stream<dsp::complex_t>* out);
+        using Stream = dsp::stream<dsp::complex_t>;
+        using Session = SourceSession<Client>;
+
+        static std::unique_ptr<Session> openSession(std::string host, uint16_t port, std::shared_ptr<Stream> output);
         ~Client();
 
-        void sendDummyUDP();
+        DeviceID deviceId() const { return m_deviceId; }
+        std::vector<uint32_t> getSamplerates() const;
+        const char* failureReason() const { return m_error.load(); }
+        bool receivedIq(uint64_t run) const { return run != 0 && m_receivedIqRun.load() == run; }
 
-        int getControlItem(ControlItem item, void* param, int len);
-        void setControlItem(ControlItem item, void* param, int len);
-        void setControlItemWithChanID(ControlItem item, uint8_t chanId, void* param, int len);
-
-        std::vector<uint32_t> getSamplerates();
-
-        void setFrequency(uint64_t freq);
+        void setFrequency(double freq);
         void setPort(RFPort port);
         void setGain(int8_t gain);
         void setSampleRate(uint32_t sampleRate);
-        
-        void start(SampleFormat sampleFormat, SampleDepth sampleDepth);
+        uint64_t start();
         void stop();
 
-        void close();
-        bool isOpen();
-
-        DeviceID deviceId;
-
     private:
-        void tcpWorker();
-        void udpWorker();
-        void heartBeatWorker();
+        struct Command {
+            ControlItem item;
+            uint64_t value;
+            uint64_t run = 0;
+        };
 
-        std::shared_ptr<net::Socket> tcp;
-        std::shared_ptr<net::Socket> udp;
+        Client(std::shared_ptr<net::Socket> tcp, std::shared_ptr<net::Socket> udp, Stream& output,
+               const std::atomic<bool>& cancelled, DeviceID deviceId);
 
-        dsp::stream<dsp::complex_t>* output;
+        void enqueue(ControlItem item, uint64_t value);
+        void enqueueLocked(Command command);
+        void runControl();
+        void runIq();
+        bool closing() const;
+        uint64_t receiveRun(uint64_t previous);
+        void fail(const char* reason);
 
-        uint16_t tcpHeader;
-        uint16_t udpHeader;
+        const std::shared_ptr<net::Socket> m_tcp;
+        const std::shared_ptr<net::Socket> m_udp;
+        Stream& m_output;
+        const std::atomic<bool>& m_cancelled;
+        const DeviceID m_deviceId;
+        std::atomic<bool> m_closing{false};
+        std::atomic<const char*> m_error{nullptr};
+        std::atomic<int> m_blockSize;
+        std::atomic<uint64_t> m_receivedIqRun{0};
 
-        uint8_t* sbuffer = NULL;
-
-        std::thread tcpWorkerThread;
-        std::thread udpWorkerThread;
-
-        std::thread heartBeatThread;
-        std::mutex heartBeatMtx;
-        std::condition_variable heartBeatCnd;
-        volatile bool stopHeartBeat = false;
-
-        bool devIdAvailable = false;
-        std::condition_variable devIdCnd;
-        std::mutex devIdMtx;
-
-        std::mutex bufferMtx;
-        int blockSize = 256;
-        int inBuffer = 0;
+        // Neither worker holds this lock during socket I/O or stream swaps.
+        std::mutex m_mutex;
+        std::deque<Command> m_commands;
+        uint64_t m_nextRun = 0;
+        uint64_t m_requestedRun = 0;
+        uint64_t m_activeRun = 0;
+        std::thread m_controlWorker;
+        std::thread m_iqWorker;
     };
-
-    std::shared_ptr<Client> connect(std::string host, uint16_t port, dsp::stream<dsp::complex_t>* out);
-
 }

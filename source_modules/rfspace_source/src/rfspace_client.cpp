@@ -1,307 +1,317 @@
-#include <rfspace_client.h>
-#include <volk/volk.h>
-#include <cstring>
-#include <utils/flog.h>
+#include "rfspace_client.h"
 
-using namespace std::chrono_literals;
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <volk/volk.h>
 
 namespace rfspace {
-    Client::Client(std::shared_ptr<net::Socket> tcp, std::shared_ptr<net::Socket> udp, dsp::stream<dsp::complex_t>* out) {
-        this->tcp = tcp;
-        this->udp = udp;
-        output = out;
+    namespace {
+        using Clock = std::chrono::steady_clock;
+        using namespace std::chrono_literals;
+        constexpr int kPollMs = 25;
+        constexpr size_t kMaxPendingCommands = 128;
+        constexpr uint64_t kRunComplex16 = RFSPACE_SAMP_FORMAT_COMPLEX | (RFSPACE_STATE_RUN << 8);
+        constexpr uint64_t kIdle = RFSPACE_STATE_IDLE << 8;
 
-        // Allocate buffers
-        sbuffer = new uint8_t[RFSPACE_MAX_SIZE];
+        uint64_t readLE(const uint8_t* data, size_t size) {
+            uint64_t value = 0;
+            for (size_t i = 0; i < size; ++i) { value |= uint64_t(data[i]) << (8 * i); }
+            return value;
+        }
 
-        // Clear write stop of stream just in case
-        output->clearWriteStop();
+        void writeLE(uint8_t* data, size_t size, uint64_t value) {
+            for (size_t i = 0; i < size; ++i) { data[i] = uint8_t(value >> (8 * i)); }
+        }
 
-        // Send UDP packet so that a router opens the port
-        sendDummyUDP();
-
-        // Start workers
-        tcpWorkerThread = std::thread(&Client::tcpWorker, this);
-        udpWorkerThread = std::thread(&Client::udpWorker, this);
-
-        // Get device ID and wait for response
-        getControlItem(RFSPACE_CTRL_ITEM_PROD_ID, NULL, 0);
-        {
-            std::unique_lock<std::mutex> lck(devIdMtx);
-            if (!devIdCnd.wait_for(lck, std::chrono::milliseconds(RFSPACE_TIMEOUT_MS), [=](){ return devIdAvailable; })) {
-                throw std::runtime_error("Could not identify remote device");
+        // The control worker is the only TCP writer. Finish partial writes
+        // before starting the next wire message.
+        void sendControl(net::Socket& socket, ControlItem item, H2TMessageType type,
+                         uint64_t value = 0, size_t length = 0, bool channel = false) {
+            std::array<uint8_t, 10> packet{};
+            const size_t paramOffset = channel ? 5 : 4;
+            const size_t size = paramOffset + length;
+            writeLE(packet.data(), 2, size | (type << 13));
+            writeLE(packet.data() + 2, 2, item);
+            writeLE(packet.data() + paramOffset, length, value);
+            const auto deadline = Clock::now() + 500ms;
+            for (size_t offset = 0; offset < size;) {
+                const int count = socket.send(packet.data() + offset, size - offset);
+                if (count > 0) { offset += count; continue; }
+                if (!socket.isOpen() || Clock::now() >= deadline) {
+                    throw std::runtime_error("Could not send an RFSpace control command");
+                }
+                std::this_thread::sleep_for(2ms);
             }
         }
 
-        // Default configuration
-        stop();
-        setSampleRate(1228800);
-        setFrequency(8830000);
-        setGain(0);
-        setPort(RFSPACE_RF_PORT_1);
+        void sendSetting(net::Socket& socket, ControlItem item, uint64_t value) {
+            const size_t length = item == RFSPACE_CTRL_ITEM_NCO_FREQUENCY ? 5
+                : (item == RFSPACE_CTRL_ITEM_STATE || item == RFSPACE_CTRL_ITEM_IQ_SAMP_RATE ? 4 : 1);
+            sendControl(socket, item, RFSPACE_MSG_TYPE_H2T_SET_CTRL_ITEM, value, length, item != RFSPACE_CTRL_ITEM_STATE);
+        }
 
-        // Start heartbeat
-        heartBeatThread = std::thread(&Client::heartBeatWorker, this);
+        // Keep partial headers and bodies across short polls. A timeout never
+        // discards part of an item or treats it as the next item's header.
+        class ControlReader {
+        public:
+            bool read(net::Socket& socket, int pollMs) {
+                const int count = socket.recv(m_bytes.data() + m_size, m_expected - m_size, false,
+                                              pollMs == 0 ? net::NONBLOCKING : pollMs);
+                if (!socket.isOpen()) { throw std::runtime_error("RFSpace closed the control connection"); }
+                if (count < 0 && pollMs != 0) { throw std::runtime_error("Could not read RFSpace control data"); }
+                if (count > 0) {
+                    if (m_size == 0) { m_deadline = Clock::now() + std::chrono::milliseconds(RFSPACE_TIMEOUT_MS); }
+                    m_size += count;
+                }
+                if (m_size == 2 && m_expected == 2) {
+                    const auto header = readLE(m_bytes.data(), 2);
+                    m_type = uint8_t(header >> 13);
+                    m_expected = header & 0x1FFF;
+                    if (m_expected == 0 && m_type >= RFSPACE_MSG_TYPE_T2H_DATA_ITEM_0) {
+                        m_expected = RFSPACE_MAX_ITEM_SIZE;
+                    }
+                    if (m_expected < 2 || m_expected > m_bytes.size()) {
+                        throw std::runtime_error("Invalid RFSpace control message length");
+                    }
+                }
+                if (m_size != m_expected) {
+                    if (m_size != 0 && Clock::now() >= m_deadline) {
+                        throw std::runtime_error("Incomplete RFSpace control message timed out");
+                    }
+                    return false;
+                }
+                m_messageSize = m_size;
+                m_size = 0;
+                m_expected = 2;
+                return true;
+            }
+
+            bool productId(DeviceID& id) const {
+                if (m_type != RFSPACE_MSG_TYPE_T2H_SET_CTRL_ITEM_RESP || m_messageSize < 8
+                    || readLE(m_bytes.data() + 2, 2) != RFSPACE_CTRL_ITEM_PROD_ID) { return false; }
+                id = static_cast<DeviceID>(readLE(m_bytes.data() + 4, 4));
+                return true;
+            }
+
+        private:
+            std::array<uint8_t, RFSPACE_MAX_ITEM_SIZE> m_bytes;
+            size_t m_size = 0;
+            size_t m_expected = 2;
+            size_t m_messageSize = 0;
+            uint8_t m_type = 0;
+            Clock::time_point m_deadline;
+        };
+
+        DeviceID identify(net::Socket& socket, const std::atomic<bool>& cancelled) {
+            sendControl(socket, RFSPACE_CTRL_ITEM_PROD_ID, RFSPACE_MSG_TYPE_H2T_REQ_CTRL_ITEM);
+            ControlReader reader;
+            const auto deadline = Clock::now() + std::chrono::milliseconds(RFSPACE_TIMEOUT_MS);
+            while (!cancelled && Clock::now() < deadline) {
+                DeviceID id{};
+                if (reader.read(socket, kPollMs) && reader.productId(id)) { return id; }
+            }
+            if (cancelled) { return {}; }
+            throw std::runtime_error("RFSpace did not identify the receiver");
+        }
     }
+
+    Client::Client(std::shared_ptr<net::Socket> tcp, std::shared_ptr<net::Socket> udp, Stream& output,
+                   const std::atomic<bool>& cancelled, DeviceID deviceId)
+        : m_tcp(std::move(tcp)), m_udp(std::move(udp)), m_output(output), m_cancelled(cancelled),
+          m_deviceId(deviceId), m_blockSize(dsp::sourceBlockSize(1228800, output)) {}
 
     Client::~Client() {
-        close();
-        delete[] sbuffer;
-    }
-
-    void Client::sendDummyUDP() {
-        uint8_t dummy = 0x5A;
-        udp->send(&dummy, 1);
-    }
-
-    int Client::getControlItem(ControlItem item, void* param, int len) {
-        // Build packet
-        uint16_t* header = (uint16_t*)&sbuffer[0];
-        uint16_t* item_val = (uint16_t*)&sbuffer[2];
-        *header = 4 | (RFSPACE_MSG_TYPE_H2T_REQ_CTRL_ITEM << 13);
-        *item_val = item;
-
-        // Send packet
-        tcp->send(sbuffer, 4);
-
-        return -1;
-    }
-
-    void Client::setControlItem(ControlItem item, void* param, int len) {
-        // Build packet
-        uint16_t* header = (uint16_t*)&sbuffer[0];
-        uint16_t* item_val = (uint16_t*)&sbuffer[2];
-        *header = (len + 4) | (RFSPACE_MSG_TYPE_H2T_SET_CTRL_ITEM << 13);
-        *item_val = item;
-        memcpy(&sbuffer[4], param, len);
-
-        // Send packet
-        tcp->send(sbuffer, len + 4);
-    }
-
-    void Client::setControlItemWithChanID(ControlItem item, uint8_t chanId, void* param, int len) {
-        // Build packet
-        uint16_t* header = (uint16_t*)&sbuffer[0];
-        uint16_t* item_val = (uint16_t*)&sbuffer[2];
-        uint8_t* chan = &sbuffer[4];
-        *header = (len + 5) | (RFSPACE_MSG_TYPE_H2T_SET_CTRL_ITEM << 13);
-        *item_val = item;
-        *chan = chanId;
-        memcpy(&sbuffer[5], param, len);
-
-        // Send packet
-        tcp->send(sbuffer, len + 5);
-    }
-
-    std::vector<uint32_t> Client::getSamplerates() {
-        std::vector<uint32_t> sr;
-
-        switch (deviceId) {
-        case RFSPACE_DEV_ID_CLOUD_SDR:
-        case RFSPACE_DEV_ID_CLOUD_IQ:
-            for (int n = 122880000 / (4 * 25); n >= 32000; n /= 2) {
-                sr.push_back(n);
-            }
-            break;
-        case RFSPACE_DEV_ID_NET_SDR:
-        case RFSPACE_DEV_ID_SDR_IP:
-        default:
-            for (int n = 80000000 / (4 * 25); n >= 32000; n /= 2) {
-                sr.push_back(n);
-            }
-            break;
+        {
+            std::lock_guard lock(m_mutex);
+            m_closing = true;
+            m_output.stopWriter();
         }
-
-        return sr;
+        if (m_iqWorker.joinable()) { m_iqWorker.join(); }
+        if (m_controlWorker.joinable()) { m_controlWorker.join(); }
     }
 
-    void Client::setFrequency(uint64_t freq) {
-        setControlItemWithChanID(RFSPACE_CTRL_ITEM_NCO_FREQUENCY, 0, &freq, 5);
+    std::vector<uint32_t> Client::getSamplerates() const {
+        std::vector<uint32_t> rates;
+        const auto fastest = m_deviceId == RFSPACE_DEV_ID_CLOUD_SDR || m_deviceId == RFSPACE_DEV_ID_CLOUD_IQ
+            ? 122880000 / (4 * 25) : 80000000 / (4 * 25);
+        for (int rate = fastest; rate >= 32000; rate /= 2) { rates.push_back(rate); }
+        return rates;
+    }
+
+    void Client::enqueue(ControlItem item, uint64_t value) {
+        std::lock_guard lock(m_mutex);
+        enqueueLocked({item, value});
+    }
+
+    void Client::enqueueLocked(Command command) {
+        if (closing()) { return; }
+        if (command.item != RFSPACE_CTRL_ITEM_STATE && !m_commands.empty()
+            && m_commands.back().item == command.item) {
+            m_commands.back() = command;
+        }
+        else if (m_commands.size() < kMaxPendingCommands) {
+            m_commands.push_back(command);
+        }
+        else {
+            fail("RFSpace control queue is full");
+        }
+    }
+
+    void Client::setFrequency(double freq) {
+        constexpr double maxFrequency = (uint64_t{1} << 40) - 1;
+        enqueue(RFSPACE_CTRL_ITEM_NCO_FREQUENCY,
+                std::isfinite(freq) ? uint64_t(std::clamp(freq, 0.0, maxFrequency)) : 0);
     }
 
     void Client::setPort(RFPort port) {
-        uint8_t value = port;
-        setControlItemWithChanID(RFSPACE_CTRL_ITEM_RF_PORT, 0, &value, sizeof(value));
+        enqueue(RFSPACE_CTRL_ITEM_RF_PORT, port);
     }
 
     void Client::setGain(int8_t gain) {
-        setControlItemWithChanID(RFSPACE_CTRL_ITEM_RF_GAIN, 0, &gain, sizeof(gain));
+        enqueue(RFSPACE_CTRL_ITEM_RF_GAIN, static_cast<uint8_t>(gain));
     }
 
-    void Client::setSampleRate(uint32_t sampleRate) {
-        // Acquire the buffer variables
-        std::lock_guard<std::mutex> lck(bufferMtx);
-
-        // Update block size
-        blockSize = dsp::sourceBlockSize(sampleRate, *output);
-
-        // Send samplerate to device
-        setControlItemWithChanID(RFSPACE_CTRL_ITEM_IQ_SAMP_RATE, 0, &sampleRate, sizeof(sampleRate));
+    void Client::setSampleRate(uint32_t rate) {
+        enqueue(RFSPACE_CTRL_ITEM_IQ_SAMP_RATE, rate);
     }
 
-    void Client::start(SampleFormat sampleFormat, SampleDepth sampleDepth) {
-        // Acquire the buffer variables
-        std::lock_guard<std::mutex> lck(bufferMtx);
-        
-        // Reset buffer
-        inBuffer = 0;
-
-        // Start device
-        uint8_t args[4] = { (uint8_t)sampleFormat, (uint8_t)RFSPACE_STATE_RUN, (uint8_t)sampleDepth, 0 };
-        setControlItem(RFSPACE_CTRL_ITEM_STATE, args, sizeof(args));
+    uint64_t Client::start() {
+        std::lock_guard lock(m_mutex);
+        if (m_requestedRun == 0) {
+            m_requestedRun = ++m_nextRun;
+            enqueueLocked({RFSPACE_CTRL_ITEM_STATE, kRunComplex16, m_requestedRun});
+        }
+        return m_requestedRun;
     }
 
     void Client::stop() {
-        uint8_t args[4] = { 0, RFSPACE_STATE_IDLE, 0, 0 };
-        setControlItem(RFSPACE_CTRL_ITEM_STATE, args, sizeof(args));
+        std::lock_guard lock(m_mutex);
+        if (m_requestedRun == 0) { return; }
+        m_requestedRun = m_activeRun = 0;
+        m_output.stopWriter();
+        enqueueLocked({RFSPACE_CTRL_ITEM_STATE, kIdle});
     }
 
-    void Client::close() {
-        // Stop UDP worker
-        output->stopWriter();
-        udp->close();
-        if (udpWorkerThread.joinable()) { udpWorkerThread.join(); }
-        output->clearWriteStop();
-
-        // Stop heartbeat worker
-        stopHeartBeat = true;
-        heartBeatCnd.notify_all();
-        if (heartBeatThread.joinable()) { heartBeatThread.join(); }
-
-        // Stop TCP worker
-        tcp->close();
-        if (tcpWorkerThread.joinable()) { tcpWorkerThread.join(); }
+    bool Client::closing() const {
+        return m_cancelled || m_closing || m_error.load() != nullptr;
     }
 
-    bool Client::isOpen() {
-        return tcp->isOpen() || udp->isOpen();
+    void Client::fail(const char* reason) {
+        const char* expected = nullptr;
+        m_error.compare_exchange_strong(expected, reason);
     }
 
-    void Client::tcpWorker() {
-        // Allocate receive buffer
-        uint8_t* buffer = new uint8_t[RFSPACE_MAX_SIZE];
-
-        // Receive loop
-        while (true) {
-            // Receive header
-            uint16_t header;
-            if (tcp->recv((uint8_t*)&header, sizeof(uint16_t), true) <= 0) { break; }
-
-            // Decode header
-            uint8_t type = header >> 13;
-            int size = header & 0b1111111111111;
-
-            // In the NetSDR protocol a data item with length 0 means 8194
-            // bytes; its 8192-byte payload exactly fills the buffer.
-            if (size == 0 && type >= RFSPACE_MSG_TYPE_T2H_DATA_ITEM_0) { size = RFSPACE_MAX_ITEM_SIZE; }
-
-            // The length comes from the peer and includes the 2-byte header.
-            // Anything shorter is malformed: size - 2 would go negative, and
-            // recv() takes a size_t, so it became a near-unbounded read into
-            // this 8 KB buffer.
-            if (size < 2 || size - 2 > RFSPACE_MAX_SIZE) {
-                flog::error("RFspace: invalid control message length {0}, disconnecting", size);
-                break;
-            }
-            const int payloadSize = size - 2;
-
-            // Receive data. A header-only message has no payload, and a
-            // zero-length recv() would read as a disconnect.
-            if (payloadSize > 0 && tcp->recv(buffer, payloadSize, true, RFSPACE_TIMEOUT_MS) <= 0) { break; }
-
-            // Check for a device ID: a 2-byte control item plus a 4-byte ID.
-            if (payloadSize < 6) { continue; }
-            uint16_t* controlItem = (uint16_t*)&buffer[0];
-            if (type == RFSPACE_MSG_TYPE_T2H_SET_CTRL_ITEM_RESP && *controlItem == RFSPACE_CTRL_ITEM_PROD_ID) {
+    void Client::runControl() {
+        bool running = false;
+        try {
+            ControlReader reader;
+            auto nextHeartbeat = Clock::now() + std::chrono::milliseconds(RFSPACE_HEARTBEAT_INTERVAL_MS);
+            while (!closing()) {
+                Command command{};
+                bool haveCommand;
                 {
-                    std::lock_guard<std::mutex> lck(devIdMtx);
-                    deviceId = (DeviceID)*(uint32_t*)&buffer[2];
-                    devIdAvailable = true;
+                    std::lock_guard lock(m_mutex);
+                    haveCommand = !m_commands.empty();
+                    if (haveCommand) {
+                        command = m_commands.front();
+                        m_commands.pop_front();
+                    }
                 }
-                devIdCnd.notify_all();
+                if (haveCommand) {
+                    sendSetting(*m_tcp, command.item, command.value);
+                    if (command.item == RFSPACE_CTRL_ITEM_STATE) {
+                        running = command.run != 0;
+                        std::lock_guard lock(m_mutex);
+                        if (command.run == m_requestedRun) { m_activeRun = command.run; }
+                    }
+                    else if (command.item == RFSPACE_CTRL_ITEM_IQ_SAMP_RATE) {
+                        m_blockSize = dsp::sourceBlockSize(double(command.value), m_output);
+                    }
+                }
+                if (Clock::now() >= nextHeartbeat) {
+                    sendControl(*m_tcp, RFSPACE_CTRL_ITEM_STATE, RFSPACE_MSG_TYPE_H2T_REQ_CTRL_ITEM);
+                    nextHeartbeat = Clock::now() + std::chrono::milliseconds(RFSPACE_HEARTBEAT_INTERVAL_MS);
+                }
+                reader.read(*m_tcp, haveCommand ? 0 : kPollMs);
+            }
+            if (running) { sendSetting(*m_tcp, RFSPACE_CTRL_ITEM_STATE, kIdle); }
+        }
+        catch (const std::exception& ex) {
+            if (!closing()) {
+                flog::warn("RFSpace control: {}", ex.what());
+                fail(m_tcp->isOpen() ? "RFSpace control I/O failed" : "RFSpace control connection closed");
             }
         }
-
-        // Free receive buffer
-        delete[] buffer;
+        m_tcp->close();
     }
 
-    void Client::udpWorker() {
-        // Allocate receive buffer
-        uint8_t* buffer = new uint8_t[RFSPACE_UDP_RECV_SIZE];
-        uint16_t* header = (uint16_t*)&buffer[0];
+    uint64_t Client::receiveRun(uint64_t previous) {
+        std::lock_guard lock(m_mutex);
+        if (closing()) { return 0; }
+        if (m_activeRun != 0 && m_activeRun != previous) { m_output.clearWriteStop(); }
+        return m_activeRun;
+    }
 
-        // Receive loop
-        while (true) {
-            // Receive datagram
-            int rsize = udp->recv(buffer, RFSPACE_UDP_RECV_SIZE);
-            if (rsize <= 0) { break; }
+    void Client::runIq() {
+        std::array<int16_t, RFSPACE_UDP_RECV_SIZE / sizeof(int16_t)> buffer;
+        auto* bytes = reinterpret_cast<uint8_t*>(buffer.data());
+        uint64_t run = 0;
+        int buffered = 0;
+        int blockSize = 0;
+        while (!closing()) {
+            const int size = m_udp->recv(bytes, RFSPACE_UDP_RECV_SIZE, false, kPollMs);
+            if (size < 0 || !m_udp->isOpen()) { fail("Could not receive RFSpace UDP samples"); break; }
+            if (size < 4 || size > RFSPACE_MAX_ITEM_SIZE) { continue; }
+            const auto header = readLE(bytes, 2);
+            if ((header >> 13) != RFSPACE_MSG_TYPE_T2H_DATA_ITEM_0) { continue; }
+            const int declaredSize = header & 0x1FFF;
+            if (size != (declaredSize == 0 ? RFSPACE_MAX_ITEM_SIZE : declaredSize)) { continue; }
 
-            // Too short to carry a header, or longer than any legal item:
-            // drop it. The socket is unconnected, so this can be anyone's.
-            if (rsize < 4 || rsize > RFSPACE_MAX_ITEM_SIZE) {
-                flog::error("Dropping RFspace datagram of {} bytes", rsize);
-                continue;
+            const auto active = receiveRun(run);
+            if (run != active) {
+                buffered = 0;
+                blockSize = m_blockSize;
+                run = active;
             }
+            if (run == 0) { continue; }
 
-            // Decode header
-            uint8_t type = (*header) >> 13;
-            int size = (*header) & 0b1111111111111;
-
-            // A data item with length 0 is the 8194-byte maximum.
-            if (size == 0 && type >= RFSPACE_MSG_TYPE_T2H_DATA_ITEM_0) { size = RFSPACE_MAX_ITEM_SIZE; }
-
-            if (rsize != size) {
-                flog::error("Datagram size mismatch: {} vs {}", rsize, size);
-                continue;
-            }
-
-            // Check for a sample packet
-            if (type == RFSPACE_MSG_TYPE_T2H_DATA_ITEM_0) {
-                // Acquire the buffer variables
-                std::lock_guard<std::mutex> lck(bufferMtx);
-
-                // Convert samples to complex float. Packets accumulate in
-                // writeBuf until blockSize is reached; publish what is there
-                // first if this packet would not fit behind it.
-                int16_t* samples = (int16_t*)&buffer[4];
-                int sampCount = (size - 4) / (2 * sizeof(int16_t));
-                if (inBuffer > 0 && inBuffer + sampCount > output->capacity()) {
-                    if (!output->swap(inBuffer)) { break; }
-                    inBuffer = 0;
-                }
-                volk_16i_s32f_convert_32f((float*)&output->writeBuf[inBuffer], samples, 32768.0f, sampCount * 2);
-                inBuffer += sampCount;
-
-                // Send out samples if enough are buffered
-                if (inBuffer >= blockSize) {
-                    if (!output->swap(inBuffer)) { break; };
-                    inBuffer = 0;
+            const int samples = (size - 4) / 4;
+            for (int offset = 0; offset < samples;) {
+                const int count = std::min(samples - offset, blockSize - buffered);
+                volk_16i_s32f_convert_32f(reinterpret_cast<float*>(&m_output.writeBuf[buffered]),
+                                        buffer.data() + 2 + 2 * offset, 32768.0f, 2 * count);
+                buffered += count;
+                offset += count;
+                if (buffered == blockSize) {
+                    buffered = 0;
+                    if (!m_output.swap(blockSize)) { break; }
+                    m_receivedIqRun = run;
                 }
             }
         }
-
-        // Free receive buffer
-        delete[] buffer;
+        m_udp->close();
     }
 
-    void Client::heartBeatWorker() {
-        uint8_t dummy[4];
-        while (true) {
-            getControlItem(RFSPACE_CTRL_ITEM_STATE, dummy, sizeof(dummy));
+    std::unique_ptr<Client::Session> Client::openSession(std::string host, uint16_t port, std::shared_ptr<Stream> output) {
+        return Session::open([host = std::move(host), port, output = std::move(output)]
+                             (const std::atomic<bool>& cancelled) -> std::unique_ptr<Client> {
+            auto tcp = net::connect(host, port, 5000);
+            if (cancelled) { return nullptr; }
+            // Bind the RFSpace UDP port and prime the NAT mapping before
+            // requesting product information, as receivers expect.
+            auto udp = net::openudp(tcp->peerAddress(), net::Address(net::IP_t{0}, port));
+            const uint8_t dummy = 0x5A;
+            if (udp->send(&dummy, 1) != 1) { throw std::runtime_error("Could not prime the RFSpace UDP socket"); }
+            const auto id = identify(*tcp, cancelled);
+            if (cancelled) { return nullptr; }
+            sendSetting(*tcp, RFSPACE_CTRL_ITEM_STATE, kIdle);
 
-            std::unique_lock<std::mutex> lck(heartBeatMtx);
-            bool to = heartBeatCnd.wait_for(lck, std::chrono::milliseconds(RFSPACE_HEARTBEAT_INTERVAL_MS), [=](){ return stopHeartBeat; });
-            
-            if (to) { return; }
-        }
-    }
-
-    std::shared_ptr<Client> connect(std::string host, uint16_t port, dsp::stream<dsp::complex_t>* out) {
-        // Called from the GUI thread (Connect button); bound DNS + TCP connect
-        // instead of freezing the UI for the OS-level connect timeout.
-        auto tcp = net::connect(host, port, 5000);
-        auto udp = net::openudp(host, port, "0.0.0.0", port);
-        return std::make_shared<Client>(tcp, udp, out);
+            auto client = std::unique_ptr<Client>(new Client(std::move(tcp), std::move(udp), *output, cancelled, id));
+            client->m_controlWorker = std::thread(&Client::runControl, client.get());
+            client->m_iqWorker = std::thread(&Client::runIq, client.get());
+            return client;
+        });
     }
 }
