@@ -1,9 +1,9 @@
 #pragma once
 
 #include <qmx/QmxDevice.h>
+#include "CatStatusMailbox.h"
 
 #include <cstdint>
-#include <mutex>
 #include <string>
 
 // Encapsulates bidirectional frequency/mode synchronization between QMX and SDRIAK.
@@ -80,9 +80,7 @@ private:
     bool m_syncVfo = false;
 
     // Pending status delivered by poller thread, consumed by tick() on GUI thread.
-    std::mutex m_statusMutex;
-    qmx::QmxStatus m_pendingStatus;
-    bool m_hasPendingStatus = false;
+    CatStatusMailbox m_pendingStatus;
 
     // Cached QMX status — the single source of truth, only touched on GUI thread.
     qmx::QmxStatus m_status;

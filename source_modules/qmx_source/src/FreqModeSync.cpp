@@ -69,11 +69,7 @@ void FreqModeSync::setDevice(qmx::QmxDevice* device) {
 }
 
 void FreqModeSync::start(bool syncVfo) {
-    {
-        std::lock_guard<std::mutex> lock(m_statusMutex);
-        m_pendingStatus = {};
-        m_hasPendingStatus = false;
-    }
+    m_pendingStatus.clear();
     m_status = {};
     m_iqCenterFreq = -1.;
     m_syncVfo = syncVfo;
@@ -85,11 +81,7 @@ void FreqModeSync::start(bool syncVfo) {
 
 void FreqModeSync::stop() {
     m_running = false;
-    {
-        std::lock_guard<std::mutex> lock(m_statusMutex);
-        m_pendingStatus = {};
-        m_hasPendingStatus = false;
-    }
+    m_pendingStatus.clear();
     m_status = {};
     tuner::unlockVFO();
 }
@@ -131,7 +123,7 @@ void FreqModeSync::onIqCenterChanged(double newFreq)
     if (newRigFreq == curRigFreq)
         return;
 
-    // 2. Send to QMX (enqueued, non-blocking).
+    // 2. Send through the QMX CAT poller.
     //    Use the active receive VFO (A/B) from cached status to send FA or FB.
     int rxVfo = m_status.hasRxVfo() ? m_status.rxVfo : 0;
     std::string error;
@@ -146,10 +138,7 @@ void FreqModeSync::onIqCenterChanged(double newFreq)
     m_status.setFlag(qmx::QmxStatusFlag::Frequency);
     assert(m_status.hasFrequency());
     // Also suppress a stale pending status from overwriting this.
-    {
-        std::lock_guard<std::mutex> lock(m_statusMutex);
-        m_pendingStatus.clearFlag(qmx::QmxStatusFlag::Frequency);
-    }
+    m_pendingStatus.suppressFrequency();
 #ifndef NDEBUG
     {
         const std::int64_t rigFreq = effectiveReceiveRigFrequency(m_status);
@@ -160,9 +149,7 @@ void FreqModeSync::onIqCenterChanged(double newFreq)
 }
 
 void FreqModeSync::onStatusReceived(const qmx::QmxStatus& status) {
-    std::lock_guard<std::mutex> lock(m_statusMutex);
-    m_pendingStatus = status;
-    m_hasPendingStatus = true;
+    m_pendingStatus.publish(status);
 //    flog::debug("FreqModeSync::onStatusReceived: QMX frequency updated to {}", status.hasFrequency() ? status.frequency : -1);
 }
 
@@ -178,17 +165,12 @@ void FreqModeSync::tick()
     }
 
     qmx::QmxStatusFlags qmxStatusUpdate { 0 };
-    qmx::QmxStatusFlags qmxStatusDelivered { 0 };
-    {
-        std::lock_guard<std::mutex> lock(m_statusMutex);
-        if (m_hasPendingStatus) {
-            qmxStatusDelivered = m_pendingStatus.flags;
-            if (qmxStatusDelivered)
-                qmxStatusUpdate = m_status.updated_with(m_pendingStatus);
-            if (qmxStatusUpdate)
-                m_status += m_pendingStatus;
-            m_hasPendingStatus = false;
-        }
+    qmx::QmxStatus incoming;
+    const auto read = m_pendingStatus.poll(incoming);
+    if (read == CatStatusMailbox::Read::Busy) { return; }
+    if (read == CatStatusMailbox::Read::Updated) {
+        qmxStatusUpdate = m_status.updated_with(incoming);
+        if (qmxStatusUpdate) { m_status += incoming; }
     }
 
     if ((qmxStatusUpdate & static_cast<qmx::QmxStatusFlags>(qmx::QmxStatusFlag::Frequency)) != 0 && 
@@ -261,10 +243,7 @@ void FreqModeSync::tick()
                             return;
                         }
                         // Also suppress a stale pending status from overwriting this.
-                        {
-                            std::lock_guard<std::mutex> lock(m_statusMutex);
-                            m_pendingStatus.clearFlag(qmx::QmxStatusFlag::Mode);
-                        }
+                        m_pendingStatus.suppressMode();
                         if (tuner::lockVFOtoCenter(qmxRigToIqOffset(m_status)) && m_status.hasFrequency()) {
                             // SDRIAK mode change triggered change of a VFO to IQ center frequency.
                             // Retune.

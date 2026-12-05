@@ -286,7 +286,7 @@ private:
         if (self->running)
             return;
 
-        if (self->catTransmitActive.exchange(false, std::memory_order_relaxed)) { sigpath::txState.emit(false); }
+        sigpath::setTransmitActive(false);
 
         qmx::StartOptions options;
 #ifndef __ANDROID__
@@ -315,6 +315,8 @@ private:
         std::string error;
         if (!self->device.start(options, &QMXSourceModule::sampleHandler, self, &QMXSourceModule::statusHandler, self, &error)) {
             flog::error("QMXSourceModule: {}", error);
+            self->sync.stop();
+            sigpath::setTransmitActive(false);
 #ifdef __ANDROID__
             self->androidUsbHandle.reset();
 #endif
@@ -332,11 +334,11 @@ private:
             return;
 
         self->running = false;
-        if (self->catTransmitActive.exchange(false, std::memory_order_relaxed)) { sigpath::txState.emit(false); }
         self->stream.stopWriter();
         self->device.stop();
         self->stream.clearWriteStop();
         self->sync.stop();
+        sigpath::setTransmitActive(false);
 
 #ifdef __ANDROID__
         self->androidUsbHandle.reset();
@@ -529,7 +531,7 @@ private:
         if (!self->running || !samples || count == 0)
             return;
 
-        if (self->catTransmitActive.load(std::memory_order_relaxed))
+        if (sigpath::isTransmitting())
             std::fill_n(self->stream.writeBuf, count, dsp::complex_t{});
         else {
             for (std::size_t i = 0; i < count; ++i) {
@@ -543,10 +545,7 @@ private:
     static void statusHandler(const qmx::QmxStatus& status, void* ctx) {
         auto* self = static_cast<QMXSourceModule*>(ctx);
         if (status.hasTransmit()) {
-            bool wasActive = self->catTransmitActive.exchange(status.transmit, std::memory_order_relaxed);
-            // Notify listeners (e.g. noise reduction freezes its noise profile
-            // during TX) on transitions only.
-            if (wasActive != status.transmit) { sigpath::txState.emit(status.transmit); }
+            sigpath::setTransmitActive(status.transmit);
         }
         self->sync.onStatusReceived(status);
     }
@@ -585,7 +584,7 @@ private:
 
     std::string name;
     bool enabled = true;
-    bool running = false;
+    std::atomic<bool> running{false};
     double sampleRate = qmx::kSampleRate;
     double freq = 7000000.0;
 
@@ -594,7 +593,6 @@ private:
     qmx::QmxDevice device;
     FreqModeSync sync;
     EventHandler<MainWindow::FrameDrawArgs> frameDrawHandler;
-    std::atomic<bool> catTransmitActive{ false };
 
 #ifndef __ANDROID__
     OptionList<std::string, AudioChoice> audioDevices;
