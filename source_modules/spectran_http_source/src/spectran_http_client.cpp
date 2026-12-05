@@ -1,239 +1,348 @@
 #include "spectran_http_client.h"
-#include <utils/flog.h>
-#include <inttypes.h>
+
+#include <utils/proto/http.h>
+
 #include <algorithm>
+#include <array>
 #include <charconv>
+#include <chrono>
 #include <cstring>
-#include <exception>
-#include <system_error>
-
-SpectranHTTPClient::SpectranHTTPClient(std::string host, int port, dsp::stream<dsp::complex_t>* stream) {
-    this->stream = stream;
-
-    // Connect to server. Called from the GUI thread (Connect button); bound
-    // DNS + TCP connect instead of freezing the UI for the OS-level timeout.
-    this->host = host;
-    this->port = port;
-    sock = net::connect(host, port, 5000);
-    http = net::http::Client(sock);
-
-    // Send sttream request
-    net::http::RequestHeader rqhdr(net::http::METHOD_GET, "/stream?format=float32", host);
-    http.sendRequestHeader(rqhdr);
-
-    // Receive for response
-    net::http::ResponseHeader rshdr;
-    http.recvResponseHeader(rshdr, 5000);
-
-    // Check the status
-    if (rshdr.getStatusCode() != net::http::STATUS_CODE_OK) {
-        flog::error("HTTP request did not return ok: {}", rshdr.getStatusString());
-        throw std::runtime_error("HTTP request did not return ok");
-    }
-}
-
-void SpectranHTTPClient::startWorker() {
-    // Start chunk worker
-    workerThread = std::thread(&SpectranHTTPClient::worker, this);
-}
-
-void SpectranHTTPClient::streaming(bool enabled) {
-    streamingEnabled = enabled;
-}
-
-bool SpectranHTTPClient::isOpen() {
-    return sock->isOpen();
-}
-
-void SpectranHTTPClient::close() {
-    sock->close();
-    stream->stopWriter();
-    if (workerThread.joinable()) { workerThread.join(); }
-    stream->clearWriteStop();
-}
-
-void SpectranHTTPClient::setCenterFrequency(uint64_t freq) {
-    // Connect to control endpoint (TODO: Switch to an always connected endpoint).
-    // Bound the connect: a stale control endpoint must not hang the tuning path.
-    auto controlSock = net::connect(host, port, 5000);
-    auto controlHttp = net::http::Client(controlSock);
-
-    // Encode request body
-    net::http::RequestHeader rqhdr(net::http::METHOD_PUT, "/remoteconfig", host);
-    char buf[1024];
-    sprintf(buf, "{\"receiverName\": \"Block_IQDemodulator_0\", \"simpleconfig\": {\"main\": {\"centerfreq\": %" PRIu64 ", \"samplerate\": %" PRIu64 ", \"spanfreq\": %" PRIu64 "}}}", freq, _samplerate, _samplerate);
-    std::string data = buf;
-    char lenBuf[16];
-    sprintf(lenBuf, "%" PRIu64, (uint64_t)data.size());
-
-    // Setup request headers
-    rqhdr.setField("Content-Length", lenBuf);
-
-    // Send request
-    controlHttp.sendRequestHeader(rqhdr);
-    controlSock->sendstr(data);
-
-    // Receive response
-    net::http::ResponseHeader rshdr;
-    controlHttp.recvResponseHeader(rshdr, 5000);
-
-    // Log error if there is one
-    if (rshdr.getStatusCode() < 200 || rshdr.getStatusCode() >= 300) {
-        flog::debug("Response: {}", rshdr.getStatusString());
-    }
-}
 
 namespace {
-    // Reads the integer after `key` in a flat JSON object. Returns false if the
-    // key is absent or no digits follow it, never throws: the metadata is peer
-    // data. A fractional part ("46080000.0") stops the parse, as std::stoll did.
-    bool parseIntField(const std::string& json, const char* key, int64_t& value) {
-        const size_t keyPos = json.find(key);
-        if (keyPos == std::string::npos) { return false; }
-        const char* p = json.data() + keyPos + strlen(key);
-        const char* end = json.data() + json.size();
-        while (p < end && (*p == ' ' || *p == '\t')) { p++; }
-        const auto result = std::from_chars(p, end, value);
-        return result.ec == std::errc() && result.ptr != p;
+    using Clock = std::chrono::steady_clock;
+    using namespace std::chrono_literals;
+    constexpr int kPollMs = 25;
+    constexpr auto kReadTimeout = 5s;
+
+    // The metadata is a flat JSON line. Read the integral part as the
+    // original client did for frequencies written with a decimal fraction.
+    bool parseIntField(const std::string& json, std::string_view key, int64_t& value) {
+        const auto found = json.find(key);
+        if (found == std::string::npos) { return false; }
+        auto offset = json.find_first_not_of(" \t", found + key.size());
+        if (offset == std::string::npos || json[offset] != ':') { return false; }
+        offset = json.find_first_not_of(" \t", offset + 1);
+        if (offset == std::string::npos) { return false; }
+        return std::from_chars(json.data() + offset, json.data() + json.size(), value).ec == std::errc();
+    }
+
+    std::pair<uint64_t, uint64_t> decodeMetadata(const std::string& json) {
+        int64_t start = 0;
+        int64_t end = 0;
+        if (!parseIntField(json, "\"startFrequency\"", start) || !parseIntField(json, "\"endFrequency\"", end)) {
+            throw std::runtime_error("Malformed Spectran metadata");
+        }
+        if (start < 0 || end > 1'000'000'000'000 || end < start) {
+            throw std::runtime_error("Invalid frequency range in Spectran metadata");
+        }
+
+        int64_t rate = 0;
+        if (!parseIntField(json, "\"sampleFrequency\"", rate)) { rate = end - start; }
+        if (rate <= 0 || rate > 1'000'000'000) {
+            throw std::runtime_error("Invalid sample rate in Spectran metadata");
+        }
+        const auto center = start + (end - start + 1) / 2;
+        return {uint64_t(center), uint64_t(rate)};
     }
 }
 
-void SpectranHTTPClient::worker() {
-    // Backstop: an exception escaping a std::thread terminates the process,
-    // and everything this loop reads comes from the network.
+// Retains bytes read ahead from the HTTP header or chunk framing. All
+// blocking reads use short polls and a deadline for the complete operation.
+class SpectranHTTPClient::Connection {
+public:
+    Connection(std::shared_ptr<net::Socket> socket, const SpectranHTTPClient& client)
+        : m_socket(std::move(socket)), m_client(client) {}
+
+    void send(net::http::RequestHeader& request, const std::string& body = {}) {
+        const auto data = request.serialize() + body;
+        const auto deadline = Clock::now() + kReadTimeout;
+        for (size_t offset = 0; offset < data.size();) {
+            check(deadline);
+            const int sent = m_socket->send(reinterpret_cast<const uint8_t*>(data.data() + offset), data.size() - offset);
+            if (sent > 0) { offset += sent; }
+            else { std::this_thread::sleep_for(2ms); }
+        }
+    }
+
+    int responseStatus() {
+        constexpr size_t maxHeader = 64 * 1024;
+        const auto deadline = Clock::now() + kReadTimeout;
+        std::string header;
+        for (;;) {
+            const auto line = readLine(8192, deadline);
+            if (line.empty() || line == "\r") { break; }
+            header += line + '\n';
+            if (header.size() > maxHeader) { throw std::runtime_error("Spectran HTTP response header too large"); }
+        }
+        net::http::ResponseHeader response;
+        response.deserialize(header);
+        return response.getStatusCode();
+    }
+
+    std::string readLine(size_t cap, Clock::time_point deadline = Clock::now() + kReadTimeout) {
+        std::string line;
+        for (;;) {
+            if (m_cursor == m_end) {
+                m_end = receive(m_buffer.data(), m_buffer.size(), deadline);
+                m_cursor = 0;
+            }
+            const uint8_t* start = m_buffer.data() + m_cursor;
+            const auto* newline = static_cast<const uint8_t*>(std::memchr(start, '\n', m_end - m_cursor));
+            const size_t size = newline ? size_t(newline - start) : m_end - m_cursor;
+            if (line.size() + size > cap) { throw std::runtime_error("Spectran HTTP line too large"); }
+            line.append(reinterpret_cast<const char*>(start), size);
+            m_cursor += size;
+            if (newline) {
+                ++m_cursor;
+                return line;
+            }
+        }
+    }
+
+    void readBytes(void* destination, size_t size) {
+        auto* out = static_cast<uint8_t*>(destination);
+        const auto deadline = Clock::now() + kReadTimeout;
+        const size_t buffered = std::min(size, m_end - m_cursor);
+        std::memcpy(out, m_buffer.data() + m_cursor, buffered);
+        m_cursor += buffered;
+        for (size_t offset = buffered; offset < size;) {
+            offset += receive(out + offset, size - offset, deadline);
+        }
+    }
+
+    void close() { m_socket->close(); }
+
+private:
+    void check(Clock::time_point deadline) const {
+        if (m_client.closing()) { throw std::runtime_error("Spectran session cancelled"); }
+        if (!m_socket->isOpen()) { throw std::runtime_error("Spectran HTTP connection closed"); }
+        if (Clock::now() >= deadline) { throw std::runtime_error("Spectran HTTP request or data timed out"); }
+    }
+
+    size_t receive(uint8_t* data, size_t size, Clock::time_point deadline) {
+        for (;;) {
+            check(deadline);
+            const auto received = m_socket->recv(data, size, false, kPollMs);
+            if (received > 0) { return size_t(received); }
+            if (received < 0 && m_socket->isOpen()) { throw std::runtime_error("Could not read Spectran HTTP data"); }
+        }
+    }
+
+    const std::shared_ptr<net::Socket> m_socket;
+    const SpectranHTTPClient& m_client;
+    std::array<uint8_t, 8192> m_buffer;
+    size_t m_cursor = 0;
+    size_t m_end = 0;
+};
+
+SpectranHTTPClient::SpectranHTTPClient(std::string host, uint16_t port, Stream& output,
+                                       const std::atomic<bool>& cancelled)
+    : m_host(std::move(host)), m_port(port), m_output(output), m_cancelled(cancelled) {}
+
+SpectranHTTPClient::~SpectranHTTPClient() {
+    {
+        std::lock_guard lock(m_mutex);
+        m_closing = true;
+        m_output.stopWriter();
+    }
+    m_changed.notify_all();
+    if (m_receiver.joinable()) { m_receiver.join(); }
+    if (m_tuner.joinable()) { m_tuner.join(); }
+}
+
+std::unique_ptr<SpectranHTTPClient::Session> SpectranHTTPClient::openSession(std::string host, uint16_t port,
+                                                                           std::shared_ptr<Stream> output) {
+    return Session::open([host = std::move(host), port, output = std::move(output)]
+                         (const std::atomic<bool>& cancelled) -> std::unique_ptr<SpectranHTTPClient> {
+        auto socket = net::connect(host, port, 5000);
+        if (cancelled) { return nullptr; }
+        auto client = std::unique_ptr<SpectranHTTPClient>(new SpectranHTTPClient(host, port, *output, cancelled));
+        client->m_connection = std::make_unique<Connection>(std::move(socket), *client);
+        net::http::RequestHeader request(net::http::METHOD_GET, "/stream?format=float32", host);
+        client->m_connection->send(request);
+        const int status = client->m_connection->responseStatus();
+        if (status != net::http::STATUS_CODE_OK) {
+            throw std::runtime_error("Spectran stream returned HTTP " + std::to_string(status));
+        }
+        if (cancelled) { return nullptr; }
+        client->m_receiver = std::thread(&SpectranHTTPClient::runReceiver, client.get());
+        client->m_tuner = std::thread(&SpectranHTTPClient::runTuner, client.get());
+        return client;
+    });
+}
+
+bool SpectranHTTPClient::closing() const {
+    return m_cancelled || m_closing;
+}
+
+uint64_t SpectranHTTPClient::start() {
+    std::lock_guard lock(m_mutex);
+    if (m_activeRun == 0) { m_activeRun = ++m_nextRun; }
+    return m_activeRun;
+}
+
+void SpectranHTTPClient::stop() {
+    {
+        std::lock_guard lock(m_mutex);
+        m_activeRun = 0;
+        m_output.stopWriter();
+    }
+    m_changed.notify_all();
+}
+
+std::optional<SpectranHTTPClient::Metadata> SpectranHTTPClient::metadataAfter(uint64_t revision) {
+    std::lock_guard lock(m_mutex);
+    if (m_metadata && m_metadata->revision > revision) { return m_metadata; }
+    return std::nullopt;
+}
+
+void SpectranHTTPClient::acknowledgeMetadata(uint64_t revision) {
+    {
+        std::lock_guard lock(m_mutex);
+        m_appliedRevision = std::max(m_appliedRevision, revision);
+    }
+    m_changed.notify_all();
+}
+
+std::optional<std::string> SpectranHTTPClient::streamError() {
+    std::lock_guard lock(m_mutex);
+    return m_streamError;
+}
+
+uint64_t SpectranHTTPClient::publishMetadata(uint64_t frequency, uint64_t sampleRate) {
+    std::lock_guard lock(m_mutex);
+    if (!m_metadata || m_metadata->centerFrequency != frequency || m_metadata->sampleRate != sampleRate) {
+        const uint64_t revision = m_metadata ? m_metadata->revision + 1 : 1;
+        m_metadata = Metadata{frequency, sampleRate, revision};
+        m_changed.notify_all();
+    }
+    if (m_acceptedTune == frequency) { m_acceptedTune.reset(); }
+    return m_metadata->revision;
+}
+
+bool SpectranHTTPClient::mayPublish(uint64_t run, uint64_t revision) {
+    std::unique_lock lock(m_mutex);
+    m_changed.wait(lock, [&] { return closing() || m_activeRun != run || m_appliedRevision >= revision; });
+    if (closing() || m_activeRun != run) { return false; }
+    if (m_writerRun != run) {
+        m_output.clearWriteStop();
+        m_writerRun = run;
+    }
+    return true;
+}
+
+void SpectranHTTPClient::runReceiver() {
     try {
-        workerLoop();
+        readStream();
     }
     catch (const std::exception& e) {
-        flog::error("Spectran HTTP worker stopped: {}", e.what());
+        std::lock_guard lock(m_mutex);
+        if (!closing()) { m_streamError = e.what(); }
     }
-    catch (...) {
-        flog::error("Spectran HTTP worker stopped on an unknown exception");
+    m_connection->close();
+}
+
+void SpectranHTTPClient::readStream() {
+    while (!closing()) {
+        net::http::ChunkHeader chunk;
+        chunk.deserialize(m_connection->readLine(4096));
+        const size_t length = chunk.getLength();
+        if (length == 0) { throw std::runtime_error("Spectran HTTP stream ended"); }
+
+        const std::string line = m_connection->readLine(std::min<size_t>(length, 64 * 1024));
+        if (length < line.size() + 2) { throw std::runtime_error("Spectran chunk shorter than its metadata"); }
+        uint8_t separator;
+        m_connection->readBytes(&separator, 1);
+        if (separator != 0x1E) { throw std::runtime_error("Missing Spectran record separator"); }
+
+        const auto [frequency, sampleRate] = decodeMetadata(line);
+        const auto revision = publishMetadata(frequency, sampleRate);
+        uint64_t run;
+        {
+            std::lock_guard lock(m_mutex);
+            run = m_activeRun;
+        }
+
+        const size_t capacity = size_t(m_output.capacity()) * sizeof(dsp::complex_t);
+        size_t remaining = length - line.size() - 2;
+        while (remaining > 0 && !closing()) {
+            const size_t size = std::min(remaining, capacity);
+            m_connection->readBytes(m_output.writeBuf, size);
+            remaining -= size;
+
+            const int samples = int(size / sizeof(dsp::complex_t));
+            if (run && samples > 0 && mayPublish(run, revision) && m_output.swap(samples)) {
+                m_receivedIqRun = run;
+            }
+        }
+
+        char trailer[2];
+        m_connection->readBytes(trailer, sizeof(trailer));
+        if (trailer[0] != '\r' || trailer[1] != '\n') { throw std::runtime_error("Missing Spectran chunk CRLF"); }
     }
 }
 
-void SpectranHTTPClient::workerLoop() {
-    while (sock->isOpen()) {
-        // Get chunk header
-        net::http::ChunkHeader chdr;
-        int err = http.recvChunkHeader(chdr, 5000);
-        if (err < 0) { return; }
-
-        // If null length, finish
-        size_t clen = chdr.getLength();
-        if (!clen) { return; }
-
-        // Read JSON. clen is a peer-controlled size_t and recvline() takes an
-        // int: narrowing can turn a length into 0, which recvline() treats as
-        // "no limit", or into a negative. Cap the metadata line explicitly;
-        // the real line is a few hundred bytes.
-        constexpr size_t MAX_METADATA_LINE = 64 * 1024;
-        const int lineCap = (int)std::min(clen, MAX_METADATA_LINE);
-        std::string jsonData;
-        int jlen = sock->recvline(jsonData, lineCap, 5000);
-        if (jlen <= 0) {
-            flog::error("Couldn't read JSON metadata");
+void SpectranHTTPClient::setCenterFrequency(uint64_t frequency) {
+    {
+        std::lock_guard lock(m_mutex);
+        if (m_pendingTune == frequency || (!m_pendingTune && m_tuning == frequency)) { return; }
+        if (!m_tuning && !m_acceptedTune && m_metadata && m_metadata->centerFrequency == frequency) {
+            m_pendingTune.reset();
+            m_tuneError.reset();
             return;
         }
-        // recvline() counts the '\n' but does not store it: a full read with
-        // nothing dropped means the line was cut off at the cap.
-        if (jlen == lineCap && (int)jsonData.size() == jlen) {
-            flog::error("JSON metadata line too long or unterminated");
-            return;
-        }
+        m_pendingTune = frequency;
+        m_tuneError.reset();
+    }
+    m_changed.notify_all();
+}
 
-        // Decode JSON (yes, this is hacky, but it must be extremely fast).
-        // Every field is peer data: a missing or malformed one rejects the
-        // chunk instead of throwing out of this thread.
-        int64_t startFreq = 0;
-        int64_t endFreq = 0;
-        int64_t sampleFreq = 0;
-        if (!parseIntField(jsonData, "\"startFrequency\":", startFreq) ||
-            !parseIntField(jsonData, "\"endFrequency\":", endFreq)) {
-            flog::error("Malformed JSON metadata");
-            return;
-        }
-        const bool sampleFreqReceived = parseIntField(jsonData, "\"sampleFrequency\":", sampleFreq);
+std::optional<std::string> SpectranHTTPClient::takeTuneError() {
+    std::lock_guard lock(m_mutex);
+    return std::exchange(m_tuneError, std::nullopt);
+}
 
-        // Validate the protocol ranges before any arithmetic. Bounding both
-        // edges to [0, MAX_FREQ] makes the span and the midpoint below exact
-        // int64_t operations; the center must also be non-negative, since it
-        // is published as a uint64_t. The samplerate configures the DSP
-        // chain, so an enormous one is rejected as well.
-        constexpr int64_t MAX_FREQ = 1'000'000'000'000;    // 1 THz
-        constexpr int64_t MAX_SAMPLERATE = 1'000'000'000;  // 1 GS/s
-        if (startFreq < 0 || endFreq > MAX_FREQ || startFreq > endFreq) {
-            flog::error("Invalid frequency range in metadata: [{}, {}]", startFreq, endFreq);
-            return;
+void SpectranHTTPClient::runTuner() {
+    for (;;) {
+        uint64_t frequency;
+        uint64_t sampleRate;
+        {
+            std::unique_lock lock(m_mutex);
+            m_changed.wait(lock, [this] { return closing() || (m_metadata && m_pendingTune); });
+            if (closing()) { return; }
+            frequency = *m_pendingTune;
+            sampleRate = m_metadata->sampleRate;
+            m_pendingTune.reset();
+            m_tuning = frequency;
         }
-        int64_t samplerate = sampleFreqReceived ? sampleFreq : (endFreq - startFreq);
-        if (samplerate <= 0 || samplerate > MAX_SAMPLERATE) {
-            flog::error("Invalid samplerate in metadata: {}", samplerate);
-            return;
+        std::optional<std::string> error;
+        try {
+            requestFrequency(frequency, sampleRate);
         }
-
-        // Calculate and update center freq
-        // Rounds half up, like round() on the exact midpoint.
-        int64_t centerFreq = startFreq + (endFreq - startFreq + 1) / 2;
-        if (centerFreq != _centerFreq) {
-            flog::debug("New center freq: {}", centerFreq);
-            _centerFreq = centerFreq;
-            onCenterFrequencyChanged(centerFreq);
+        catch (const std::exception& e) {
+            error = e.what();
         }
-        if (samplerate != _samplerate) {
-            flog::debug("New samplerate: {}", samplerate);
-            _samplerate = samplerate;
-            onSamplerateChanged(samplerate);
-        }
-
-        // Read (and check for) record separator
-        uint8_t rs;
-        int rslen = sock->recv(&rs, 1, true, 5000);
-        if (rslen != 1 || rs != 0x1E) {
-            flog::error("Missing record separator");
-            return;
-        }
-
-        // The chunk length comes from the server. What follows the JSON line
-        // and the record separator is sample data of that remaining length,
-        // so it is validated before anything is read into writeBuf.
-        if (clen < (size_t)jlen + 1) {
-            flog::error("Chunk shorter than its metadata");
-            return;
-        }
-        size_t remaining = clen - ((size_t)jlen + 1);
-
-        // Read it in pieces of at most one stream buffer, publishing each.
-        // capBytes is a whole number of complex samples, so only the final
-        // piece can end in a partial sample, which is dropped as before.
-        // writeBuf changes on every swap, so it is re-read per piece.
-        const size_t capBytes = (size_t)stream->capacity() * sizeof(dsp::complex_t);
-        while (remaining > 0) {
-            const size_t want = std::min(remaining, capBytes);
-            uint8_t* buf = (uint8_t*)stream->writeBuf;
-            size_t got = 0;
-            while (got < want) {
-                int read = sock->recv(&buf[got], want - got, true);
-                if (read <= 0) {
-                    flog::error("Recv failed while reading data");
-                    return;
-                }
-                got += (size_t)read;
+        {
+            std::lock_guard lock(m_mutex);
+            m_tuning.reset();
+            if (closing()) { return; }
+            if (!error) {
+                m_acceptedTune = m_metadata->centerFrequency == frequency ? std::nullopt : std::optional<uint64_t>(frequency);
             }
-            remaining -= want;
-
-            const int sampCount = (int)(got / sizeof(dsp::complex_t));
-            if (streamingEnabled && sampCount > 0) {
-                if (!stream->swap(sampCount)) { return; }
-            }
-        }
-        
-        // Read trailing CRLF
-        std::string dummy;
-        sock->recvline(dummy, 2);
-        if (dummy != "\r") {
-            flog::error("Missing trailing CRLF");
-            return;
+            if (!m_pendingTune) { m_tuneError = std::move(error); }
         }
     }
+}
+
+void SpectranHTTPClient::requestFrequency(uint64_t frequency, uint64_t sampleRate) {
+    Connection control(net::connect(m_host, m_port, 5000), *this);
+    net::http::RequestHeader request(net::http::METHOD_PUT, "/remoteconfig", m_host);
+    const auto rate = std::to_string(sampleRate);
+    const std::string body = "{\"receiverName\":\"Block_IQDemodulator_0\",\"simpleconfig\":{\"main\":{\"centerfreq\":"
+        + std::to_string(frequency) + ",\"samplerate\":" + rate + ",\"spanfreq\":" + rate + "}}}";
+    request.setField("Content-Length", std::to_string(body.size()));
+    request.setField("Content-Type", "application/json");
+    control.send(request, body);
+    const int status = control.responseStatus();
+    if (status < 200 || status >= 300) { throw std::runtime_error("Spectran tune returned HTTP " + std::to_string(status)); }
 }
