@@ -10,7 +10,7 @@
 #include <utils/optionlist.h>
 #include <gui/remote/recent.h>
 #include <gui/remote/tcp_probe.h>
-#include <utils/first_iq_timeout.h>
+#include <signal_path/playback_request.h>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -143,7 +143,7 @@ private:
     }
 
     void clearPlaybackError() {
-        if (!playbackError.empty() && !core::args["server"].b()) { gui::mainWindow.clearPlaybackFailure(); }
+        if (!playbackError.empty()) { playback.clearFailure(); }
         playbackError.clear();
         retryRawIq = false;
     }
@@ -172,10 +172,9 @@ private:
 
     static void start(void* ctx) {
         auto& source = *static_cast<RTLTCPSourceModule*>(ctx);
-        if (source.playback != Playback::Idle) { return; }
+        if (source.playback.requested()) { return; }
         source.clearPlaybackError();
-        source.playback = Playback::Connecting;
-        if (!core::args["server"].b()) { gui::mainWindow.deferPlaybackStart(); }
+        source.playback.request();
         if (source.port <= 0 || source.port > 65535) {
             source.playbackError = "Port must be between 1 and 65535";
             return;
@@ -209,7 +208,7 @@ private:
     void retireSession() {
         greetingStatus.reset();
         client = nullptr;
-        playback = Playback::Idle;
+        playback.stop();
         if (session) {
             session.reset(); // Cancels before waking a blocked IQ writer.
             stream->stopWriter();
@@ -225,22 +224,19 @@ private:
             playbackError += ". For a headerless server, enable Raw IQ (no greeting) in the source settings.";
         }
         flog::warn("RTL-TCP: {}", playbackError);
-        if (!headless) {
-            gui::mainWindow.reportPlaybackFailure(retryRawIq
-                ? playbackError + "\nFor a headerless server, choose Retry as Raw IQ in the Source menu."
-                : playbackError);
-        }
+        playback.reportFailure(retryRawIq
+            ? playbackError + "\nFor a headerless server, choose Retry as Raw IQ in the Source menu."
+            : playbackError);
         return false;
     }
 
     void observeFirstIq() {
-        if (playback != Playback::WaitingForIq || !client || client->failureReason() || !client->receivedIq()) { return; }
-        playback = Playback::Streaming;
-        if (!core::args["server"].b()) { gui::mainWindow.confirmPlaybackStarted(); }
+        if (!playback.waitingForIq() || !client || client->failureReason() || !client->receivedIq()) { return; }
+        playback.receivedIq();
     }
 
     bool serviceSession() {
-        if (playback == Playback::Idle) { return true; }
+        if (!playback.requested()) { return true; }
         if (!session) { return failPlayback(playbackError); }
         if (const auto* error = session->error()) { return failPlayback(*error, greetingStatus->retryRawIq); }
         if (!client) {
@@ -248,17 +244,14 @@ private:
             if (!client) { return true; }
             client->start({freq, static_cast<uint32_t>(sampleRate), ppm, directSamplingId, gain,
                            rtlAGC, tunerAGC, biasTee, offsetTuning});
-            firstIqDeadline = Clock::now() + sources::kFirstIqTimeout;
-            playback = Playback::WaitingForIq;
+            playback.startedStreaming();
             if (!core::args["server"].b()) {
                 remote::recordRecent(remote::manualEntry(remote::RemoteKind::RtlTcp, {"tcp", ip, port, ""}));
             }
         }
         if (const auto* reason = client->failureReason()) { return failPlayback(reason); }
         observeFirstIq();
-        if (playback == Playback::WaitingForIq && Clock::now() >= firstIqDeadline) {
-            return failPlayback("RTL-TCP did not send IQ samples");
-        }
+        if (playback.overdue()) { return failPlayback("RTL-TCP did not send IQ samples"); }
         return true;
     }
 
@@ -269,15 +262,15 @@ private:
     static SourceManager::ServerUpdate serverTick(void* ctx) {
         auto& source = *static_cast<RTLTCPSourceModule*>(ctx);
         // The menu shows the playback stage, so each transition invalidates it.
-        const auto stage = source.playback;
+        const auto stage = source.playback.stage();
         if (!source.serviceSession()) { return {source.playbackError}; }
-        return {{}, stage != source.playback};
+        return {{}, stage != source.playback.stage()};
     }
 
     static void menuHandler(void* ctx) {
         RTLTCPSourceModule* _this = (RTLTCPSourceModule*)ctx;
 
-        const bool playRequested = _this->playback != Playback::Idle;
+        const bool playRequested = _this->playback.requested();
         if (playRequested) { SmGui::BeginDisabled(); }
 
         const bool headless = core::args["server"].b();
@@ -311,9 +304,7 @@ private:
 
         if (playRequested) { SmGui::EndDisabled(); }
 
-        if (_this->playback == Playback::Connecting) { SmGui::Text("Connecting..."); }
-        else if (_this->playback == Playback::WaitingForIq) { SmGui::Text("Waiting for IQ..."); }
-        else if (_this->playback == Playback::Streaming) { SmGui::Text("Streaming"); }
+        if (const char* status = _this->playback.status()) { SmGui::Text(status); }
         else if (!_this->playbackError.empty()) {
             const ImVec4 errorColor(1.0f, 0.35f, 0.35f, 1.0f);
             if (headless) {
@@ -401,10 +392,7 @@ private:
     std::shared_ptr<rtltcp::Client::Stream> stream = std::make_shared<rtltcp::Client::Stream>();
     double sampleRate;
     SourceManager::SourceHandler handler;
-    using Clock = std::chrono::steady_clock;
-    enum class Playback { Idle, Connecting, WaitingForIq, Streaming };
-    Playback playback = Playback::Idle;
-    Clock::time_point firstIqDeadline{};
+    sources::PlaybackRequest playback;
     std::string playbackError;
     bool retryRawIq = false;
     std::unique_ptr<rtltcp::Session> session;

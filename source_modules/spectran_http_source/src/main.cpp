@@ -6,7 +6,7 @@
 #include <gui/smgui.h>
 #include <module.h>
 #include <signal_path/signal_path.h>
-#include <utils/first_iq_timeout.h>
+#include <signal_path/playback_request.h>
 
 #include <chrono>
 #include <cmath>
@@ -57,9 +57,6 @@ public:
     bool isEnabled() { return enabled; }
 
 private:
-    enum class Playback { Idle, Starting, WaitingForIq, Streaming };
-    using Clock = std::chrono::steady_clock;
-
     static bool headless() { return core::args["server"].b(); }
 
     static void selected(void* ctx) {
@@ -77,22 +74,20 @@ private:
 
     static void start(void* ctx) {
         auto& source = *static_cast<SpectranHTTPSourceModule*>(ctx);
-        if (source.playback != Playback::Idle) { return; }
-        if (!headless()) { gui::mainWindow.deferPlaybackStart(); }
+        if (!source.playback.request()) { return; }
         if (!source.session) { source.connect(true); }
-        else { source.playback = Playback::Starting; }
     }
 
     static void stop(void* ctx) {
         auto& source = *static_cast<SpectranHTTPSourceModule*>(ctx);
-        if (source.playback == Playback::Idle) { return; }
+        if (!source.playback.requested()) { return; }
         if (!source.client) {
             source.retireSession();
             source.updatePlayButton();
             return;
         }
         source.client->stop();
-        source.playback = Playback::Idle;
+        source.playback.stop();
         source.run = 0;
     }
 
@@ -114,22 +109,23 @@ private:
         auto& source = *static_cast<SpectranHTTPSourceModule*>(ctx);
         const bool hadSession = bool(source.session);
         const bool wasConnected = source.client != nullptr;
-        const auto stage = source.playback;
+        const auto stage = source.playback.stage();
         if (!source.serviceSession()) { return {source.connectionError}; }
         return {{}, hadSession != bool(source.session) || wasConnected != (source.client != nullptr) ||
-                    stage != source.playback};
+                    stage != source.playback.stage()};
     }
 
     void updatePlayButton() {
         if (!headless()) { gui::mainWindow.playButtonLocked = client == nullptr; }
     }
 
+    // Play keeps its request while it connects. Connect starts over.
     void connect(bool playAfterConnect = false) {
-        retireSession();
-        playback = playAfterConnect ? Playback::Starting : Playback::Idle;
+        if (playAfterConnect) { retireConnection(); }
+        else { retireSession(); }
         updatePlayButton();
         connectionError.clear();
-        if (!headless()) { gui::mainWindow.clearPlaybackFailure(); }
+        playback.clearFailure();
         try {
             if (port <= 0 || port > 65535) { throw std::runtime_error("Port must be between 1 and 65535"); }
             session = SpectranHTTPClient::openSession(hostname, static_cast<uint16_t>(port), stream);
@@ -139,8 +135,7 @@ private:
         }
     }
 
-    void retireSession() {
-        playback = Playback::Idle;
+    void retireConnection() {
         run = 0;
         report.reset();
         tuneError.clear();
@@ -148,19 +143,24 @@ private:
         session.reset();
     }
 
+    void retireSession() {
+        playback.stop();
+        retireConnection();
+    }
+
     bool failSession(std::string reason) {
-        const bool active = playback != Playback::Idle;
+        const bool active = playback.stop();
         retireSession();
         updatePlayButton();
         connectionError = std::move(reason);
         flog::warn("Spectran HTTP: {}", connectionError);
-        if (active && !headless()) { gui::mainWindow.reportPlaybackFailure(connectionError); }
+        if (active) { playback.reportFailure(connectionError); }
         return !active;
     }
 
     bool serviceSession() {
         if (!session) {
-            return playback == Playback::Idle ? true : failSession(connectionError);
+            return playback.requested() ? failSession(connectionError) : true;
         }
         if (const auto* error = session->error()) { return failSession(*error); }
         if (!client) {
@@ -196,18 +196,12 @@ private:
             }
         }
 
-        if (playback == Playback::Starting) {
+        if (playback.starting()) {
             run = client->start();
-            firstIqDeadline = Clock::now() + sources::kFirstIqTimeout;
-            playback = Playback::WaitingForIq;
+            playback.startedStreaming();
         }
-        if (playback == Playback::WaitingForIq) {
-            if (client->receivedIq(run)) {
-                playback = Playback::Streaming;
-                if (!headless()) { gui::mainWindow.confirmPlaybackStarted(); }
-            }
-            else if (Clock::now() >= firstIqDeadline) { return failSession("Spectran HTTP did not send IQ samples"); }
-        }
+        if (playback.waitingForIq() && client->receivedIq(run)) { playback.receivedIq(); }
+        if (playback.overdue()) { return failSession("Spectran HTTP did not send IQ samples"); }
         return true;
     }
 
@@ -216,7 +210,7 @@ private:
     }
 
     void drawMenu() {
-        const bool active = playback != Playback::Idle;
+        const bool active = playback.requested();
         const bool targetLocked = session || active;
         // SmGui still delivers headless actions for items drawn disabled.
         char hostDraft[sizeof hostname];
@@ -249,8 +243,7 @@ private:
         }
         if (active) { SmGui::EndDisabled(); }
 
-        if (playback == Playback::Streaming) { SmGui::Text("Streaming"); }
-        else if (playback == Playback::WaitingForIq) { SmGui::Text("Waiting for IQ..."); }
+        if (playback.started()) { SmGui::Text(playback.status()); }
         else if (client) { SmGui::Text("Connected"); }
         else if (session) { SmGui::Text("Connecting..."); }
         else if (connectionError.empty()) { SmGui::Text("Not connected"); }
@@ -268,9 +261,8 @@ private:
     SourceManager::SourceHandler handler;
     std::unique_ptr<SpectranHTTPClient::Session> session;
     SpectranHTTPClient* client = nullptr;
-    Playback playback = Playback::Idle;
+    sources::PlaybackRequest playback;
     uint64_t run = 0;
-    Clock::time_point firstIqDeadline{};
     std::optional<SpectranHTTPClient::Metadata> report;
     std::optional<uint64_t> headlessTuneBeforeConnect;
     std::string connectionError;

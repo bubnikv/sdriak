@@ -1,7 +1,7 @@
 #include <spyserver_client.h>
 #include <imgui.h>
 #include <utils/flog.h>
-#include <utils/first_iq_timeout.h>
+#include <signal_path/playback_request.h>
 #include <module.h>
 #include <gui/gui.h>
 #include <gui/main_window.h>
@@ -260,9 +260,7 @@ private:
 
     static void start(void* ctx) {
         auto& source = *static_cast<SpyServerSourceModule*>(ctx);
-        if (source.playback != Playback::Idle) { return; }
-        source.playback = Playback::Connecting;
-        if (!core::args["server"].b()) { gui::mainWindow.deferPlaybackStart(); }
+        if (!source.playback.request()) { return; }
         if (!source.session) { source.tryConnect(); }
     }
 
@@ -294,8 +292,7 @@ private:
         applyDigitalGain(true);
         if (const auto baseline = client->tryStartStream()) {
             firstIqBaseline = *baseline;
-            firstIqDeadline = Clock::now() + sources::kFirstIqTimeout;
-            playback = Playback::WaitingForIq;
+            playback.startedStreaming();
         }
     }
 
@@ -305,8 +302,7 @@ private:
             source.retireConnection();
             return;
         }
-        if (source.playback == Playback::Idle) { return; }
-        source.playback = Playback::Idle;
+        if (!source.playback.stop()) { return; }
         ++*source.streamGeneration;
         source.client->stopStream();
         source.unregisterProvider();
@@ -315,7 +311,7 @@ private:
     static void tune(double freq, void* ctx) {
         SpyServerSourceModule* _this = (SpyServerSourceModule*)ctx;
         _this->freq = freq;
-        if (_this->client && (_this->playback == Playback::WaitingForIq || _this->playback == Playback::Streaming)) {
+        if (_this->client && _this->playback.started()) {
             // C + W; in VFO+FFT mode the FFT centre (and with it the device)
             // follows from the UI tick, rate-limited.
             _this->sendIQTune(false);
@@ -329,7 +325,7 @@ private:
 
         const bool connected = _this->client && _this->client->isOpen();
         const bool connecting = _this->session && !_this->client;
-        const bool playRequested = _this->playback != Playback::Idle;
+        const bool playRequested = _this->playback.requested();
         if (connected || connecting) { SmGui::BeginDisabled(); }
         if (SmGui::InputText(CONCAT("##_spyserver_srv_host_", _this->name), _this->hostname, 1023)) {
             config.edit().set("hostname", _this->hostname);
@@ -449,7 +445,7 @@ private:
 
             SmGui::Text("Status:");
             SmGui::SameLine();
-            const char* status = _this->playback == Playback::Streaming ? "Streaming" :
+            const char* status = _this->playback.streaming() ? "Streaming" :
                 playRequested ? "Waiting for IQ" : "Connected";
             SmGui::TextColoredF(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "%s (%s)", status, deviceTypesStr[_this->client->devInfo.DeviceType]);
             if (!_this->client->canControl()) {
@@ -469,7 +465,7 @@ private:
     void tryConnect() {
         if (session) { return; }
         connectionError.clear();
-        if (!core::args["server"].b()) { gui::mainWindow.clearPlaybackFailure(); }
+        playback.clearFailure();
         if (port <= 0 || port > 65535) {
             connectionError = "Port must be between 1 and 65535";
             return;
@@ -489,7 +485,7 @@ private:
     }
 
     void retireConnection() {
-        playback = Playback::Idle;
+        playback.stop();
         ++*streamGeneration;
         if (fftFeed) { fftFeed->active = false; }
         client = nullptr;
@@ -504,26 +500,23 @@ private:
 
     bool connectionFailed(std::string reason) {
         if (reason.empty()) { reason = "SpyServer closed the connection"; }
-        const bool wasPlaying = playback != Playback::Idle;
+        const bool wasPlaying = playback.stop();
         retireConnection();
         connectionError = std::move(reason);
         flog::warn("SpyServer: {}", connectionError);
-        if (wasPlaying && !core::args["server"].b()) {
-            gui::mainWindow.reportPlaybackFailure(connectionError);
-        }
+        if (wasPlaying) { playback.reportFailure(connectionError); }
         return !wasPlaying;
     }
 
     void observeFirstIq() {
-        if (playback != Playback::WaitingForIq || !client || !client->isOpen() ||
+        if (!playback.waitingForIq() || !client || !client->isOpen() ||
             client->samplesPublished() == firstIqBaseline) { return; }
-        playback = Playback::Streaming;
-        if (!core::args["server"].b()) { gui::mainWindow.confirmPlaybackStarted(); }
+        playback.receivedIq();
     }
 
     bool serviceConnection() {
         if (!session) {
-            return playback == Playback::Idle || connectionFailed(connectionError);
+            return !playback.requested() || connectionFailed(connectionError);
         }
         if (const auto* error = session->error()) { return connectionFailed(*error); }
         if (!client) {
@@ -535,11 +528,9 @@ private:
         }
         if (!client) { return true; }
         if (!client->isOpen()) { return connectionFailed(client->failureReason()); }
-        if (playback == Playback::Connecting) { requestIq(); }
+        if (playback.starting()) { requestIq(); }
         observeFirstIq();
-        if (playback == Playback::WaitingForIq && Clock::now() >= firstIqDeadline) {
-            return connectionFailed("SpyServer did not send IQ samples");
-        }
+        if (playback.overdue()) { return connectionFailed("SpyServer did not send IQ samples"); }
         return true;
     }
 
@@ -665,7 +656,7 @@ private:
     }
 
     bool serverSpectrumAlive() const {
-        if (playback != Playback::Streaming || !client || !client->isOpen() || !fftFeed) { return false; }
+        if (!playback.streaming() || !client || !client->isOpen() || !fftFeed) { return false; }
         const auto now = Clock::now();
         const auto last = Clock::time_point(Clock::duration(fftFeed->lastFftTicks.load()));
         // A grace period after registering: the first frames take a moment.
@@ -677,7 +668,7 @@ private:
         _this->serviceConnection();
         _this->serverWaterfallTick();
         if (_this->providerRegistered) { _this->placeIQWindow(); }
-        if (_this->playback == Playback::Streaming && _this->client && _this->client->isOpen()) {
+        if (_this->playback.streaming() && _this->client && _this->client->isOpen()) {
             _this->sendIQTune(true);
             _this->digitalGainServo();
         }
@@ -687,10 +678,10 @@ private:
         auto& source = *static_cast<SpyServerSourceModule*>(ctx);
         const bool hadSession = bool(source.session);
         const bool wasConnected = source.client != nullptr;
-        const auto stage = source.playback;
+        const auto stage = source.playback.stage();
         if (!source.serviceConnection()) { return {source.connectionError}; }
         return {{}, hadSession != bool(source.session) || wasConnected != (source.client != nullptr) ||
-                    stage != source.playback};
+                    stage != source.playback.stage()};
     }
 
     // IQ window ---------------------------------------------------------------
@@ -888,7 +879,7 @@ private:
             fellBack = true;
             intendedW = 0.0;
         }
-        if (!(vfoMode() && playback == Playback::Streaming && client && client->isOpen())) {
+        if (!(vfoMode() && playback.streaming() && client && client->isOpen())) {
             unregisterProvider();
             return;
         }
@@ -1005,7 +996,7 @@ private:
     void sendFftScale() {
         if (!client) { return; }
         client->setFftScale(fftDbOffset, fftDbRange);
-        if (playback == Playback::WaitingForIq || playback == Playback::Streaming) {
+        if (playback.started()) {
             client->setSetting(SPYSERVER_SETTING_FFT_DB_OFFSET, fftDbOffset);
             client->setSetting(SPYSERVER_SETTING_FFT_DB_RANGE, fftDbRange);
         }
@@ -1013,9 +1004,7 @@ private:
 
     std::string name;
     bool enabled = true;
-    enum class Playback { Idle, Connecting, WaitingForIq, Streaming };
-    Playback playback = Playback::Idle;
-    Clock::time_point firstIqDeadline{};
+    sources::PlaybackRequest playback;
     uint64_t firstIqBaseline = 0;
     std::string connectionError;
     std::shared_ptr<std::atomic<uint64_t>> streamGeneration = std::make_shared<std::atomic<uint64_t>>(0);

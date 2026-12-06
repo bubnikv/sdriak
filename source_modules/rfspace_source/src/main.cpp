@@ -1,7 +1,7 @@
 #include <rfspace_client.h>
 #include <imgui.h>
 #include <utils/flog.h>
-#include <utils/first_iq_timeout.h>
+#include <signal_path/playback_request.h>
 #include <module.h>
 #include <gui/gui.h>
 #include <signal_path/signal_path.h>
@@ -88,12 +88,13 @@ public:
     }
 
 private:
+    // Play keeps its request while it connects. Connect starts over.
     void connectNow(bool playAfterConnect = false) {
-        retireSession();
-        if (playAfterConnect) { playback = Playback::Starting; }
+        if (playAfterConnect) { retireConnection(); }
+        else { retireSession(); }
         updatePlayButton();
         connectionError.clear();
-        if (!core::args["server"].b()) { gui::mainWindow.clearPlaybackFailure(); }
+        playback.clearFailure();
         try {
             if (port <= 0 || port > 65535) { throw std::runtime_error("Port must be between 1 and 65535"); }
             session = rfspace::Client::openSession(hostname, static_cast<uint16_t>(port), stream);
@@ -150,9 +151,7 @@ private:
 
     static void start(void* ctx) {
         auto& source = *static_cast<RFSpaceSourceModule*>(ctx);
-        if (source.playbackRequested()) { return; }
-        if (!core::args["server"].b()) { gui::mainWindow.deferPlaybackStart(); }
-        source.playback = Playback::Starting;
+        if (!source.playback.request()) { return; }
         if (!source.session) { source.connectNow(true); }
     }
 
@@ -174,23 +173,27 @@ private:
         auto& source = *static_cast<RFSpaceSourceModule*>(ctx);
         const bool hadSession = bool(source.session);
         const bool wasConnected = source.client != nullptr;
-        const auto stage = source.playback;
+        const auto stage = source.playback.stage();
         if (!source.serviceSession()) { return {source.connectionError}; }
         return {{}, hadSession != bool(source.session) || wasConnected != (source.client != nullptr) ||
-                    stage != source.playback};
+                    stage != source.playback.stage()};
     }
 
-    bool playbackRequested() const { return playback != Playback::Idle; }
+    bool playbackRequested() const { return playback.requested(); }
 
     void updatePlayButton() {
         if (!core::args["server"].b()) { gui::mainWindow.playButtonLocked = !client && !playbackRequested(); }
     }
 
-    void retireSession() {
-        playback = Playback::Idle;
+    void retireConnection() {
         run = 0;
         client = nullptr;
         session.reset();
+    }
+
+    void retireSession() {
+        playback.stop();
+        retireConnection();
     }
 
     void stopPlayback() {
@@ -200,18 +203,18 @@ private:
             updatePlayButton();
             return;
         }
-        playback = Playback::Idle;
+        playback.stop();
         run = 0;
         client->stop();
     }
 
     bool failSession(std::string reason) {
-        const bool wasPlaying = playbackRequested();
+        const bool wasPlaying = playback.stop();
         retireSession();
         updatePlayButton();
         connectionError = std::move(reason);
         flog::warn("RFSpace: {}", connectionError);
-        if (wasPlaying && !core::args["server"].b()) { gui::mainWindow.reportPlaybackFailure(connectionError); }
+        if (wasPlaying) { playback.reportFailure(connectionError); }
         return !wasPlaying;
     }
 
@@ -236,19 +239,13 @@ private:
             }
         }
 
-        if (playback == Playback::Starting) {
+        if (playback.starting()) {
             client->setFrequency(freq);
             run = client->start();
-            firstIqDeadline = Clock::now() + sources::kFirstIqTimeout;
-            playback = Playback::WaitingForIq;
+            playback.startedStreaming();
         }
-        if (playback == Playback::WaitingForIq) {
-            if (client->receivedIq(run)) {
-                playback = Playback::Streaming;
-                if (!core::args["server"].b()) { gui::mainWindow.confirmPlaybackStarted(); }
-            }
-            else if (Clock::now() >= firstIqDeadline) { return failSession("RFSpace did not send IQ samples"); }
-        }
+        if (playback.waitingForIq() && client->receivedIq(run)) { playback.receivedIq(); }
+        if (playback.overdue()) { return failSession("RFSpace did not send IQ samples"); }
         return true;
     }
 
@@ -332,8 +329,7 @@ private:
 
         SmGui::Text("Status:");
         SmGui::SameLine();
-        if (_this->playback == Playback::Streaming) { SmGui::Text("Streaming"); }
-        else if (_this->playback == Playback::WaitingForIq) { SmGui::Text("Waiting for IQ..."); }
+        if (_this->playback.started()) { SmGui::Text(_this->playback.status()); }
         else if (_this->client) { SmGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), _this->connectedStr.c_str()); }
         else if (_this->session) { SmGui::Text("Connecting..."); }
         else if (!_this->connectionError.empty()) {
@@ -401,14 +397,10 @@ private:
         client->setPort(rfPorts[rfPortId]);
     }
 
-    using Clock = std::chrono::steady_clock;
-    enum class Playback { Idle, Starting, WaitingForIq, Streaming };
-
     std::string name;
     bool enabled = true;
-    Playback playback = Playback::Idle;
+    sources::PlaybackRequest playback;
     uint64_t run = 0;
-    Clock::time_point firstIqDeadline{};
     double sampleRate = 1228800;
     double freq = 0;
 
