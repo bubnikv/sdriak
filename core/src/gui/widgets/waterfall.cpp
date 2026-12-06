@@ -15,6 +15,11 @@
 #include <android_backend.h>
 #endif
 
+// OpenGL 1.2. The Windows SDK header stops at 1.1.
+#ifndef GL_CLAMP_TO_EDGE
+#define GL_CLAMP_TO_EDGE 0x812F
+#endif
+
 float DEFAULT_COLOR_MAP[][3] = {
     { 0x00, 0x00, 0x20 },
     { 0x00, 0x00, 0x30 },
@@ -901,10 +906,14 @@ namespace ImGui {
         glBindTexture(GL_TEXTURE_2D, textureId);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         if (textureWidth != dataWidth || textureHeight != waterfallHeight) {
-            // Each texel maps to one screen pixel. Sampling adjacent rows
-            // could pull in rows whose uploads are still pending.
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            // Linear filtering smooths rows stretched or squeezed across
+            // the view. Each row maps to one screen pixel, so vertical
+            // samples land on texel centres. Clamping keeps the ring's first
+            // and last rows from blending into each other.
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, dataWidth, waterfallHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
             textureWidth = dataWidth;
             textureHeight = waterfallHeight;
