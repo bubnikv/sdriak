@@ -1,6 +1,7 @@
 #include "sdriak_server_session.h"
 #include "test_support.h"
 
+#include <algorithm>
 #include <cstring>
 #include <thread>
 
@@ -306,6 +307,66 @@ namespace {
                "a missing frequency ACK did not fail the request");
     }
 
+    // A source selection still queued behind a menu reply must reach the
+    // server before START, and a tune acknowledged before it is repeated.
+    void testMenuActionPrecedesStart() {
+        Fixture fixture;
+        auto output = std::make_shared<Session::Stream>(8192);
+        Owner owner{Session::open("127.0.0.1", fixture.port, false, std::nullopt, output)};
+        auto peer = fixture.accept();
+        peer.greet();
+        auto& session = *owner.session;
+        expect(waitFor([&] { return session.client() != nullptr; }), "the handshake was not published");
+
+        const auto action = [](const char* id, int value) {
+            Client::MenuAction result{};
+            result.id = id;
+            result.value.type = SmGui::DRAW_LIST_ELEM_TYPE_INT;
+            result.value.i = value;
+            result.syncRequired = true;
+            return result;
+        };
+        expect(session.queueMenuAction(action("##held", 1)), "the first menu action was rejected");
+        peer.expectCommand(COMMAND_UI_ACTION);
+        expect(session.queueMenuAction(action("##sdrpp_server_src_sel", 2)), "the source selection was rejected");
+
+        const auto run = session.play(7100000.0);
+        peer.expectTune(7100000.0);
+        peer.ack(COMMAND_SET_FREQUENCY);
+        peer.expectQuiet();
+
+        peer.ack(COMMAND_UI_ACTION);
+        const auto selection = peer.expectCommand(COMMAND_UI_ACTION);
+        const std::string id = "##sdrpp_server_src_sel";
+        expect(std::search(selection.begin(), selection.end(), id.begin(), id.end()) != selection.end(),
+               "the queued source selection was not sent next");
+        peer.expectTune(7100000.0);
+        peer.ack(COMMAND_SET_FREQUENCY);
+        peer.expectQuiet();
+        expect(!session.receivedFirstIq(run), "playback started before the source selection completed");
+
+        peer.ack(COMMAND_UI_ACTION);
+        peer.expectCommand(COMMAND_START);
+        peer.expectCommand(COMMAND_GET_UI);
+    }
+
+    // The server must not apply a change to a widget it draws disabled.
+    void testDisabledWidgetIgnoresDiff() {
+        SmGui::init(true);
+        SmGui::DrawListElem value{};
+        value.type = SmGui::DRAW_LIST_ELEM_TYPE_INT;
+        value.i = 2;
+        SmGui::setDiff("##sel", value);
+        int selected = 0;
+        SmGui::BeginDisabled();
+        const bool disabledChanged = SmGui::Combo("##sel", &selected, "a b c ");
+        SmGui::EndDisabled();
+        expect(!disabledChanged && selected == 0, "a disabled widget applied a stale remote change");
+        expect(SmGui::Combo("##sel", &selected, "a b c ") && selected == 2, "an enabled widget ignored its change");
+        SmGui::setDiff("", {});
+        SmGui::init(false);
+    }
+
     void testEndpointDraftWhileSyncing() {
         std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
         auto& io = ImGui::GetIO();
@@ -353,6 +414,8 @@ int main() {
         testPlayback();
         testRemoteState();
         testMissingTuneAck();
+        testMenuActionPrecedesStart();
+        testDisabledWidgetIgnoresDiff();
         testEndpointDraftWhileSyncing();
     });
 }

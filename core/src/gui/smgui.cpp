@@ -29,6 +29,14 @@ namespace SmGui {
     DrawListElem diffValue;
     bool nextItemFillWidth = false;
     bool serverMode = false;
+    // Server mode only. A widget drawn disabled cannot have been changed by
+    // the operator, so a diff that reaches it is stale (sent before the
+    // server disabled it) and must not be applied.
+    int disabledDepth = 0;
+
+    bool diffMatches(const char* label) {
+        return disabledDepth == 0 && diffId == label;
+    }
 
     std::string ImStrToString(const char* imstr) {
         int len = 0;
@@ -45,6 +53,7 @@ namespace SmGui {
     void setDiff(std::string id, SmGui::DrawListElem value) {
         diffId = id;
         diffValue = value;
+        disabledDepth = 0;
     }
 
     // TODO: Add getDiff function for client
@@ -554,11 +563,13 @@ namespace SmGui {
 
     void BeginDisabled() {
         if (!serverMode) { style::beginDisabled(); return; }
+        ++disabledDepth;
         if (rdl) { rdl->pushStep(DRAW_STEP_BEGIN_DISABLED, false); }
     }
 
     void EndDisabled() {
         if (!serverMode) { style::endDisabled(); return; }
+        if (disabledDepth > 0) { --disabledDepth; }
         if (rdl) { rdl->pushStep(DRAW_STEP_END_DISABLED, false); }
     }
 
@@ -580,7 +591,7 @@ namespace SmGui {
             rdl->pushInt(popup_max_height_in_items);
             forceSyncForNext = false;
         }
-        if (diffId == label && diffValue.type == DRAW_LIST_ELEM_TYPE_INT) {
+        if (diffMatches(label) && diffValue.type == DRAW_LIST_ELEM_TYPE_INT) {
             *current_item = diffValue.i;
             return true;
         }
@@ -602,7 +613,7 @@ namespace SmGui {
             rdl->pushFloat(size.y);
             forceSyncForNext = false;
         }
-        return (diffId == label);
+        return diffMatches(label);
     }
 
     void Columns(int count, const char *id, bool border) {
@@ -629,7 +640,7 @@ namespace SmGui {
             rdl->pushBool(active);
             forceSyncForNext = false;
         }
-        return (diffId == label);
+        return diffMatches(label);
     }
     
     void BeginGroup() {
@@ -664,7 +675,7 @@ namespace SmGui {
             rdl->pushInt(flags);
             forceSyncForNext = false;
         }
-        if (diffId == label && diffValue.type == DRAW_LIST_ELEM_TYPE_INT) {
+        if (diffMatches(label) && diffValue.type == DRAW_LIST_ELEM_TYPE_INT) {
             *v = diffValue.i;
             return true;
         }
@@ -684,7 +695,7 @@ namespace SmGui {
             rdl->pushInt(display_format);
             forceSyncForNext = false;
         }
-        if (diffId == label && diffValue.type == DRAW_LIST_ELEM_TYPE_FLOAT) {
+        if (diffMatches(label) && diffValue.type == DRAW_LIST_ELEM_TYPE_FLOAT) {
             *v = diffValue.f;
             return true;
         }
@@ -703,7 +714,7 @@ namespace SmGui {
             rdl->pushInt(flags);
             forceSyncForNext = false;
         }
-        if (diffId == label && diffValue.type == DRAW_LIST_ELEM_TYPE_INT) {
+        if (diffMatches(label) && diffValue.type == DRAW_LIST_ELEM_TYPE_INT) {
             *v = diffValue.i;
             return true;
         }
@@ -723,7 +734,7 @@ namespace SmGui {
             rdl->pushInt(flags);
             forceSyncForNext = false;
         }
-        if (diffId == label && diffValue.type == DRAW_LIST_ELEM_TYPE_FLOAT) {
+        if (diffMatches(label) && diffValue.type == DRAW_LIST_ELEM_TYPE_FLOAT) {
             *v = diffValue.f;
             return true;
         }
@@ -743,7 +754,7 @@ namespace SmGui {
             rdl->pushInt(flags);
             forceSyncForNext = false;
         }
-        if (diffId == label && diffValue.type == DRAW_LIST_ELEM_TYPE_DOUBLE) {
+        if (diffMatches(label) && diffValue.type == DRAW_LIST_ELEM_TYPE_DOUBLE) {
             *v = diffValue.d;
             return true;
         }
@@ -758,7 +769,7 @@ namespace SmGui {
             rdl->pushBool(*v);
             forceSyncForNext = false;
         }
-        if (diffId == label && diffValue.type == DRAW_LIST_ELEM_TYPE_BOOL) {
+        if (diffMatches(label) && diffValue.type == DRAW_LIST_ELEM_TYPE_BOOL) {
             *v = diffValue.b;
             return true;
         }
@@ -778,7 +789,7 @@ namespace SmGui {
             rdl->pushInt(flags);
             forceSyncForNext = false;
         }
-        if (diffId == label && diffValue.type == DRAW_LIST_ELEM_TYPE_FLOAT) {
+        if (diffMatches(label) && diffValue.type == DRAW_LIST_ELEM_TYPE_FLOAT) {
             *v = diffValue.f;
             return true;
         }
@@ -798,7 +809,7 @@ namespace SmGui {
         }
         // Strict '<': the terminator must fit too. A remote value of exactly
         // buf_size characters would otherwise overflow the caller's buffer.
-        if (diffId == label && diffValue.type == DRAW_LIST_ELEM_TYPE_STRING && diffValue.str.size() < buf_size) {
+        if (diffMatches(label) && diffValue.type == DRAW_LIST_ELEM_TYPE_STRING && diffValue.str.size() < buf_size) {
             strcpy(buf, diffValue.str.c_str());
             return true;
         }

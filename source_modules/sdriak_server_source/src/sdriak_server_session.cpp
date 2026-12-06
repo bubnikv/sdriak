@@ -153,6 +153,8 @@ namespace server {
         PendingAck frequencyAck{}, menuAck{};
         uint64_t activeRun = 0;
         uint64_t sentRun = 0;
+        uint64_t menuEpoch = 0;
+        uint64_t sentMenuEpoch = 0;
         double sentFrequency = 0.0;
         std::optional<double> acknowledged;
         bool streamStarted = false;
@@ -198,13 +200,58 @@ namespace server {
                 appliedOptions = options;
             }
 
+            // Menu actions go out before playback commands. A queued action
+            // may select another remote source, so it must reach the server
+            // before the TUNE and START meant for whatever it selects.
+            if (peer.takeMenuInvalidation()) { refreshMenu = true; }
+            if (auto reply = menuAck.take(now, "Timed out refreshing the remote menu")) {
+                if (!peer.applyMenu(reply->data())) { throw std::runtime_error("Invalid remote menu from the SDRIAK server"); }
+                if (menuActionInFlight) { --m_syncMenuActions; }
+                menuActionInFlight = false;
+            }
+            bool menuIdle = !menuAck.waiter;
+            if (menuIdle) {
+                std::optional<Client::MenuAction> action;
+                bool queueEmpty;
+                {
+                    std::lock_guard lock(m_mutex);
+                    if (!m_menuActions.empty()) {
+                        action = std::move(m_menuActions.front());
+                        m_menuActions.pop_front();
+                    }
+                    queueEmpty = m_menuActions.empty();
+                }
+                menuIdle = !action && queueEmpty;
+                if (action) {
+                    // Before START, a frequency acknowledged earlier may
+                    // belong to a source this action replaces. Tune again.
+                    if (!streamStarted) {
+                        ++menuEpoch;
+                        acknowledged.reset();
+                    }
+                    menuActionInFlight = action->syncRequired;
+                    auto waiter = peer.sendMenuAction(std::move(*action));
+                    if (menuActionInFlight) { menuAck.set(std::move(waiter)); }
+                    menuIdle = queueEmpty && !menuActionInFlight;
+                }
+                else if (refreshMenu) {
+                    menuAck.set(peer.requestMenu());
+                    refreshMenu = false;
+                    menuIdle = false;
+                }
+            }
+
             // STOP can pass a pending frequency ACK. Keep that waiter until
-            // it completes. An untagged late ACK must never satisfy a new tune.
+            // it completes. An untagged late ACK must never satisfy a new
+            // tune, and one sent before a menu action is not trusted.
             if (auto reply = frequencyAck.take(now, "Timed out waiting for the frequency acknowledgement")) {
                 if (!reply->data().empty()) { throw std::runtime_error("Invalid frequency acknowledgement"); }
-                if (sentRun == activeRun) { acknowledged = sentFrequency; }
+                if (sentRun == activeRun && sentMenuEpoch == menuEpoch) { acknowledged = sentFrequency; }
             }
-            if (request.requested && !streamStarted && acknowledged == request.frequency) {
+            // START waits for outstanding menu work, so it reaches the source
+            // the operator selected. Tuning proceeds and is repeated after a
+            // menu action sent before START.
+            if (request.requested && !streamStarted && menuIdle && acknowledged == request.frequency) {
                 if (!isCurrentTune(request)) { continue; }
                 peer.prepareStream();
                 if (!isCurrentTune(request)) { continue; }
@@ -217,6 +264,7 @@ namespace server {
             if (request.requested && !frequencyAck.waiter && acknowledged != request.frequency) {
                 if (!isCurrentTune(request)) { continue; }
                 sentRun = activeRun;
+                sentMenuEpoch = menuEpoch;
                 sentFrequency = request.frequency;
                 frequencyAck.set(peer.sendFrequency(sentFrequency));
             }
@@ -225,31 +273,6 @@ namespace server {
                 else if (now >= firstIqDeadline) { throw std::runtime_error("The SDRIAK server did not send IQ after Start"); }
             }
 
-            if (peer.takeMenuInvalidation()) { refreshMenu = true; }
-            if (auto reply = menuAck.take(now, "Timed out refreshing the remote menu")) {
-                if (!peer.applyMenu(reply->data())) { throw std::runtime_error("Invalid remote menu from the SDRIAK server"); }
-                if (menuActionInFlight) { --m_syncMenuActions; }
-                menuActionInFlight = false;
-            }
-            if (!menuAck.waiter) {
-                std::optional<Client::MenuAction> action;
-                {
-                    std::lock_guard lock(m_mutex);
-                    if (!m_menuActions.empty()) {
-                        action = std::move(m_menuActions.front());
-                        m_menuActions.pop_front();
-                    }
-                }
-                if (action) {
-                    menuActionInFlight = action->syncRequired;
-                    auto waiter = peer.sendMenuAction(std::move(*action));
-                    if (menuActionInFlight) { menuAck.set(std::move(waiter)); }
-                }
-                else if (refreshMenu) {
-                    menuAck.set(peer.requestMenu());
-                    refreshMenu = false;
-                }
-            }
             if (now >= nextStats) {
                 m_bufferPercent = peer.getRxPrebufferPercent();
                 nextStats = now + 100ms;
