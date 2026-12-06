@@ -12,7 +12,10 @@ namespace qmxserver {
         using namespace std::chrono_literals;
         constexpr int kPollMs = 20;
         constexpr auto kConnectTimeout = 5s;
-        constexpr auto kTuneTimeout = 5s;
+        // A tune unacknowledged this long is reported as overdue. ENet keeps
+        // resending it and disconnects a peer that stops acknowledging, which
+        // goes through the reconnect path.
+        constexpr auto kTuneOverdue = 5s;
         using Packet = std::unique_ptr<ENetPacket, decltype(&enet_packet_destroy)>;
     }
 
@@ -117,9 +120,8 @@ namespace qmxserver {
 
     bool Client::sendPendingFrequency() {
         if (m_frequencyInFlight) {
-            if (Clock::now() < m_tuneDeadline) { return true; }
-            fail("QMX Server did not acknowledge the tune packet");
-            return false;
+            if (Clock::now() >= m_tuneDeadline) { m_tuneOverdue = true; }
+            return true;
         }
 
         std::optional<int64_t> frequency;
@@ -140,6 +142,7 @@ namespace qmxserver {
             const auto& sent = *static_cast<ENetPacket*>(released);
             auto& client = *static_cast<Client*>(sent.userData);
             client.m_frequencyInFlight = false;
+            client.m_tuneOverdue = false;
             // ENet marks the reliable packet sent when it removes it on ACK.
             // This acknowledges transport delivery, not a hardware retune.
             if (sent.flags & ENET_PACKET_FLAG_SENT) { client.m_initialTuneDelivered = true; }
@@ -150,7 +153,7 @@ namespace qmxserver {
         }
         packet.release(); // ENet owns the packet after a successful enqueue.
         m_frequencyInFlight = true;
-        m_tuneDeadline = Clock::now() + kTuneTimeout;
+        m_tuneDeadline = Clock::now() + kTuneOverdue;
         return true;
     }
 

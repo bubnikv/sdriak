@@ -123,6 +123,9 @@ private:
         }
         else if (playback.error().empty()) { SmGui::Text("Not connected"); }
         else { SmGui::TextColoredF(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "%s", playback.error().c_str()); }
+        if (!playback.serverResponding()) {
+            SmGui::TextColoredF(ImVec4(1.0f, 0.75f, 0.2f, 1.0f), "%s", "Server not responding to tuning");
+        }
         const auto dropped = playback.droppedIqBlocks();
         if (dropped != 0) { ImGui::Text("Dropped IQ blocks: %llu", static_cast<unsigned long long>(dropped)); }
     }

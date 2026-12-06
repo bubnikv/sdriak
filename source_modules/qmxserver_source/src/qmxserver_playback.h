@@ -19,6 +19,7 @@ namespace qmxserver {
         const std::string& error() const { return m_error; }
         std::size_t reconnectAttempt() const { return m_reconnectAttempt; }
         uint64_t droppedIqBlocks() const { return m_client ? m_client->droppedIqBlocks() : 0; }
+        bool serverResponding() const { return !m_client || !m_client->tuneOverdue(); }
 
     private:
         void openConnection();

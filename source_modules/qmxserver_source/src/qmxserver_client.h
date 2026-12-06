@@ -23,6 +23,8 @@ namespace qmxserver {
         bool receivedIq() const { return m_receivedIq.load(); }
         const char* failureReason() const { return m_failure.load(); }
         bool connectionLost() const { return m_connectionLost.load(); }
+        // A tune has gone unacknowledged for several seconds on a live link.
+        bool tuneOverdue() const { return m_tuneOverdue.load(); }
         uint64_t droppedIqBlocks() const { return m_droppedIq.load(std::memory_order_relaxed); }
 
     private:
@@ -44,6 +46,7 @@ namespace qmxserver {
         std::atomic<bool> m_initialTuneDelivered{false};
         std::atomic<const char*> m_failure{nullptr};
         std::atomic<bool> m_connectionLost{false};
+        std::atomic<bool> m_tuneOverdue{false};
         std::atomic<uint64_t> m_droppedIq{0};
 
         std::mutex m_tuneMutex;

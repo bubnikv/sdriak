@@ -160,6 +160,21 @@ namespace {
         expect(!fresh->client()->receivedIq() && output->read_for(50ms) == 0, "stale IQ reached the next session");
     }
 
+    // An unacknowledged tune is reported as overdue and leaves the session
+    // to ENet, which resends it. The acknowledgement clears the report.
+    void overdueTuneKeepsSession() {
+        Fixture fixture;
+        auto output = std::make_shared<qmxserver::Client::Stream>(128);
+        auto session = qmxserver::Client::openSession("127.0.0.1", fixture.port, output);
+        auto& client = admit(fixture, *session);
+        client.setFrequency(7100000);
+        expect(fixture.waitForDatagram(), "initial tune did not reach the fixture");
+        expect(waitFor([&] { return client.tuneOverdue(); }, 7s), "an unacknowledged tune was not reported");
+        expect(!client.failureReason() && session->client() == &client, "an overdue tune ended the session");
+        expect(waitFor([&] { fixture.pump(); return client.initialTuneDelivered(); }), "the resent tune was not delivered");
+        expect(waitFor([&] { return !client.tuneOverdue(); }), "the acknowledgement did not clear the overdue report");
+    }
+
     void invalidAdmission() {
         auto output = std::make_shared<qmxserver::Client::Stream>(128);
         Fixture iqOnly(1);
@@ -286,6 +301,7 @@ int main() {
     return test_support::run("qmxserver_client_tests", [] {
         cancelAndStreamWithBackpressure();
         invalidAdmission();
+        overdueTuneKeepsSession();
         firstConnectionFailureStops();
         reconnectPlayback();
         ipv6Loopback();
