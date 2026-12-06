@@ -101,6 +101,9 @@ namespace spectran {
         std::optional<Playback> takePlayback();
         void stop();
         void retire();
+        // After every session has retired: waits until the worker has
+        // stopped the device and shut the RTSA SDK down.
+        static void waitForShutdown();
 
     private:
         struct DiscoveryRequest {

@@ -312,5 +312,7 @@ MOD_EXPORT void _DELETE_INSTANCE_(ModuleManager::Instance* instance) {
 
 MOD_EXPORT void _END_() {
     if (const auto session = activeSession.lock()) { session->retire(); }
+    // Stop the device and shut the SDK down before the process exits.
+    spectran::Session::waitForShutdown();
     config.shutdown();
 }

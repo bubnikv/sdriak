@@ -20,14 +20,22 @@ namespace spectran {
     Session::Session(std::shared_ptr<Stream> output, OpenBackend factory, std::chrono::milliseconds firstIqTimeout)
         : m_output(std::move(output)), m_factory(std::move(factory)), m_firstIqTimeout(firstIqTimeout) {}
 
-    std::shared_ptr<Session> Session::open(std::shared_ptr<Stream> output, OpenBackend factory, std::chrono::milliseconds firstIqTimeout) {
+    namespace {
         // RTSA initialization and shutdown are process-wide. Keep even
         // retired module instances on the same serial worker.
-        static auto* const worker = new SessionWorker;
+        SessionWorker& sessionWorker() {
+            static auto* const worker = new SessionWorker;
+            return *worker;
+        }
+    }
+
+    std::shared_ptr<Session> Session::open(std::shared_ptr<Stream> output, OpenBackend factory, std::chrono::milliseconds firstIqTimeout) {
         auto session = std::shared_ptr<Session>(new Session(std::move(output), std::move(factory), firstIqTimeout));
-        worker->submit([session] { session->run(); });
+        sessionWorker().submit([session] { session->run(); });
         return session;
     }
+
+    void Session::waitForShutdown() { sessionWorker().waitIdle(); }
 
     uint64_t Session::discover(std::string preferred, bool rescan) {
         uint64_t generation;
