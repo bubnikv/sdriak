@@ -359,10 +359,10 @@ namespace {
         SmGui::setDiff("##sel", value);
         int selected = 0;
         SmGui::BeginDisabled();
-        const bool disabledChanged = SmGui::Combo("##sel", &selected, "a b c ");
+        const bool disabledChanged = SmGui::Combo("##sel", &selected, "a\0b\0c\0");
         SmGui::EndDisabled();
         expect(!disabledChanged && selected == 0, "a disabled widget applied a stale remote change");
-        expect(SmGui::Combo("##sel", &selected, "a b c ") && selected == 2, "an enabled widget ignored its change");
+        expect(SmGui::Combo("##sel", &selected, "a\0b\0c\0") && selected == 2, "an enabled widget ignored its change");
         SmGui::setDiff("", {});
         SmGui::init(false);
     }
