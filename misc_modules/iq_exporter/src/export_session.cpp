@@ -1,6 +1,7 @@
 #include "export_session.h"
 
 #include <dsp/buffer/buffer.h>
+#include <dsp/stream.h>
 #include <utils/net.h>
 
 #include <algorithm>
@@ -61,9 +62,13 @@ namespace iq_exporter {
                 return true;
             }
 
+            // Packetizes until the input is used up or a TCP packet stays in
+            // flight. consumed reports how many input samples were taken.
+            // Returns the samples discarded at a gap in the input.
             uint64_t write(net::Socket& socket, const dsp::complex_t* samples, int count, uint64_t first,
-                           const std::atomic<bool>& cancelled) {
+                           const std::atomic<bool>& cancelled, int& consumed) {
                 uint64_t dropped = 0;
+                consumed = 0;
                 if (m_fill != 0 && first != m_nextSample) {
                     // A dropped input block is a discontinuity. Discard
                     // the unsent prefix rather than joining across the gap.
@@ -71,16 +76,15 @@ namespace iq_exporter {
                     reset();
                 }
                 m_nextSample = first;
-                while (count > 0 && !cancelled && socket.isOpen()) {
-                    const int n = std::min(count, (m_size - m_fill) / m_sampleSize);
-                    convert(m_buffer.get() + m_fill, samples, n);
+                while (consumed < count && !cancelled && socket.isOpen()) {
+                    const int n = std::min(count - consumed, (m_size - m_fill) / m_sampleSize);
+                    convert(m_buffer.get() + m_fill, samples + consumed, n);
                     m_fill += n * m_sampleSize;
                     m_nextSample += n;
-                    count -= n;
-                    samples += n;
+                    consumed += n;
                     if (!flush(socket, dropped)) { break; }
                 }
-                return dropped + count;
+                return dropped;
             }
 
         private:
@@ -115,44 +119,70 @@ namespace iq_exporter {
 
     class ExportSession::InputQueue {
     public:
-        static constexpr int kBlockSamples = 4096;
+        // Two of the largest stream blocks, so one block can be on the wire
+        // while the next is queued. Pages are committed only when written.
+        static constexpr size_t kCapacity = 2 * size_t(STREAM_BUFFER_SIZE);
+        static constexpr size_t kSegments = 64;
 
-        struct Block {
-            std::array<dsp::complex_t, kBlockSamples> samples;
-            int count;
+        // One accepted input block. start is the producer's running sample
+        // index, so a segment can wrap at the end of the ring.
+        struct Segment {
             uint64_t first;
+            uint64_t start;
+            int count;
         };
 
-        // Single producer and consumer. The producer copies at most eight
-        // blocks per call, then drops the tail. Only the network worker
+        InputQueue() : m_samples(int(kCapacity)) {}
+
+        // Single producer and consumer. The producer keeps the head of a block
+        // that does not fit and drops its tail. Only the network worker
         // packetizes or uses sockets.
         int push(const dsp::complex_t* samples, int count, uint64_t first) {
-            auto tail = m_tail.load(std::memory_order_relaxed);
-            const auto available = m_blocks.size() - (tail - m_head.load(std::memory_order_acquire));
-            int queued = 0;
-            for (size_t slots = 0; slots < available && queued < count; ++slots) {
-                auto& block = m_blocks[tail % m_blocks.size()];
-                block.count = std::min(kBlockSamples, count - queued);
-                block.first = first + queued;
-                std::memcpy(block.samples.data(), samples + queued, block.count * sizeof(dsp::complex_t));
-                queued += block.count;
-                m_tail.store(++tail, std::memory_order_release);
-            }
+            const auto tail = m_tail.load(std::memory_order_relaxed);
+            if (tail - m_head.load(std::memory_order_acquire) == kSegments) { return 0; }
+            const auto used = m_produced - m_consumed.load(std::memory_order_acquire);
+            const int queued = int(std::min<uint64_t>(uint64_t(count), kCapacity - used));
+            if (queued == 0) { return 0; }
+
+            const size_t offset = size_t(m_produced % kCapacity);
+            const size_t contiguous = std::min<size_t>(size_t(queued), kCapacity - offset);
+            std::memcpy(m_samples.get() + offset, samples, contiguous * sizeof(dsp::complex_t));
+            std::memcpy(m_samples.get(), samples + contiguous, (size_t(queued) - contiguous) * sizeof(dsp::complex_t));
+            m_segments[tail % kSegments] = {first, m_produced, queued};
+            m_produced += uint64_t(queued);
+            m_tail.store(tail + 1, std::memory_order_release);
             return queued;
         }
 
-        const Block* front() const {
+        const Segment* front() const {
             const auto head = m_head.load(std::memory_order_relaxed);
             if (head == m_tail.load(std::memory_order_acquire)) { return nullptr; }
-            return &m_blocks[head % m_blocks.size()];
+            return &m_segments[head % kSegments];
         }
 
-        void pop() {
-            m_head.store(m_head.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+        const dsp::complex_t* data(uint64_t start) const { return m_samples.get() + start % kCapacity; }
+        static int contiguous(uint64_t start, int count) {
+            return int(std::min<uint64_t>(uint64_t(count), kCapacity - start % kCapacity));
+        }
+
+        // Consumer only. Releases the first count samples of the front
+        // segment and retires the segment once it is used up.
+        void advance(int count) {
+            if (count <= 0) { return; }
+            const auto head = m_head.load(std::memory_order_relaxed);
+            auto& segment = m_segments[head % kSegments];
+            segment.first += uint64_t(count);
+            segment.start += uint64_t(count);
+            segment.count -= count;
+            m_consumed.store(segment.start, std::memory_order_release);
+            if (segment.count == 0) { m_head.store(head + 1, std::memory_order_release); }
         }
 
     private:
-        std::array<Block, 8> m_blocks;
+        dsp::buffer::Buffer<dsp::complex_t> m_samples;
+        std::array<Segment, kSegments> m_segments{};
+        uint64_t m_produced = 0; // Producer only.
+        std::atomic<uint64_t> m_consumed{0};
         std::atomic<uint64_t> m_head{0};
         std::atomic<uint64_t> m_tail{0};
     };
@@ -253,11 +283,16 @@ namespace iq_exporter {
 
             uint64_t dropped = 0;
             if (writer.flush(*socket, dropped)) {
-                if (const auto* block = input->front()) {
-                    dropped += writer.write(*socket, block->samples.data(), block->count, block->first, m_cancelled);
-                    input->pop();
+                if (const auto* segment = input->front()) {
+                    // Write up to the end of the ring. A full TCP socket keeps
+                    // the rest of the segment queued for the next pass.
+                    const int part = InputQueue::contiguous(segment->start, segment->count);
+                    int consumed = 0;
+                    dropped += writer.write(*socket, input->data(segment->start), part, segment->first, m_cancelled, consumed);
+                    input->advance(consumed);
                     if (dropped != 0) { m_dropped.fetch_add(dropped, std::memory_order_relaxed); }
-                    continue;
+                    if (consumed != 0) { continue; }
+                    dropped = 0;
                 }
             }
             if (dropped != 0) { m_dropped.fetch_add(dropped, std::memory_order_relaxed); }

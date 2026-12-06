@@ -140,6 +140,33 @@ namespace {
         expectStatus(*session, Status::Closed, "an idle TCP client did not detect EOF");
     }
 
+    // A HackRF transfer is 131,072 samples. The whole block must reach an
+    // idle reader even though it is larger than any packet.
+    void largeBlockIsNotTruncated() {
+        LocalPort endpoint;
+        Exporter exporter;
+        constexpr int packetSize = 32768;
+        constexpr int blockSamples = 131072;
+        auto session = exporter.start({"127.0.0.1", endpoint.port, PROTOCOL_TCP_CLIENT, SAMPLE_TYPE_FLOAT32, packetSize});
+        auto receiver = endpoint.accept();
+        expectStatus(*session, Status::Connected, "TCP client did not connect");
+
+        float next = 0;
+        appendSamples(*session, 1, blockSamples, next);
+        expect(session->droppedSamples() == 0, "a large input block was truncated");
+
+        const size_t expected = size_t(blockSamples) * sizeof(dsp::complex_t);
+        std::vector<uint8_t> received;
+        std::array<uint8_t, 65536> bytes;
+        for (auto deadline = Clock::now() + 4s; received.size() < expected && Clock::now() < deadline;) {
+            const int count = receiver->recv(bytes.data(), bytes.size(), false, 250);
+            if (count > 0) { received.insert(received.end(), bytes.data(), bytes.data() + count); }
+        }
+        expect(received.size() == expected, "the large block did not arrive whole");
+        checkWholePackets(received, packetSize);
+        expect(session->droppedSamples() == 0, "the large block lost samples on the wire");
+    }
+
     void expectInt16Packet(net::Socket& peer, int16_t value) {
         std::array<int16_t, 8> data{};
         const int bytes = sizeof(data);
@@ -221,6 +248,7 @@ namespace {
 int main() {
     return test_support::run("iq_exporter_session_tests", [] {
         backpressureKeepsPacketsWhole();
+        largeBlockIsNotTruncated();
         listenerReplacementAndIndependentUdp();
         latestJobAndFailure();
     });
