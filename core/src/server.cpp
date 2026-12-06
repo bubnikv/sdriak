@@ -159,8 +159,11 @@ namespace server {
         }
 
         // The rate packet has its own buffer because both the control path
-        // and the DSP sender can announce it. Hold streamSendMtx through the
-        // IQ write so it stays ordered with control-side rate announcements.
+        // and the DSP sender can announce it. streamSendMtx keeps a rate
+        // packet from interleaving with an IQ packet on the wire. The
+        // announcement follows the latest recorded rate at send time, not the
+        // rate the IQ was produced at, so IQ still in the DSP pipeline at the
+        // old rate can follow a new announcement.
         bool sendSampleRateLocked() {
             if (sentRateRevision.load() == sampleRateRevision.load()) { return true; }
             uint64_t revision;
