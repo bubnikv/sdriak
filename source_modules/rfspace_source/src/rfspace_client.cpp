@@ -14,6 +14,12 @@ namespace rfspace {
         constexpr size_t kMaxPendingCommands = 128;
         constexpr uint64_t kRunComplex16 = RFSPACE_SAMP_FORMAT_COMPLEX | (RFSPACE_STATE_RUN << 8);
         constexpr uint64_t kIdle = RFSPACE_STATE_IDLE << 8;
+        // A capture numbers its data packets from 0 and wraps from 65535 to
+        // 1, so sequence 0 marks the start of a new capture. A run waits for
+        // it so packets still in flight from the previous capture are not
+        // published or taken as the new run's first IQ. A receiver that does
+        // not restart its numbering is accepted after this long.
+        constexpr auto kCaptureStartWait = 250ms;
 
         uint64_t readLE(const uint8_t* data, size_t size) {
             uint64_t value = 0;
@@ -260,6 +266,8 @@ namespace rfspace {
         uint64_t run = 0;
         int buffered = 0;
         int blockSize = 0;
+        bool captureStarted = false;
+        Clock::time_point firstPacket;
         while (!closing()) {
             const int size = m_udp->recv(bytes, RFSPACE_UDP_RECV_SIZE, false, kPollMs);
             if (size < 0 || !m_udp->isOpen()) { fail("Could not receive RFSpace UDP samples"); break; }
@@ -274,8 +282,14 @@ namespace rfspace {
                 buffered = 0;
                 blockSize = m_blockSize;
                 run = active;
+                captureStarted = false;
+                firstPacket = Clock::now();
             }
             if (run == 0) { continue; }
+            if (!captureStarted) {
+                if (readLE(bytes + 2, 2) != 0 && Clock::now() - firstPacket < kCaptureStartWait) { continue; }
+                captureStarted = true;
+            }
 
             const int samples = (size - 4) / 4;
             for (int offset = 0; offset < samples;) {

@@ -77,8 +77,8 @@ namespace {
     const std::vector<uint8_t> stop = {8, 0, 0x18, 0, 0, 1, 0, 0};
     const std::vector<uint8_t> start = {8, 0, 0x18, 0, 0x80, 2, 0, 0};
 
-    void sendIq(net::Socket& udp, int16_t i) {
-        std::array<uint8_t, 36> packet{36, 0x80};
+    void sendIq(net::Socket& udp, int16_t i, uint16_t sequence = 0) {
+        std::array<uint8_t, 36> packet{36, 0x80, uint8_t(sequence), uint8_t(sequence >> 8)};
         for (size_t offset = 4; offset < packet.size(); offset += 4) {
             packet[offset] = uint8_t(i);
             packet[offset + 1] = uint8_t(uint16_t(i) >> 8);
@@ -143,10 +143,31 @@ namespace {
         const auto next = client.start();
         expectCommand(*peer, start);
         expect(next != first && !client.receivedIq(next), "previous IQ confirmed the replacement run");
+        // A late packet from the stopped capture arrives after the restart.
+        sendIq(*udp, 8192, 7);
+        expect(output->read_for(75ms) == 0 && !client.receivedIq(next),
+               "a packet from the stopped capture was published or confirmed the replacement run");
         sendIq(*udp, -16384);
         expect(output->read_for(1s) == 4 && output->readBuf[0].re == -0.5f,
                "replacement run retained samples from the stopped run");
         expect(waitFor([&] { return client.receivedIq(next); }), "replacement IQ was not confirmed");
+        output->flush();
+        // Take the packet's second block so none is left for the next run.
+        expect(output->read_for(1s) == 4 && output->readBuf[0].re == -0.5f, "second block of the packet was lost");
+        output->flush();
+
+        // A receiver that does not restart its numbering still streams.
+        client.stop();
+        expectCommand(*peer, stop);
+        const auto third = client.start();
+        expectCommand(*peer, start);
+        sendIq(*udp, 8192, 40);
+        expect(output->read_for(75ms) == 0, "a mid-sequence packet was accepted before the capture start wait");
+        std::this_thread::sleep_for(300ms);
+        sendIq(*udp, 8192, 41);
+        expect(output->read_for(1s) == 4 && output->readBuf[0].re == 0.25f,
+               "a receiver without a sequence restart never streamed");
+        expect(waitFor([&] { return client.receivedIq(third); }), "IQ without a sequence restart was not confirmed");
         output->flush();
 
         peer->close();
