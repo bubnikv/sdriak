@@ -115,15 +115,44 @@ namespace {
         expect(dispatcher.post([&] { executed.push_back(2); }), "could not post second task");
         testTime += 4ms;
 
-        dispatcher.drain();
+        expect(dispatcher.drain(), "drain did not report the work left after a budget yield");
         expect(executed == std::vector<int>{1}, "pump started another task after its wall-clock budget");
         auto stats = dispatcher.diagnostics().value();
         expect(stats.budgetYields == 1 && stats.pending == 2, "remaining work was not recorded");
         expect(stats.lastDrain == 2ms && stats.maxTask == 2ms, "incorrect execution timings");
         expect(stats.maxQueueDelay == 4ms && stats.oldestQueuedAge == 6ms, "incorrect queue timings");
 
-        dispatcher.drain();
+        expect(!dispatcher.drain(), "drain reported work after emptying the queue");
         expect(executed == std::vector<int>{1, 2, 3}, "budget yield changed FIFO order");
+    }
+
+    void checkWakeHandler() {
+        gui::UiDispatcher dispatcher;
+        dispatcher.open();
+        int wakes = 0;
+        bool lockFree = false;
+        dispatcher.setWakeHandler([&] {
+            ++wakes;
+            // The handler runs outside the lock, so it can reach the dispatcher.
+            lockFree = dispatcher.diagnostics().has_value();
+        });
+
+        expect(dispatcher.post([] {}), "could not post first task");
+        expect(wakes == 1 && lockFree, "first post did not wake the app loop outside the lock");
+        expect(dispatcher.post([] {}), "could not post second task");
+        expect(wakes == 1, "post to a non-empty queue woke the app loop again");
+        expect(!dispatcher.drain(256, 1s), "drain reported work after emptying the queue");
+
+        std::thread worker([&] { (void)dispatcher.post([] {}); });
+        worker.join();
+        expect(wakes == 2, "post from a worker to an empty queue did not wake the app loop");
+        expect(!dispatcher.drain(256, 1s), "drain reported work after emptying the queue");
+
+        dispatcher.close();
+        dispatcher.open();
+        expect(dispatcher.post([] {}), "reopened dispatcher rejected work");
+        expect(wakes == 2, "close did not clear the wake handler");
+        dispatcher.close();
     }
 }
 
@@ -133,5 +162,6 @@ int main() {
         checkCapacityAndShutdown();
         checkTimeBudget();
         checkFailureLogLimit();
+        checkWakeHandler();
     });
 }

@@ -125,7 +125,7 @@ widget draws, so a task may change state that widgets read that frame.
 `post(task, expectedGeneration)` queues in FIFO order and returns false when:
 
 - the task is empty;
-- posting is disabled (closed, or paused on Android, see below);
+- posting is disabled (the dispatcher is closed);
 - 1024 tasks are already queued (`kMaxPendingTasks`);
 - `expectedGeneration` is given and no longer matches `generation()`.
 
@@ -136,19 +136,22 @@ post fails. Each rejection reason is logged at most once per second
 (`kLogInterval`) with the running total.
 
 Tasks capture values, or check a weak reference or generation of their owner
-before acting. `close()` does not cancel per owner.
+before acting. `close()` does not cancel per owner. Tasks may run while the
+app has no window (Android in the background), so they must not call ImGui or
+GL.
 
 ### Draining
 
 The GLFW loop calls `drain()` after `glfwPollEvents()` on every pass, whether
-or not the window draws a frame, so a minimized window still drains. Android
-drains whenever an EGL display exists, also while frame rendering is paused.
+or not the window draws a frame, so a minimized window still drains. The
+Android loop drains on every pass, with or without a window or EGL display.
 
 `drain(256, 1 ms)` takes at most 256 tasks that were queued when the pass
 started; tasks posted during the pass wait for the next one. The budget is
 checked before each task, so one slow task can exceed it but no further task
 starts. A pass stops early if a producer holds the lock (`try_lock`) or if the
-generation changes. Tasks run outside the lock.
+generation changes. Tasks run outside the lock. `drain()` returns true when
+tasks may still be queued.
 
 ### Exceptions
 
@@ -158,9 +161,16 @@ next logged line reports how many failures were not logged.
 
 ### Android
 
-`APP_CMD_TERM_WINDOW` disables posting and `APP_CMD_INIT_WINDOW` enables it
-again when an EGL display exists. Tasks already queued keep their order and run
-once draining resumes.
+Posting stays enabled for the whole UI lifetime, also between
+`APP_CMD_TERM_WINDOW` and `APP_CMD_INIT_WINDOW`. While no frame is drawn
+(no window, paused rendering, or the dark sleep phase), the loop blocks in
+`ALooper_pollOnce` for up to 250 ms. The dispatcher's wake handler
+(`setWakeHandler`) calls `ALooper_wake` when a post makes the queue non-empty,
+so a task posted from rigctl or a source worker runs within one loop pass. The
+JNI sleep and back callbacks wake the loop the same way.
+
+Source checks driven by frames (`uiTick`, `onFrameDraw`) still need frames:
+first-IQ timeouts and client reconnects wait until rendering resumes.
 
 ### Diagnostics
 

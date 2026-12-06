@@ -27,6 +27,11 @@ namespace gui {
         if (m_uiThread == std::this_thread::get_id()) { m_postingEnabled = enabled; }
     }
 
+    void UiDispatcher::setWakeHandler(Task wake) {
+        std::lock_guard lock(m_mutex);
+        if (m_uiThread == std::this_thread::get_id()) { m_wake = std::move(wake); }
+    }
+
     bool UiDispatcher::post(Task task, std::optional<uint64_t> expectedGeneration) {
         std::unique_lock lock(m_mutex);
         auto rejection = Rejection::None;
@@ -53,16 +58,22 @@ namespace gui {
         }
         m_tasks.push_back({std::move(task), m_now()});
         m_diagnostics.highWaterMark = (std::max)(m_diagnostics.highWaterMark, m_tasks.size());
+        if (m_tasks.size() == 1 && m_wake) {
+            auto wake = m_wake;
+            lock.unlock();
+            wake();
+        }
         return true;
     }
 
-    void UiDispatcher::drain(std::size_t maxTasks, Clock::duration budget) {
+    bool UiDispatcher::drain(std::size_t maxTasks, Clock::duration budget) {
         const auto started = m_now();
         std::size_t count;
         uint64_t generation;
         {
             std::unique_lock lock(m_mutex, std::try_to_lock);
-            if (!lock || m_uiThread != std::this_thread::get_id()) { return; }
+            if (!lock) { return true; }
+            if (m_uiThread != std::this_thread::get_id()) { return false; }
             count = (std::min)(maxTasks, m_tasks.size());
             generation = this->generation();
         }
@@ -99,6 +110,8 @@ namespace gui {
         }
         m_diagnostics.lastDrain = m_now() - started;
         m_diagnostics.maxDrain = (std::max)(m_diagnostics.maxDrain, m_diagnostics.lastDrain);
+        std::unique_lock lock(m_mutex, std::try_to_lock);
+        return !lock || !m_tasks.empty();
     }
 
     void UiDispatcher::reportFailure(const char* reason) {
@@ -126,9 +139,11 @@ namespace gui {
 
     void UiDispatcher::close() {
         std::deque<Entry> discarded;
+        Task wake;
         {
             std::lock_guard lock(m_mutex);
             m_uiThread = {};
+            wake.swap(m_wake);
             m_postingEnabled = false;
             ++m_generation;
             m_diagnostics.discarded += m_tasks.size();

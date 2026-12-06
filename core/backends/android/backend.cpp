@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <gui/icons.h>
 #include <gui/style.h>
@@ -44,6 +45,9 @@ namespace backend {
     bool pauseRendering = false;
     std::atomic<bool> sleepScreenDimmed{false};   // True during DIM and DARK phases (set via JNI)
     std::atomic<bool> sleepRenderPaused{false};   // True during DARK phase only (set via JNI)
+    // The render loop's looper while it runs, for wakes from JNI threads.
+    std::mutex appLooperMutex;
+    ALooper* appLooper = nullptr;
     std::atomic<bool> sleepBlackFrameSent{false}; // Ensures one black frame before pausing
     std::atomic<bool> audioOutputOpenSLES{false};
     std::atomic<bool> backInvokedPending{false};  // Back via OnBackInvokedCallback (set on UI thread via JNI)
@@ -212,7 +216,6 @@ namespace backend {
                 doPartialInit();
                 pauseRendering = false;
             }
-            gui::uiDispatcher().setPostingEnabled(_EglDisplay != EGL_NO_DISPLAY);
             exited = false;
             resumeSleepTimer();
             break;
@@ -221,7 +224,6 @@ namespace backend {
             handleImGuiAppFocusChange(false);
             suspendSleepTimer();
             pauseRendering = true;
-            gui::uiDispatcher().setPostingEnabled(false);
             backend::end();
             break;
         case APP_CMD_GAINED_FOCUS:
@@ -805,14 +807,47 @@ namespace backend {
     void getMouseScreenPos(double& x, double& y) { x = 0; y = 0; }
     void setMouseScreenPos(double x, double y) {}
 
+    // Wakes the app thread from a blocking poll. Safe from any thread.
+    void wakeAppThread() {
+        std::lock_guard lock(appLooperMutex);
+        if (appLooper) { ALooper_wake(appLooper); }
+    }
+
+    // Longest wait for looper events while no frame is drawn. Posted UI tasks
+    // and the JNI sleep/back flags wake the poll earlier.
+    constexpr int kIdlePollMs = 250;
+
     int renderLoop() {
+        // Posted tasks keep running without a window, so rigctl and source
+        // workers are not rejected while the app is in the background.
+        {
+            std::lock_guard lock(appLooperMutex);
+            appLooper = app->looper;
+        }
+        gui::uiDispatcher().setWakeHandler(wakeAppThread);
+        struct Unbind {
+            ~Unbind() {
+                gui::uiDispatcher().setWakeHandler({});
+                std::lock_guard lock(appLooperMutex);
+                appLooper = nullptr;
+            }
+        } unbind;
+
+        bool tasksPending = false;
         while (true) {
             int out_events;
             struct android_poll_source* out_data;
 
+            // Block only while nothing is drawn and no task is queued.
+            const bool drawing = _EglDisplay != EGL_NO_DISPLAY && !pauseRendering && !sleepRenderPaused;
+            int timeout = (drawing || tasksPending) ? 0 : kIdlePollMs;
             while (true) {
-                int poll_result = ALooper_pollOnce(0, NULL, &out_events, (void**)&out_data);
-                if (poll_result == ALOOPER_POLL_TIMEOUT || poll_result == ALOOPER_POLL_WAKE || poll_result == ALOOPER_POLL_ERROR) {
+                int poll_result = ALooper_pollOnce(timeout, NULL, &out_events, (void**)&out_data);
+                timeout = 0;
+                // A wake only ends the wait. Events still queued are
+                // processed before the next drain.
+                if (poll_result == ALOOPER_POLL_WAKE) { continue; }
+                if (poll_result == ALOOPER_POLL_TIMEOUT || poll_result == ALOOPER_POLL_ERROR) {
                     break;
                 }
 
@@ -832,8 +867,8 @@ namespace backend {
                 }
             }
 
+            tasksPending = gui::uiDispatcher().drain();
             if (_EglDisplay == EGL_NO_DISPLAY) { continue; }
-            gui::uiDispatcher().drain();
 
             if (!pauseRendering && !sleepRenderPaused) {
                 sleepBlackFrameSent = false;
@@ -892,18 +927,14 @@ namespace backend {
                     resetSleepToActive();
                 }
 
-                // Sleep-mode pause: submit one black frame, then idle.
-                // EGL surface stays alive, GPU goes idle.
+                // Sleep-mode pause: submit one black frame, then idle in
+                // the looper poll. EGL surface stays alive, GPU goes idle.
                 if (!sleepBlackFrameSent) {
                     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
                     glClear(GL_COLOR_BUFFER_BIT);
                     eglSwapBuffers(_EglDisplay, _EglSurface);
                     sleepBlackFrameSent = true;
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            }
-            else {
-                std::this_thread::sleep_for(std::chrono::milliseconds(30));
             }
         }
 
@@ -1194,7 +1225,6 @@ extern "C" {
             backend::doPartialInit();
             backend::pauseRendering = false;
             gui::uiDispatcher().open();
-            gui::uiDispatcher().setPostingEnabled(backend::_EglDisplay != EGL_NO_DISPLAY);
             backend::renderLoop();
             gui::uiDispatcher().close();
             return;
@@ -1221,6 +1251,7 @@ extern "C" {
         if (!paused) {
             backend::sleepBlackFrameSent = false;
         }
+        backend::wakeAppThread();
     }
 
     // JNI native method: MainActivity.nativeSetSleepScreenDimmed(boolean)
@@ -1235,6 +1266,7 @@ extern "C" {
 // Runs on the UI thread; the app thread consumes the flag in renderLoop().
 extern "C" JNIEXPORT void JNICALL Java_org_ok1iak_sdriak_MainActivity_nativeOnBackInvoked(JNIEnv*, jobject) {
     backend::backInvokedPending = true;
+    backend::wakeAppThread();
 }
 
 extern "C" JNIEXPORT void JNICALL Java_org_ok1iak_sdriak_MainActivity_notifyUsbHotplugChangedNative(JNIEnv*, jobject) {

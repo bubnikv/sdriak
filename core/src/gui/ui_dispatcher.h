@@ -13,9 +13,11 @@
 
 namespace gui {
     // Hands short UI state changes from workers to the app thread. Tasks run
-    // between frames and may rely on UI thread affinity. Widget drawing needs
-    // its own frame callback. Capture values or check the lifetime of owners
-    // that may be destroyed before a queued task runs.
+    // between frames and may rely on UI thread affinity. They may also run
+    // while the app has no window (Android in the background), so they must
+    // not call ImGui or GL. Widget drawing needs its own frame callback.
+    // Capture values or check the lifetime of owners that may be destroyed
+    // before a queued task runs.
     class UiDispatcher {
     public:
         using Clock = std::chrono::steady_clock;
@@ -50,9 +52,13 @@ namespace gui {
         // Called by the app thread at the start of its UI lifetime.
         void open();
         bool isUiThread() const;
-        // The UI owner can reject new posts temporarily while its rendering
-        // context is unavailable. Already queued tasks keep their FIFO order.
+        // The UI owner can reject new posts temporarily. Already queued
+        // tasks keep their FIFO order.
         void setPostingEnabled(bool enabled);
+        // App thread. Called by the post that makes an empty queue non-empty,
+        // on the posting thread and outside the lock, so an app loop that
+        // blocks between frames can wake up and drain. Cleared by close().
+        void setWakeHandler(Task wake);
         // Changes when the app opens or closes the dispatcher.
         uint64_t generation() const { return m_generation.load(std::memory_order_relaxed); }
 
@@ -64,7 +70,9 @@ namespace gui {
         // Called by the app loop. Work posted during this batch waits for the
         // next pass. The deadline is checked before starting each task. Tasks
         // and their destructors run outside the lock and must return promptly.
-        void drain(std::size_t maxTasks = 256, Clock::duration budget = kDefaultBudget);
+        // Returns true when tasks may remain queued, so the caller should
+        // drain again before blocking.
+        bool drain(std::size_t maxTasks = 256, Clock::duration budget = kDefaultBudget);
 
         // App thread. Returns no sample if producers currently hold the lock.
         std::optional<Diagnostics> diagnostics() const;
@@ -89,6 +97,7 @@ namespace gui {
         bool m_postingEnabled = false;
         std::atomic<uint64_t> m_generation{0};
         std::deque<Entry> m_tasks;
+        Task m_wake;
         std::array<std::optional<Clock::time_point>, static_cast<std::size_t>(Rejection::Count)> m_nextRejectionLog{};
         // Queue counters are protected by m_mutex. Execution counters are
         // read and written only by the app thread.
