@@ -3,8 +3,8 @@
 #
 add_cmake_project(libairspyhf
     GIT_REPOSITORY https://github.com/airspy/airspyhf
-    # master @ 2026-05-31; bump when intentional.
-    GIT_TAG        30e0422ab5eae0fecd429b29e89c6e8699bb5cd6
+    # 2026-11-24: includes the sample-rate discovery heap overflow fix.
+    GIT_TAG        eebf116c4a1dc52a6978a3a1f7968a5fa7f065f9
     GIT_SHALLOW    OFF
     PATCH_COMMAND  ${CMAKE_COMMAND}
                        -DSRC=<SOURCE_DIR>

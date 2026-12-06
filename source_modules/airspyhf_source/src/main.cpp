@@ -9,6 +9,10 @@
 #include <airspyhf.h>
 #include <gui/widgets/stepped_slider.h>
 
+#include <array>
+#include <cstdio>
+#include <utility>
+
 #ifdef __ANDROID__
 #include <android_backend.h>
 #endif
@@ -41,6 +45,7 @@ public:
         handler.startHandler = start;
         handler.stopHandler = stop;
         handler.tuneHandler = tune;
+        handler.uiTickHandler = uiTick;
         handler.stream = &stream;
 
         refresh();
@@ -48,7 +53,7 @@ public:
         std::string devSerial = config.read().value("device", std::string());
         selectByString(devSerial);
 
-        sigpath::sourceManager.registerSource("Airspy HF+", &handler);
+        sigpath::sourceManager.registerSource("Airspy HF+", &handler, serverTick);
     }
 
     ~AirspyHFSourceModule() {
@@ -104,13 +109,12 @@ public:
     }
 
     void selectFirst() {
+        devId = 0;
         if (devList.size() != 0) {
             selectBySerial(devList[0]);
             return;
         }
-        selectedSerial = 0;
-        selectedSerStr.clear();
-        devId = 0;
+        clearDeviceSelection();
     }
 
     void selectByString(std::string serial) {
@@ -119,6 +123,7 @@ public:
             sprintf(buf, "%016" PRIX64, devList[i]);
             std::string str = buf;
             if (serial == str) {
+                devId = i;
                 selectBySerial(devList[i]);
                 return;
             }
@@ -127,55 +132,43 @@ public:
     }
 
     void selectBySerial(uint64_t serial) {
+        clearDeviceSelection();
 #ifdef __ANDROID__
         backend::UsbDeviceLease usbHandle(backend::AIRSPYHF_VIDPIDS);
-        if (!usbHandle.valid()) {
-            selectedSerial = 0;
-            selectedSerStr.clear();
+        if (!usbHandle.valid()) { return; }
+#endif
+        airspyhf_device_t* dev = nullptr;
+#ifndef __ANDROID__
+        int err = airspyhf_open_sn(&dev, serial);
+#else
+        int err = airspyhf_open_fd(&dev, usbHandle.fd());
+#endif
+        char serialText[17];
+        std::snprintf(serialText, sizeof(serialText), "%016" PRIX64, serial);
+        if (err != AIRSPYHF_SUCCESS) {
+            flog::error("Could not open Airspy HF+ {} (error {})", serialText, err);
             return;
         }
-#endif
-        airspyhf_device_t* dev;
-        try {
-#ifndef __ANDROID__
-            int err = airspyhf_open_sn(&dev, serial);
-#else
-            flog::warn("====  CALLING airspyhf_open_fd  ====");
-            int err = airspyhf_open_fd(&dev, usbHandle.fd());
-            flog::warn("====  CALLED airspyhf_open_fd  => ({0}) ====", err);
-#endif
-            if (err != 0) {
-                char buf[1024];
-                sprintf(buf, "%016" PRIX64, serial);
-                flog::error("Could not open Airspy HF+ {0}", buf);
-                selectedSerial = 0;
-                return;
-            }
-        }
-        catch (const std::exception& e) {
-            char buf[1024];
-            sprintf(buf, "%016" PRIX64, serial);
-            flog::error("Could not open Airspy HF+ {}", buf);
+
+        std::array<uint32_t, 256> sampleRates{};
+        uint32_t rateCount = 0;
+        const bool gotRates = airspyhf_get_samplerates(dev, &rateCount, 0) == AIRSPYHF_SUCCESS
+            && rateCount > 0 && rateCount <= sampleRates.size()
+            && airspyhf_get_samplerates(dev, sampleRates.data(), rateCount) == AIRSPYHF_SUCCESS;
+        airspyhf_close(dev);
+        if (!gotRates) {
+            flog::error("Could not read sample rates from Airspy HF+ {}", serialText);
             return;
         }
 
         selectedSerial = serial;
-
-        uint32_t sampleRates[256];
-        airspyhf_get_samplerates(dev, sampleRates, 0);
-        int n = sampleRates[0];
-        airspyhf_get_samplerates(dev, sampleRates, n);
-        sampleRateList.clear();
-        sampleRateListTxt = "";
-        for (int i = 0; i < n; i++) {
-            sampleRateList.push_back(sampleRates[i]);
-            sampleRateListTxt += getBandwdithScaled(sampleRates[i]);
+        selectedSerStr = serialText;
+        sampleRateList.assign(sampleRates.begin(), sampleRates.begin() + rateCount);
+        for (uint32_t rate : sampleRateList) {
+            sampleRateListTxt += (rate % 1000 == 0) ? std::to_string(rate / 1000) + " kS/s"
+                                                   : std::to_string(rate) + " S/s";
             sampleRateListTxt += '\0';
         }
-
-        char buf[1024];
-        sprintf(buf, "%016" PRIX64, serial);
-        selectedSerStr = std::string(buf);
 
         // Load config here
         {
@@ -208,11 +201,17 @@ public:
             dev.tryGet("lna", hfLNA);
             dev.tryGet("attenuation", atten);
         }
-
-        airspyhf_close(dev);
     }
 
 private:
+    void clearDeviceSelection() {
+        selectedSerial = 0;
+        selectedSerStr.clear();
+        sampleRateList.clear();
+        sampleRateListTxt.clear();
+        srId = 0;
+    }
+
 #ifdef __ANDROID__
     void refreshAndroidSelection() {
         refresh();
@@ -236,20 +235,6 @@ private:
     }
 #endif
 
-    std::string getBandwdithScaled(double bw) {
-        char buf[1024];
-        if (bw >= 1000000.0) {
-            sprintf(buf, "%.1lfMHz", bw / 1000000.0);
-        }
-        else if (bw >= 1000.0) {
-            sprintf(buf, "%.1lfKHz", bw / 1000.0);
-        }
-        else {
-            sprintf(buf, "%.1lfHz", bw);
-        }
-        return std::string(buf);
-    }
-
     static void menuSelected(void* ctx) {
         AirspyHFSourceModule* _this = (AirspyHFSourceModule*)ctx;
         core::setInputSampleRate(_this->sampleRate);
@@ -268,61 +253,95 @@ private:
     }
 
     static void start(void* ctx) {
-        AirspyHFSourceModule* _this = (AirspyHFSourceModule*)ctx;
-        if (_this->running) { return; }
+        auto& source = *static_cast<AirspyHFSourceModule*>(ctx);
+        if (source.running) { return; }
+        source.startupError.clear();
 #ifdef __ANDROID__
-        _this->refreshAndroidSelectionIfNeeded();
+        source.refreshAndroidSelectionIfNeeded();
 #endif
-        if (_this->selectedSerial == 0) {
-            flog::error("Tried to start AirspyHF+ source with null serial");
+        if (source.selectedSerial == 0) {
+            source.failStartup("Select an Airspy HF+ receiver before starting");
             return;
         }
 
 #ifndef __ANDROID__
-            int err = airspyhf_open_sn(&_this->openDev, _this->selectedSerial);
+        int err = airspyhf_open_sn(&source.openDev, source.selectedSerial);
 #else
-            if (!_this->androidUsbHandle.acquire(backend::AIRSPYHF_VIDPIDS)) {
-                flog::error("Tried to start AirspyHF+ source without a valid USB handle");
-                return;
-            }
-            int err = airspyhf_open_fd(&_this->openDev, _this->androidUsbHandle.fd());
+        if (!source.androidUsbHandle.acquire(backend::AIRSPYHF_VIDPIDS)) {
+            source.failStartup("Could not access the Airspy HF+ USB device");
+            return;
+        }
+        int err = airspyhf_open_fd(&source.openDev, source.androidUsbHandle.fd());
 #endif
-        if (err != 0) {
-            char buf[1024];
-            sprintf(buf, "%016" PRIX64, _this->selectedSerial);
-            flog::error("Could not open Airspy HF+ {0}", buf);
-#ifdef __ANDROID__
-            _this->androidUsbHandle.reset();
-#endif
+        if (err != AIRSPYHF_SUCCESS) {
+            source.failStartup("Could not open Airspy HF+ " + source.selectedSerStr + " (error " + std::to_string(err) + ")");
             return;
         }
 
-        airspyhf_set_samplerate(_this->openDev, _this->sampleRateList[_this->srId]);
-        airspyhf_set_freq(_this->openDev, _this->freq);
-        airspyhf_set_hf_agc(_this->openDev, (_this->agcMode != 0));
-        if (_this->agcMode > 0) {
-            airspyhf_set_hf_agc_threshold(_this->openDev, _this->agcMode - 1);
+        const uint32_t rate = source.sampleRateList[source.srId];
+        err = airspyhf_set_samplerate(source.openDev, rate);
+        if (err != AIRSPYHF_SUCCESS) {
+            source.failStartup("Could not set Airspy HF+ sample rate to " + std::to_string(rate) + " S/s (error " + std::to_string(err) + ")");
+            return;
         }
-        airspyhf_set_hf_att(_this->openDev, _this->atten / 6.0f);
-        airspyhf_set_hf_lna(_this->openDev, _this->hfLNA);
+        airspyhf_set_freq(source.openDev, source.freq);
+        airspyhf_set_hf_agc(source.openDev, (source.agcMode != 0));
+        if (source.agcMode > 0) {
+            airspyhf_set_hf_agc_threshold(source.openDev, source.agcMode - 1);
+        }
+        airspyhf_set_hf_att(source.openDev, source.atten / 6.0f);
+        airspyhf_set_hf_lna(source.openDev, source.hfLNA);
 
-        airspyhf_start(_this->openDev, callback, _this);
+        err = airspyhf_start(source.openDev, callback, &source);
+        if (err != AIRSPYHF_SUCCESS) {
+            source.failStartup("Could not start Airspy HF+ streaming (error " + std::to_string(err) + ")");
+            return;
+        }
 
-        _this->running = true;
-        flog::info("AirspyHFSourceModule '{0}': Start!", _this->name);
+        source.running = true;
+        flog::info("AirspyHFSourceModule '{0}': Start!", source.name);
+    }
+
+    void closeDevice() {
+        if (openDev) {
+            stream.stopWriter();
+            airspyhf_close(openDev);
+            openDev = nullptr;
+            stream.clearWriteStop();
+        }
+#ifdef __ANDROID__
+        androidUsbHandle.reset();
+#endif
+    }
+
+    void failStartup(std::string reason) {
+        closeDevice();
+        flog::error("{}", reason);
+        startupError = std::move(reason);
+        // The Play handler is still on the stack. Report failure on the next
+        // source tick so the caller cannot overwrite it with a playing state.
+        if (!core::args["server"].b()) { gui::mainWindow.deferPlaybackStart(); }
+    }
+
+    static void uiTick(void* ctx) {
+        auto& source = *static_cast<AirspyHFSourceModule*>(ctx);
+        if (!source.startupError.empty()) {
+            gui::mainWindow.reportPlaybackFailure(std::exchange(source.startupError, {}));
+        }
+    }
+
+    static SourceManager::ServerUpdate serverTick(void* ctx) {
+        auto& source = *static_cast<AirspyHFSourceModule*>(ctx);
+        return {std::exchange(source.startupError, {})};
     }
 
     static void stop(void* ctx) {
-        AirspyHFSourceModule* _this = (AirspyHFSourceModule*)ctx;
-        if (!_this->running) { return; }
-        _this->running = false;
-        _this->stream.stopWriter();
-        airspyhf_close(_this->openDev);
-        _this->stream.clearWriteStop();
-#ifdef __ANDROID__
-        _this->androidUsbHandle.reset();
-#endif
-        flog::info("AirspyHFSourceModule '{0}': Stop!", _this->name);
+        auto& source = *static_cast<AirspyHFSourceModule*>(ctx);
+        source.startupError.clear();
+        if (!source.running) { return; }
+        source.running = false;
+        source.closeDevice();
+        flog::info("AirspyHFSourceModule '{0}': Stop!", source.name);
     }
 
     static void tune(double freq, void* ctx) {
@@ -344,16 +363,22 @@ private:
 
         SmGui::FillWidth();
         SmGui::ForceSync();
-        if (SmGui::Combo(CONCAT("##_airspyhf_dev_sel_", _this->name), &_this->devId, _this->devListTxt.c_str())) {
-            _this->selectBySerial(_this->devList[_this->devId]);
+        int deviceId = _this->devId;
+        if (SmGui::Combo(CONCAT("##_airspyhf_dev_sel_", _this->name), &deviceId, _this->devListTxt.c_str())
+            && deviceId >= 0 && static_cast<size_t>(deviceId) < _this->devList.size()) {
+            _this->devId = deviceId;
+            _this->selectBySerial(_this->devList[deviceId]);
             core::setInputSampleRate(_this->sampleRate);
             if (_this->selectedSerStr != "") {
                 config.edit().set("device", _this->selectedSerStr);
             }
         }
 
-        if (SmGui::Combo(CONCAT("##_airspyhf_sr_sel_", _this->name), &_this->srId, _this->sampleRateListTxt.c_str())) {
-            _this->sampleRate = _this->sampleRateList[_this->srId];
+        int rateId = _this->srId;
+        if (SmGui::Combo(CONCAT("##_airspyhf_sr_sel_", _this->name), &rateId, _this->sampleRateListTxt.c_str())
+            && rateId >= 0 && static_cast<size_t>(rateId) < _this->sampleRateList.size()) {
+            _this->srId = rateId;
+            _this->sampleRate = _this->sampleRateList[rateId];
             core::setInputSampleRate(_this->sampleRate);
             if (_this->selectedSerStr != "") {
                 config.edit().section("devices", _this->selectedSerStr).set("sampleRate", _this->sampleRate);
@@ -419,13 +444,14 @@ private:
     }
 
     std::string name;
-    airspyhf_device_t* openDev;
+    airspyhf_device_t* openDev = nullptr;
     bool enabled = true;
     dsp::stream<dsp::complex_t> stream;
     double sampleRate;
     SourceManager::SourceHandler handler;
     bool running = false;
-    double freq;
+    std::string startupError;
+    double freq = 0.0;
     uint64_t selectedSerial = 0;
     int devId = 0;
     int srId = 0;
