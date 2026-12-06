@@ -169,8 +169,14 @@ Posting stays enabled for the whole UI lifetime, also between
 so a task posted from rigctl or a source worker runs within one loop pass. The
 JNI sleep and back callbacks wake the loop the same way.
 
-Source checks driven by frames (`uiTick`, `onFrameDraw`) still need frames:
-first-IQ timeouts and client reconnects wait until rendering resumes.
+The selected source's `uiTick` runs once per loop pass. A drawn frame runs it
+in `MainWindow::draw()` after VFO moves and the re-centring they trigger, so
+sources that follow the VFOs see the frame's final state. A pass without a
+frame (no window, paused or dark rendering, minimized desktop window) runs it
+at the end through `MainWindow::serviceSourcesWithoutFrame()`, so first-IQ
+timeouts, reconnects and worker results do not wait for rendering. Ticks must
+not call ImGui or GL. Without a frame, the Android loop runs them at least
+every 250 ms. `onFrameDraw` callbacks still run only with a frame.
 
 ### Diagnostics
 
@@ -183,7 +189,6 @@ failed and budget-yield counts.
 - `rigctl_server`: `F`/`\set_freq` (`tuner::tune`) and `\start`/`\stop`
   (`MainWindow::setPlayState`).
 - `scanner`: search results computed on its worker.
-- `rtl_tcp_source`, `spyserver_source`: first-IQ and connection outcomes.
 - `file_source` and `PathPicker` (file and folder dialogs): dialog and
   validation results, posted with the generation captured at request time.
 

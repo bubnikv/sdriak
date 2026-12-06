@@ -493,7 +493,10 @@ void MainWindow::draw() {
 
     // Clears wtfVFO->centerOffsetChanged of all VFOs and updates DSP.
     sigpath::vfoManager.updateFromWaterfall(&gui::waterfall);
+    // After VFO moves and the re-centring they trigger, so a source that
+    // follows the VFOs sees the final state of this frame.
     sigpath::sourceManager.uiTick();
+    sourcesTicked = true;
     spectrumProviderTick();
     serverZoomTick();
     pumpSpectrumFrames();
@@ -1309,6 +1312,11 @@ void MainWindow::setPlayState(bool _playing) {
         sigpath::sourceManager.stop();
         sigpath::iqFrontEnd.flushInputBuffer();
     }
+}
+
+void MainWindow::serviceSourcesWithoutFrame() {
+    if (!sourcesTicked) { sigpath::sourceManager.uiTick(); }
+    sourcesTicked = false;
 }
 
 bool MainWindow::playbackRequested() const {

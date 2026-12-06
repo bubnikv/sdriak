@@ -868,7 +868,11 @@ namespace backend {
             }
 
             tasksPending = gui::uiDispatcher().drain();
-            if (_EglDisplay == EGL_NO_DISPLAY) { continue; }
+            if (_EglDisplay == EGL_NO_DISPLAY) {
+                // Source deadlines and reconnects also run without a window.
+                gui::mainWindow.serviceSourcesWithoutFrame();
+                continue;
+            }
 
             if (!pauseRendering && !sleepRenderPaused) {
                 sleepBlackFrameSent = false;
@@ -936,6 +940,7 @@ namespace backend {
                     sleepBlackFrameSent = true;
                 }
             }
+            gui::mainWindow.serviceSourcesWithoutFrame();
         }
 
         return 0;

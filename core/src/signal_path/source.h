@@ -61,7 +61,9 @@ public:
     void setPanadapter(double ifFrequency, std::function<void(double)> tuneRadio);
     // Replace the rig's frequency sink without retuning the SDR at its IF.
     void setPanadapterTuneHandler(std::function<void(double)> tuneRadio);
-    // UI thread, once per frame: the selected source's uiTickHandler.
+    // UI thread, once per app loop pass: from MainWindow::draw() after VFO
+    // moves are reconciled, or at the end of a pass that drew no frame. The
+    // selected source's uiTickHandler must not call ImGui or GL.
     void uiTick();
     ServerUpdate serverTick();
     void setPanadapterIF(double freq);

@@ -3,7 +3,6 @@
 #include <utils/flog.h>
 #include <module.h>
 #include <gui/gui.h>
-#include <gui/ui_dispatcher.h>
 #include <signal_path/signal_path.h>
 #include <core.h>
 #include <gui/smgui.h>
@@ -176,14 +175,13 @@ private:
         if (source.playback != Playback::Idle) { return; }
         source.clearPlaybackError();
         source.playback = Playback::Connecting;
-        const bool guiMode = !core::args["server"].b();
-        if (guiMode) { gui::mainWindow.deferPlaybackStart(); }
+        if (!core::args["server"].b()) { gui::mainWindow.deferPlaybackStart(); }
         if (source.port <= 0 || source.port > 65535) {
             source.playbackError = "Port must be between 1 and 65535";
             return;
         }
         try {
-            source.openSession(guiMode);
+            source.openSession();
         }
         catch (const std::exception& e) {
             source.playbackError = e.what();
@@ -203,25 +201,12 @@ private:
         flog::info("RTLTCPSourceModule '{0}': Tune: {1}!", _this->name, freq);
     }
 
-    void openSession(bool guiMode) {
-        std::function<void()> firstIq;
-        if (guiMode) {
-            request = std::make_shared<const int>(0);
-            std::weak_ptr<const int> current = request;
-            const auto uiGeneration = gui::uiDispatcher().generation();
-            firstIq = [this, current, uiGeneration] {
-                if (current.expired()) { return; }
-                (void)gui::uiDispatcher().post([this, current] {
-                    if (!current.expired()) { observeFirstIq(); }
-                }, uiGeneration);
-            };
-        }
+    void openSession() {
         greetingStatus = std::make_shared<rtltcp::GreetingStatus>();
-        session = rtltcp::openSession(ip, static_cast<uint16_t>(port), stream, std::move(firstIq), rawIq, greetingStatus);
+        session = rtltcp::openSession(ip, static_cast<uint16_t>(port), stream, {}, rawIq, greetingStatus);
     }
 
     void retireSession() {
-        request.reset();
         greetingStatus.reset();
         client = nullptr;
         playback = Playback::Idle;
@@ -270,7 +255,7 @@ private:
             }
         }
         if (const auto* reason = client->failureReason()) { return failPlayback(reason); }
-        observeFirstIq(); // Also consumes the outcome if the UI queue is full.
+        observeFirstIq();
         if (playback == Playback::WaitingForIq && Clock::now() >= firstIqDeadline) {
             return failPlayback("RTL-TCP did not send IQ samples");
         }
@@ -424,7 +409,6 @@ private:
     bool retryRawIq = false;
     std::unique_ptr<rtltcp::Session> session;
     std::shared_ptr<rtltcp::GreetingStatus> greetingStatus;
-    std::shared_ptr<const int> request;
     rtltcp::Client* client = nullptr;
     double freq = 0;
 

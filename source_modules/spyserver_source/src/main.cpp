@@ -5,7 +5,6 @@
 #include <module.h>
 #include <gui/gui.h>
 #include <gui/main_window.h>
-#include <gui/ui_dispatcher.h>
 #include <signal_path/signal_path.h>
 #include <core.h>
 #include <gui/style.h>
@@ -160,7 +159,6 @@ public:
     }
 
     ~SpyServerSourceModule() {
-        m_lifetime.reset();
         if (!core::args["server"].b()) { sigpath::remoteRegistry.unregisterHandler(remote::RemoteKind::SpyServer); }
         retireConnection();
         sigpath::sourceManager.unregisterSource("SpyServer");
@@ -482,15 +480,6 @@ private:
             if (!core::args["server"].b()) {
                 fftFeed = std::make_shared<FftFeed>();
                 callbacks.fft = [feed = fftFeed](const auto& frame) { feed->push(frame); };
-                const auto uiGeneration = gui::uiDispatcher().generation();
-                const auto connection = connectionGeneration;
-                auto owner = std::weak_ptr<const int>(m_lifetime);
-                callbacks.progress = [this, owner, uiGeneration, connection] {
-                    (void)gui::uiDispatcher().post([this, owner, connection] {
-                        if (owner.expired() || connectionGeneration != connection) { return; }
-                        observeFirstIq();
-                    }, uiGeneration);
-                };
             }
             session = spyserver::openSession({hostname, (uint16_t)port, viaProxy}, stream, std::move(callbacks));
         }
@@ -501,7 +490,6 @@ private:
 
     void retireConnection() {
         playback = Playback::Idle;
-        ++connectionGeneration;
         ++*streamGeneration;
         if (fftFeed) { fftFeed->active = false; }
         client = nullptr;
@@ -1030,9 +1018,7 @@ private:
     Clock::time_point firstIqDeadline{};
     uint64_t firstIqBaseline = 0;
     std::string connectionError;
-    uint64_t connectionGeneration = 0;
     std::shared_ptr<std::atomic<uint64_t>> streamGeneration = std::make_shared<std::atomic<uint64_t>>(0);
-    std::shared_ptr<const int> m_lifetime = std::make_shared<const int>(0);
     bool fellBack = false;
     double sampleRate = 1000000;
     std::optional<double> appliedRate;

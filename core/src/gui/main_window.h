@@ -21,6 +21,11 @@ class MainWindow {
 public:
     void init();
     void draw();
+    // App loop, at the end of every pass. Runs the selected source's tick
+    // (worker results, deadlines, reconnects) when the pass drew no frame;
+    // draw() runs it after reconciling VFO moves. The tick must not call
+    // ImGui or GL, since Android runs it without a window.
+    void serviceSourcesWithoutFrame();
     void setViewBandwidthSlider(float bandwidth);
     // Move every VFO that sticks out of the waterfall span back inside it.
     void clampVFOsToSpan();
@@ -71,6 +76,8 @@ public:
 
 private:
     static void vfoAddedHandler(VFOManager::VFO* vfo, void* ctx);
+    // Set when draw() ran the source tick in the current loop pass.
+    bool sourcesTicked = false;
     // UI tick: follow the provider's zoom ladder and send wheel steps.
     void serverZoomTick();
     // UI tick: fall back to the local FFT when the provider is unavailable,
