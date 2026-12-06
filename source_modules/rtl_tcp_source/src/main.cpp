@@ -283,8 +283,10 @@ private:
 
     static SourceManager::ServerUpdate serverTick(void* ctx) {
         auto& source = *static_cast<RTLTCPSourceModule*>(ctx);
+        // The menu shows the playback stage, so each transition invalidates it.
+        const auto stage = source.playback;
         if (!source.serviceSession()) { return {source.playbackError}; }
-        return {};
+        return {{}, stage != source.playback};
     }
 
     static void menuHandler(void* ctx) {

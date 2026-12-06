@@ -103,8 +103,10 @@ private:
     static SourceManager::ServerUpdate serverTick(void* ctx) {
         auto& source = *static_cast<SpectranSourceModule*>(ctx);
         const auto discovery = source.discovery;
+        // The menu prints the status line, so any change invalidates it.
+        const auto status = source.status;
         if (!source.service()) { return {source.status}; }
-        return {{}, discovery != source.discovery};
+        return {{}, discovery != source.discovery || status != source.status};
     }
 
     void discover(std::string preferred, bool rescan, bool save = false) {

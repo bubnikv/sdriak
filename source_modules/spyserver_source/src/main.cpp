@@ -699,8 +699,10 @@ private:
         auto& source = *static_cast<SpyServerSourceModule*>(ctx);
         const bool hadSession = bool(source.session);
         const bool wasConnected = source.client != nullptr;
+        const auto stage = source.playback;
         if (!source.serviceConnection()) { return {source.connectionError}; }
-        return {{}, hadSession != bool(source.session) || wasConnected != (source.client != nullptr)};
+        return {{}, hadSession != bool(source.session) || wasConnected != (source.client != nullptr) ||
+                    stage != source.playback};
     }
 
     // IQ window ---------------------------------------------------------------
