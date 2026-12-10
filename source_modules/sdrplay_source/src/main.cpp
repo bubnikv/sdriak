@@ -490,7 +490,7 @@ private:
         }
         _this->apiActive.store(true);
         // An overload reported while sdrplay_api_Init() ran is acknowledged here.
-        if (_this->overloadAckPending.exchange(false)) { _this->acknowledgeOverload(); }
+        if (_this->overloadAckPending.exchange(false)) { _this->acknowledgeOverload(_this->pendingAckTuner.load()); }
 
         _this->channelParams = _this->openDevParams->rxChannelA;
 
@@ -1065,8 +1065,11 @@ private:
         }
     }
 
-    void acknowledgeOverload() {
-        sdrplay_api_Update(openDev.dev, openDev.tuner, sdrplay_api_Update_Ctrl_OverloadMsgAck, sdrplay_api_Update_Ext1_None);
+    // Acknowledges an overload of the tuner the event named, as the specification's
+    // example does. openDev.tuner is not used: sdrplay_api_SwapRspDuoActiveTuner()
+    // rewrites it on the UI thread while events keep arriving.
+    void acknowledgeOverload(sdrplay_api_TunerSelectT tuner) {
+        sdrplay_api_Update(openDev.dev, tuner, sdrplay_api_Update_Ctrl_OverloadMsgAck, sdrplay_api_Update_Ext1_None);
     }
 
     static void eventCB(sdrplay_api_EventT eventId, sdrplay_api_TunerSelectT tuner,
@@ -1081,15 +1084,17 @@ private:
             break;
         case sdrplay_api_PowerOverloadChange:
             _this->overloaded.store(params->powerOverloadParams.powerOverloadChangeType == sdrplay_api_Overload_Detected);
-            // The API holds back further overload events until this one is
-            // acknowledged. SoapySDRPlay3, gr-sdrplay3 and SDRangel all acknowledge
-            // from this callback without a lock, while their settings code calls
-            // sdrplay_api_Update() from other threads; never take a lock here that
-            // the menu holds around sdrplay_api_Update(). Before sdrplay_api_Init()
-            // returns the acknowledgement is left to start(): marking it pending
-            // first and claiming it with exchange() sends it exactly once.
+            // The API specification (v3.15, sdrplay_api_Update) asks for
+            // sdrplay_api_Update_Ctrl_OverloadMsgAck whenever a power overload event
+            // occurs. Its example acknowledges from this callback without a lock while
+            // main() calls sdrplay_api_Update() concurrently, as SoapySDRPlay3,
+            // gr-sdrplay3 and SDRangel do; never take a lock here that the menu holds
+            // around sdrplay_api_Update(). Before sdrplay_api_Init() returns the
+            // acknowledgement is left to start(): marking it pending first and
+            // claiming it with exchange() sends it exactly once.
+            _this->pendingAckTuner.store(tuner);
             _this->overloadAckPending.store(true);
-            if (_this->apiActive.load() && _this->overloadAckPending.exchange(false)) { _this->acknowledgeOverload(); }
+            if (_this->apiActive.load() && _this->overloadAckPending.exchange(false)) { _this->acknowledgeOverload(tuner); }
             break;
         case sdrplay_api_DeviceRemoved:
             flog::warn("SDRPlaySourceModule '{0}': the RSP was removed", _this->name);
@@ -1138,6 +1143,7 @@ private:
     // Between a successful sdrplay_api_Init() and sdrplay_api_Uninit().
     std::atomic<bool> apiActive{false};
     std::atomic<bool> overloadAckPending{false};
+    std::atomic<sdrplay_api_TunerSelectT> pendingAckTuner{sdrplay_api_Tuner_A};
     int agcAttack = 500;
     int agcDecay = 500;
     int agcDecayDelay = 200;

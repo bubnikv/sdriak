@@ -9,8 +9,11 @@ the AGC is deferred (2026-12-10).
 `sdrplay_source` has no AGC code. It fills `ctrlParams.agc` (`enable`,
 `setPoint_dBfs`, `attack_ms`, `decay_ms`, `decay_delay_ms`,
 `decay_threshold_dB`) and calls `sdrplay_api_Update`. The loop runs on the
-host, inside SDRplay's closed API service: it measures the IQ level and
-writes a new IF gain reduction (`gRdB`) to the receiver. The LNA state stays
+host, in SDRplay's closed API: the API specification (v3.15,
+`sdrplay_api_Init`) lists it in the processing chain of a thread inside the
+API, after the USB read and DC offset correction and before down-conversion,
+decimation and IQ imbalance correction. It measures the IQ level and writes
+a new IF gain reduction (`gRdB`) to the receiver. The LNA state stays
 manual. `sdrplay_api_AGC_100HZ/_50HZ/_5HZ` are fixed loop speeds;
 `_CTRL_EN` uses the attack and decay parameters. `sdrplay_source` defaults
 the set point to -30 dBFS (the API's own default is -60).
@@ -23,10 +26,10 @@ is "a host computer AGC implementation. It adjusts the IF gain down when the
 ADC is close to clipping", and it does not "belong in a driver, it is a
 generic block that would work for any SDR."
 
-`sdrplay_source`'s `eventCB` is empty. With AGC on, the IF gain slider never
-shows the gain the API chose (`sdrplay_api_GainChange`: `gRdB`, `lnaGRdB`,
-`currGain`), and power overload events are neither shown nor acknowledged
-with `sdrplay_api_Update_Ctrl_OverloadMsgAck`.
+`sdrplay_source`'s `eventCB` shows the gain the API reports
+(`sdrplay_api_GainChange`: `gRdB`, `lnaGRdB`, `currGain`) on an "In force"
+line, shows power overload, and acknowledges each overload event with
+`sdrplay_api_Update_Ctrl_OverloadMsgAck` for the tuner the event names.
 
 ## Prior art
 
