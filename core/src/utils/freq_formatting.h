@@ -1,12 +1,14 @@
 #pragma once
+#include <cstdio>
+#include <cstring>
 #include <string>
 
 namespace utils {
     std::string formatFreq(double freq) {
         char str[128];
         if (freq >= 1000000.0) {
-            sprintf(str, "%.06lf", freq / 1000000.0);
-            int len = strlen(str) - 1;
+            std::sprintf(str, "%.06lf", freq / 1000000.0);
+            int len = std::strlen(str) - 1;
             while ((str[len] == '0' || str[len] == '.') && len > 0) {
                 len--;
                 if (str[len] == '.') {
@@ -17,8 +19,8 @@ namespace utils {
             return std::string(str).substr(0, len + 1) + "MHz";
         }
         else if (freq >= 1000.0) {
-            sprintf(str, "%.06lf", freq / 1000.0);
-            int len = strlen(str) - 1;
+            std::sprintf(str, "%.06lf", freq / 1000.0);
+            int len = std::strlen(str) - 1;
             while ((str[len] == '0' || str[len] == '.') && len > 0) {
                 len--;
                 if (str[len] == '.') {
@@ -29,8 +31,8 @@ namespace utils {
             return std::string(str).substr(0, len + 1) + "kHz";
         }
         else {
-            sprintf(str, "%.06lf", freq);
-            int len = strlen(str) - 1;
+            std::sprintf(str, "%.06lf", freq);
+            int len = std::strlen(str) - 1;
             while ((str[len] == '0' || str[len] == '.') && len > 0) {
                 len--;
                 if (str[len] == '.') {

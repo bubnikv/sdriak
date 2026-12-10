@@ -34,3 +34,19 @@ endif() # NOT ANDROID
 # Install built libraries and optional utilities
 ########################################################################]=])
 file(WRITE "${_cmake}" "${_content}")
+
+# macOS declares getentropy() in sys/random.h.
+set(_eeprom "${SRC}/src/miri_eeprom.c")
+file(READ "${_eeprom}" _content)
+string(REPLACE "\r\n" "\n" _content "${_content}")
+patch_replace_or_fail(_content [=[
+#ifndef _WIN32
+#include <unistd.h>
+#endif]=] [=[
+#ifndef _WIN32
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <sys/random.h>
+#endif
+#endif]=])
+file(WRITE "${_eeprom}" "${_content}")
