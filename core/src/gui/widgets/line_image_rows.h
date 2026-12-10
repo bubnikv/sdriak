@@ -18,8 +18,12 @@ namespace gui {
     class LineImageRows {
     public:
         struct Progress {
-            uint32_t generation = 0;
-            int rows = 0;
+            // GCC 9 instantiates the atomic's default constructor before LineImageRows is complete.
+            constexpr Progress(uint32_t generation = 0, int rows = 0) noexcept
+                : generation(generation), rows(rows) {}
+
+            uint32_t generation;
+            int rows;
         };
 
         LineImageRows(int width, int chunkRows)
