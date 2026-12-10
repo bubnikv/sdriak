@@ -121,7 +121,7 @@ public:
         std::string confSelectDev = config.read().value("device", std::string());
         selectByName(confSelectDev);
 
-        sigpath::sourceManager.registerSource("SDRplay", &handler);
+        sigpath::sourceManager.registerSource("SDRplay", &handler, serverTick);
 
         initOk = true;
     }
@@ -1065,6 +1065,21 @@ private:
         }
     }
 
+    // Remote clients redraw the menu on invalidation only. The overload message
+    // turns on and off, so its changes are sent. The "In force" gain is not:
+    // IF AGC moves it continuously, and SourceManager::ServerUpdate asks for
+    // discrete changes only, so it refreshes with the next menu redraw.
+    static SourceManager::ServerUpdate serverTick(void* ctx) {
+        auto& source = *static_cast<SDRPlaySourceModule*>(ctx);
+        SourceManager::ServerUpdate update;
+        const bool overload = source.running && source.overloaded.load();
+        if (overload != source.serverOverloadShown) {
+            source.serverOverloadShown = overload;
+            update.menuChanged = true;
+        }
+        return update;
+    }
+
     // Acknowledges an overload of the tuner the event named, as the specification's
     // example does. openDev.tuner is not used: sdrplay_api_SwapRspDuoActiveTuner()
     // rewrites it on the UI thread while events keep arriving.
@@ -1140,6 +1155,7 @@ private:
     std::atomic<int> reportedLnaGr{-1};
     std::atomic<float> reportedGain{0.0f};
     std::atomic<bool> overloaded{false};
+    bool serverOverloadShown = false;   // serverTick() only
     // Between a successful sdrplay_api_Init() and sdrplay_api_Uninit().
     std::atomic<bool> apiActive{false};
     std::atomic<bool> overloadAckPending{false};
