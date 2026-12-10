@@ -1,6 +1,7 @@
 // Native MiriSDR source derived from cropinghigh's module in ericek111/SDRPlusPlus.
 // Receiver settings and IF selection follow libmirisdr-6's Soapy driver.
 #include "legacy_settings.h"
+#include "rate_hints.h"
 
 #include <config.h>
 #include <core.h>
@@ -608,6 +609,64 @@ private:
         }
         usbFormat = actual.format ? actual.format : "";
         usbBits = actual.bits;
+        describeStream(actual);
+    }
+
+    // The IF settings that leave one converter running at a low IF.
+    bool oneConverter() const { return settings.ifMode == CustomIf && settings.ifHz != 0 && settings.converters != MIRISDR_IQ_BOTH; }
+
+    // What the stream costs, as SoapyMiriSDR::configure() reports it: a rate the
+    // library moved, converters past their best clock, a USB format short of 14 bits,
+    // the NCO or resampler with the rates that avoid them, and a 2048 kHz IF chosen
+    // where 1620 kHz has the same filters for less.
+    void describeStream(const mirisdr_stream_result_t& actual) {
+        using mirisdr_source::formatRate;
+        std::vector<std::string> notes;
+        const auto requested = static_cast<uint32_t>(outputRate(settings));
+        if (actual.rate + 16 < requested || actual.rate > requested + 16) {
+            notes.push_back(formatRate(actual.rate) + " is the nearest this setup has to " + formatRate(requested));
+        }
+        if (actual.adc_clock > MIRISDR_ADC_CLOCK_BEST) {
+            char clock[16];
+            std::snprintf(clock, sizeof(clock), "%.1f", actual.adc_clock / 1e6);
+            notes.push_back(std::string("Converters clock at ") + clock + " MHz, past their best 15 MHz: lower resolution");
+        }
+        if (actual.bits && actual.bits < 14) {
+            notes.push_back("USB format " + std::string(actual.format ? actual.format : "?") + " keeps "
+                + std::to_string(actual.bits) + " bits a sample at this rate");
+        }
+        const uint32_t ifHz = chooseIf(settings, tunedFrequency);
+        const bool fixedIf = settings.ifMode != CustomIf || settings.ifHz >= 0;
+        if (actual.nco || actual.resampled) {
+            const char* needs = actual.nco && actual.resampled ? "NCO and resampler" : actual.nco ? "NCO" : "resampler";
+            uint32_t below = 0;
+            uint32_t above = 0;
+            for (uint32_t rate : mirisdr_source::cheapRates(ifHz, oneConverter())) {
+                if (rate < actual.rate && rate > below) { below = rate; }
+                if (rate > actual.rate && (!above || rate < above)) { above = rate; }
+            }
+            if (below || above) {
+                std::string avoid = below ? formatRate(below) : formatRate(above);
+                if (below && above) { avoid += " or " + formatRate(above); }
+                notes.push_back(std::string("Runs the ") + needs + " (more CPU); " + avoid + " need neither");
+            }
+            else if (fixedIf && ifHz) {
+                notes.push_back("Every rate at the " + std::to_string(ifHz / 1000) + " kHz IF runs the NCO");
+            }
+        }
+        if (ifHz == 2048000 && fixedIf) {
+            notes.push_back("A 1620 kHz IF has the same filters at a lower converter rate");
+        }
+        if (notes != streamNotes) {
+            streamNotes = std::move(notes);
+            menuChanged = true;
+        }
+    }
+
+    // The rates the custom field accepts for the IF settings, before a receiver is asked.
+    mirisdr_source::RateRange customRateRange() const {
+        const int ifHz = settings.ifMode == SdrplayZeroIf ? 0 : settings.ifHz;
+        return mirisdr_source::rateRange(ifHz, oneConverter(), settings.transfer, settings.format, settings.bypass);
     }
 
     bool switchTuner(int tuner) {
@@ -771,6 +830,7 @@ private:
 #endif
         acceptedRate.store(0);
         stages = {};
+        streamNotes.clear();
         streamFault = false;
         if (changed) { menuChanged = true; }
     }
@@ -965,8 +1025,22 @@ private:
                 menuChanged = true;
             }
             if (customRate) {
-                changed |= SmGui::InputInt(label("Custom sample rate (S/s)").c_str(), &settings.sampleRate,
-                    1000, 100000, ImGuiInputTextFlags_EnterReturnsTrue);
+                const auto limits = customRateRange();
+                int rate = settings.sampleRate;
+                if (SmGui::InputInt(label("Custom sample rate (S/s)").c_str(), &rate, 1000, 100000,
+                        ImGuiInputTextFlags_EnterReturnsTrue)) {
+                    settings.sampleRate = std::clamp(rate, static_cast<int>(limits.lo), static_cast<int>(limits.hi));
+                    changed = true;
+                }
+                SmGui::Text(("Accepts " + mirisdr_source::formatRate(limits.lo) + " to "
+                    + mirisdr_source::formatRate(limits.hi)).c_str());
+                if (settings.ifMode == CustomIf && settings.ifHz > 0) {
+                    std::string cheap;
+                    for (uint32_t r : mirisdr_source::cheapRates(static_cast<uint32_t>(settings.ifHz), oneConverter())) {
+                        cheap += (cheap.empty() ? "" : ", ") + mirisdr_source::formatRate(r);
+                    }
+                    if (!cheap.empty()) { SmGui::Text(("Least CPU: " + cheap).c_str()); }
+                }
             }
         }
         else {
@@ -1016,6 +1090,7 @@ private:
             SmGui::Text(("USB " + usbFormat + " (" + std::to_string(usbBits) + " bits) | Lost samples "
                 + std::to_string(missingSamples.load(std::memory_order_relaxed)) + " (USB), "
                 + std::to_string(droppedSamples.load(std::memory_order_relaxed)) + " (DSP queue)").c_str());
+            for (const auto& note : streamNotes) { SmGui::Text(note.c_str()); }
         }
         if (const char* text = playback.status()) { SmGui::Text(text); }
         if (!status.empty()) { SmGui::Text(status.c_str()); }
@@ -1043,6 +1118,7 @@ private:
     uint32_t tunedFrequency = defaultFrequency;
     uint32_t lastTuneRequest = defaultFrequency;
     mirisdr_tune_result_t rfState{};
+    std::vector<std::string> streamNotes;
     std::string usbFormat;
     int usbBits = 0;
     std::string status;
