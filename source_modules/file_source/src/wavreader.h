@@ -17,8 +17,8 @@
  */
 #pragma once
 #include <stdint.h>
-#include <string.h>
 #include <algorithm>
+#include <cstring>
 #include <fstream>
 #include <mutex>
 #include <stdexcept>
@@ -40,9 +40,9 @@ public:
         _file.read((char*)&riffId,   sizeof(riffId));
         _file.read((char*)&riffSize, sizeof(riffSize));
         _file.read((char*)&riffType, sizeof(riffType));
-        bool isRIFF = memcmp(&riffId, "RIFF", 4) == 0;
-        bool isRF64 = memcmp(&riffId, "RF64", 4) == 0;
-        if (!(isRIFF || isRF64) || memcmp(&riffType, "WAVE", 4) != 0) {
+        bool isRIFF = std::memcmp(&riffId, "RIFF", 4) == 0;
+        bool isRF64 = std::memcmp(&riffId, "RF64", 4) == 0;
+        if (!(isRIFF || isRF64) || std::memcmp(&riffType, "WAVE", 4) != 0) {
             throw std::runtime_error("Invalid WAV file");
         }
         reset();
@@ -98,14 +98,14 @@ public:
             if (!_file.good()) { break; }
             // Chunks are word-aligned; the pad byte is not counted in chunkSize
             int64_t nextChunk = (int64_t)_file.tellg() + chunkSize + (chunkSize & 1);
-            if (memcmp(&chunkId, "ds64", 4) == 0) {
+            if (std::memcmp(&chunkId, "ds64", 4) == 0) {
                 // RF64 keeps the real 64-bit sizes here; the RIFF-level size
                 // fields are set to 0xFFFFFFFF
                 uint64_t riffSize64 = 0;
                 _file.read((char*)&riffSize64,   sizeof(riffSize64));
                 _file.read((char*)&ds64DataSize, sizeof(ds64DataSize));
             }
-            else if (memcmp(&chunkId, "fmt ", 4) == 0) {
+            else if (std::memcmp(&chunkId, "fmt ", 4) == 0) {
                 if (chunkSize < sizeof(_hdr)) {
                     flog::error("WavReader: invalid fmt chunk size {0}", chunkSize);
                     break;
@@ -135,7 +135,7 @@ public:
             }
             else {
                 char name[5] = { 0 };
-                memcpy(name, &chunkId, 4);
+                std::memcpy(name, &chunkId, 4);
                 flog::debug("WavReader: skipping chunk \"{0}\", size {1}", name, chunkSize);
             }
             _file.seekg(nextChunk, std::ios_base::beg);
