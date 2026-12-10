@@ -17,6 +17,10 @@ namespace mirisdr_source {
     struct RateRange {
         uint32_t lo = 0;
         uint32_t hi = 0;
+
+        // No rate fits, as with the decimation bypass forced on (2.6 MS/s at
+        // least) over a transfer and format carrying less.
+        bool empty() const { return lo > hi; }
     };
 
     constexpr uint32_t kZeroIfMinRate = 1300000;

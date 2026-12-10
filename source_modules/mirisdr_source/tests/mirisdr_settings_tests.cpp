@@ -40,6 +40,11 @@ int main() {
         expect(rateRange(0, false, 4, 0, 1).hi == 15000000, "no decimation bypass should stop at 15 MS/s");
         expect(rateRange(0, false, 4, 0, 2).lo == 2600000, "the decimation bypass should start at 2.6 MS/s");
         expect(rateRange(0, false, 1, 1, 0).hi == 6048000, "ISOC with 14-bit samples should stop at 6.048 MS/s");
+        const auto impossible = rateRange(0, false, 2, 1, 2);
+        expect(impossible.lo == 2600000 && impossible.hi == 2016000 && impossible.empty(),
+            "ISOC1 with 14-bit samples and the bypass on should leave no rate");
+        expect(!isoc.empty(), "ISOC zero IF should have rates");
+        expect(!rateRange(-1, false, 2, 1, 2).empty(), "an automatic IF should still reach the low IF rates");
         const auto if450 = rateRange(450000, false, 1, 0, 0);
         expect(if450.lo == 3516 && if450.hi == 1800000, "the 450 kHz IF should take 3516 S/s to 1.8 MS/s");
         expect(rateRange(450000, true, 1, 0, 0).hi == 900000, "one converter should halve the 450 kHz IF's span");

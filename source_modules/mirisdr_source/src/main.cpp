@@ -444,8 +444,16 @@ private:
         const int generation = backend::usbHotplugGeneration.load(std::memory_order_relaxed);
         if (generation == openGeneration) { return {}; }
         openGeneration = generation;
-        // A reboot can come back under other IDs: a board booting firmware from its
-        // EEPROM is rebooted past it and reappears with the ROM's own 1df7:2500.
+        // Android names no USB port, and a receiver's path and serial change when
+        // the library's firmware reboots it, so a second receiver could be taken
+        // for the first one coming back, and get its firmware loaded too. Open
+        // only when one receiver is attached; the re-open then takes any of the
+        // IDs, as a board booting firmware from its EEPROM is rebooted past it
+        // and reappears with the ROM's own 1df7:2500.
+        if (!rebooted && backend::countUsbDevices(receiverIds) > 1) {
+            return "More than one MiriSDR or SDRplay receiver is connected. Android opens one at a time: "
+                   "unplug the others";
+        }
         if (!usb.acquire(receiverIds)) { return {}; }
         open.fd = usb.fd();
 #else
@@ -568,8 +576,9 @@ private:
         tuned.dc_removal = settings.dcRemoval;
         auto& frontend = tuned.frontend;
         frontend.antenna = (hardware.antennas & (1u << settings.antenna)) ? settings.antenna : MIRISDR_ANTENNA_A;
-        // The Hi-Z input ends at 30 MHz of LO, which a baseband low IF puts one IF above the frequency.
-        if (frontend.antenna == hardware.antenna_hiz && uint64_t{frequency} + tuned.if_freq >= 30000000) {
+        // The Hi-Z input ends at 30 MHz of LO, which a baseband low IF puts one IF
+        // above the frequency sent, the PPM-corrected one.
+        if (frontend.antenna == hardware.antenna_hiz && uint64_t{tuned.frequency} + tuned.if_freq >= 30000000) {
             frontend.antenna = MIRISDR_ANTENNA_A;
         }
         frontend.bias = hardware.bias && settings.biasTee;
@@ -592,8 +601,9 @@ private:
     void applyRate(const mirisdr_stream_result_t& actual) {
         const bool changedRate = actual.rate != acceptedRate.load();
         if (changedRate || streamTuner != activeTuner) {
-            // Wake any blocked swap before taking the writer lock. Discard
-            // IQ from the previous rate or tuner before publishing the new one.
+            // Wake any blocked swap before taking the writer lock. Queued blocks
+            // of the previous rate or tuner are dropped, and the generation drops
+            // any the writer took before this.
             stream.stopWriter();
             std::lock_guard lock(outputMutex);
             {
@@ -603,8 +613,15 @@ private:
                 acceptedRate.store(actual.rate);
                 ++iqGeneration;
             }
-            stream.flush();
-            if (changedRate) { core::setInputSampleRate(actual.rate); }
+            if (changedRate) {
+                // flush() is the reader's release of its buffer. It is safe here
+                // only because the writer waits on outputMutex until
+                // setInputSampleRate() has stopped and restarted the DSP reader.
+                // A same-rate tuner switch restarts nothing, so it must not flush:
+                // the DSP may still be reading the buffer the writer would fill.
+                stream.flush();
+                core::setInputSampleRate(actual.rate);
+            }
             stream.clearWriteStop();
         }
         usbFormat = actual.format ? actual.format : "";
@@ -693,6 +710,8 @@ private:
         if (!tune(frequency, tuner, result) || (tuner != activeTuner && !switchTuner(tuner))) {
             status = "MiriSDR rejected the tune or antenna setting";
             menuChanged = true;
+            // The receiver stays at tunedFrequency: move the display back to it.
+            if (frequency != tunedFrequency) { sigpath::sourceManager.reportCenterFrequency(tunedFrequency); }
             return false;
         }
         tunedFrequency = frequency;
@@ -1029,11 +1048,19 @@ private:
                 int rate = settings.sampleRate;
                 if (SmGui::InputInt(label("Custom sample rate (S/s)").c_str(), &rate, 1000, 100000,
                         ImGuiInputTextFlags_EnterReturnsTrue)) {
-                    settings.sampleRate = std::clamp(rate, static_cast<int>(limits.lo), static_cast<int>(limits.hi));
+                    // An empty range leaves the rate as typed; the library takes it
+                    // to the nearest it can do, and the status says so.
+                    settings.sampleRate = limits.empty()
+                        ? rate : std::clamp(rate, static_cast<int>(limits.lo), static_cast<int>(limits.hi));
                     changed = true;
                 }
-                SmGui::Text(("Accepts " + mirisdr_source::formatRate(limits.lo) + " to "
-                    + mirisdr_source::formatRate(limits.hi)).c_str());
+                if (limits.empty()) {
+                    SmGui::Text("No rate fits this USB transfer, format and decimation bypass");
+                }
+                else {
+                    SmGui::Text(("Accepts " + mirisdr_source::formatRate(limits.lo) + " to "
+                        + mirisdr_source::formatRate(limits.hi)).c_str());
+                }
                 if (settings.ifMode == CustomIf && settings.ifHz > 0) {
                     std::string cheap;
                     for (uint32_t r : mirisdr_source::cheapRates(static_cast<uint32_t>(settings.ifHz), oneConverter())) {

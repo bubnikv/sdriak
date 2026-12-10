@@ -322,6 +322,16 @@ class MainActivity : NativeActivity() {
         }
 
         /**
+         * Counts the attached USB devices with the given VID and PID. Listing needs
+         * no USB permission. This can be called from JNI/native code.
+         */
+        @JvmStatic
+        fun countUsbDevicesByVidPid(context: Context, vid: Int, pid: Int): Int {
+            val usbManager = context.getSystemService(Context.USB_SERVICE) as? UsbManager ?: return 0
+            return usbManager.deviceList.values.count { it.vendorId == vid && it.productId == pid }
+        }
+
+        /**
          * Returns the file descriptor for a USB device matching the given VID and PID.
          * If multiple devices match, returns the first one found.
          * Returns -1 if not found or permission denied.

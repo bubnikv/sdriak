@@ -1090,6 +1090,26 @@ namespace backend {
         return handle.valid();
     }
 
+    int countUsbDevices(const std::vector<DevVIDPID>& allowedVidPids) {
+        JniSession jni;
+        if (!jni.valid()) { return -1; }
+        jmethodID method = jni.env->GetStaticMethodID(jni.clazz, "countUsbDevicesByVidPid",
+                                                      "(Landroid/content/Context;II)I");
+        if (!method) {
+            jni.env->ExceptionClear();
+            return -1;
+        }
+        int count = 0;
+        for (const auto& vp : allowedVidPids) {
+            count += jni.env->CallStaticIntMethod(jni.clazz, method, app->activity->clazz, (jint)vp.vid, (jint)vp.pid);
+            if (jni.env->ExceptionCheck()) {
+                jni.env->ExceptionClear();
+                return -1;
+            }
+        }
+        return count;
+    }
+
     // Unfortunately, the native KeyEvent implementation has no getUnicodeChar() function.
     // Therefore, we implement the processing of KeyEvents in MainActivity.kt and poll
     // the resulting Unicode characters here via JNI and send them to Dear ImGui.
