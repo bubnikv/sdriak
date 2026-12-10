@@ -400,7 +400,7 @@ private:
 #ifdef __ANDROID__
         openDeadline = sources::PlaybackRequest::Clock::now() + std::chrono::seconds(30);
         openGeneration = -1;
-        reopenIds.clear();
+        rebooted = false;
 #endif
     }
 
@@ -412,13 +412,15 @@ private:
 #ifdef __ANDROID__
         const auto now = sources::PlaybackRequest::Clock::now();
         if (now >= openDeadline) {
-            return reopenIds.empty() ? "Timed out waiting for permission to open the MiriSDR USB receiver"
-                                     : "Timed out waiting for the MiriSDR USB receiver after firmware reboot";
+            return rebooted ? "Timed out waiting for the MiriSDR USB receiver after firmware reboot"
+                            : "Timed out waiting for permission to open the MiriSDR USB receiver";
         }
         const int generation = backend::usbHotplugGeneration.load(std::memory_order_relaxed);
         if (generation == openGeneration) { return {}; }
         openGeneration = generation;
-        if (!usb.acquire(reopenIds.empty() ? receiverIds : reopenIds)) { return {}; }
+        // A reboot can come back under other IDs: a board booting firmware from its
+        // EEPROM is rebooted past it and reappears with the ROM's own 1df7:2500.
+        if (!usb.acquire(receiverIds)) { return {}; }
         open.fd = usb.fd();
 #else
         const auto& receiver = receivers[deviceId];
@@ -429,7 +431,7 @@ private:
         const int result = mirisdr_open_ex(&device, &open);
 #ifdef __ANDROID__
         if (result == MIRISDR_REOPEN) {
-            reopenIds = {{static_cast<uint16_t>(usb.vid()), static_cast<uint16_t>(usb.pid())}};
+            rebooted = true;
             if (!usb.reset()) { return "Could not release the MiriSDR USB connection after firmware reboot"; }
             return {};
         }
@@ -539,7 +541,8 @@ private:
         tuned.dc_removal = settings.dcRemoval;
         auto& frontend = tuned.frontend;
         frontend.antenna = (hardware.antennas & (1u << settings.antenna)) ? settings.antenna : MIRISDR_ANTENNA_A;
-        if (frontend.antenna == hardware.antenna_hiz && frequency >= 30000000) {
+        // The Hi-Z input ends at 30 MHz of LO, which a baseband low IF puts one IF above the frequency.
+        if (frontend.antenna == hardware.antenna_hiz && uint64_t{frequency} + tuned.if_freq >= 30000000) {
             frontend.antenna = MIRISDR_ANTENNA_A;
         }
         frontend.bias = hardware.bias && settings.biasTee;
@@ -942,7 +945,7 @@ private:
     int readResult = 0;
 #ifdef __ANDROID__
     backend::UsbDeviceLease usb;
-    std::vector<backend::DevVIDPID> reopenIds;
+    bool rebooted = false;
     sources::PlaybackRequest::Clock::time_point openDeadline;
     int openGeneration = -1;
 #endif

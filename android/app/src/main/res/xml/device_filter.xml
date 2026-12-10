@@ -48,4 +48,18 @@
     <usb-device vendor-id="8013" product-id="51203" />
     <usb-device vendor-id="8013" product-id="53894" />
     <usb-device vendor-id="8013" product-id="55299" />
+    <!-- MiriSDR / SDRplay (libmirisdr-6 receiver table) -->
+    <usb-device vendor-id="7671" product-id="9472" />
+    <usb-device vendor-id="7671" product-id="12288" />
+    <usb-device vendor-id="7671" product-id="12304" />
+    <usb-device vendor-id="7671" product-id="12320" />
+    <usb-device vendor-id="7671" product-id="12336" />
+    <usb-device vendor-id="7671" product-id="12352" />
+    <usb-device vendor-id="7671" product-id="12368" />
+    <usb-device vendor-id="7671" product-id="12384" />
+    <usb-device vendor-id="5840" product-id="5516" />
+    <usb-device vendor-id="8256" product-id="54016" />
+    <usb-device vendor-id="1994" product-id="34193" />
+    <usb-device vendor-id="1211" product-id="1335" />
+    <usb-device vendor-id="1297" product-id="55" />
 </resources>
