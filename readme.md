@@ -54,6 +54,10 @@ When upgrading, install the application, core library, and bundled modules toget
 
 All third-party libraries are built from source by the CMake project in [deps](deps/CMakeLists.txt). See [doc/build-windows.md](doc/build-windows.md) for Windows, and the [CI workflows](.github/workflows) for the exact steps on every platform.
 
+The direct-USB MiriSDR and SDRplay source is built by default alongside the Airspy source. Override it with `-DOPT_BUILD_MIRISDR_SOURCE=ON` or `OFF`, or with `-PoptBuildMiriSdr=ON` or `OFF` for Android Gradle builds. On an existing installation, create a `mirisdr_source` instance in Module Manager and select **Mirisdr**. On Linux, configure USB permissions for the receiver. On Windows, the libusb backend requires a compatible USB driver such as WinUSB. [Driver setup](https://github.com/BertoldVdb/libmirisdr-6/blob/134a7e9ee91d074a34161b314b51b3f2cd9f6822/doc/soapysdr.md)
+
+**Mirisdr** offers the SDRplay source’s 2–10 MS/s presets, Auto bandwidth in Zero IF, and the low-IF presets supported by libmirisdr-6. Choose **Custom** under **IF Mode** for independent IF and converter settings. On an RSPduo, the antenna selector lets you switch between the two 50-ohm inputs and tuner 1’s Hi-Z input. PPM correction adjusts the tuned RF frequency. [Supported filters and gain controls](https://github.com/BertoldVdb/libmirisdr-6/blob/134a7e9ee91d074a34161b314b51b3f2cd9f6822/doc/soapysdr.md)
+
 ## Contributing
 
 Please read [contributing.md](contributing.md), and open an issue to discuss a bug fix or feature first.
@@ -76,6 +80,7 @@ SDRIAK is built on the work of many people. Thanks and due respect to all of the
 | [sdrpp-spots](https://github.com/gerner/sdrpp-spots) | Nick Gerner | Spots module |
 | [SDR++ fork by F5OEO](https://github.com/F5OEO/SDRPlusPlus) | Evariste Courjaud | PlutoSDR improvements |
 | [SDR++ fork for HydraSDR](https://github.com/hydrasdr/SDRPlusPlus) | Benjamin Vernoux | HydraSDR RFOne source |
+| [SDR++ MiriSDR source](https://github.com/ericek111/SDRPlusPlus/tree/om2lt/source_modules/mirisdr_source) | Cropinghigh, Erik Bročko | Native MiriSDR source module |
 | [SDRPlusPlusBrownBrasil](https://github.com/leonam72/SDRPlusPlusBrownBrasil) | Leonam Ramos | Bug fixes |
 | [sdriak-zh](https://github.com/lzh173/sdriak-zh) | lzh173 | System proxy discovery (Windows Internet Settings) |
 | [logmmse](https://github.com/rajivpoddar/logmmse) | braindead, [wilsonchingg](https://github.com/wilsonchingg/logmmse), rajivpoddar | LogMMSE noise reduction, ported to C++ by Sanny Sanoff |
@@ -151,7 +156,7 @@ SDRIAK is built on the work of many people. Thanks and due respect to all of the
 * [libhackrf (Great Scott Gadgets)](https://github.com/greatscottgadgets/hackrf)
 * [libhydrasdr (HydraSDR)](https://github.com/hydrasdr/hydrasdr-host)
 * [libiio (Analog Devices)](https://github.com/analogdevicesinc/libiio)
-* [libmirisdr-5 (ericek111)](https://github.com/ericek111/libmirisdr-5)
+* [libmirisdr-6 (Bertold Van den Bergh and contributors)](https://github.com/BertoldVdb/libmirisdr-6)
 * [libogg (Xiph.Org)](https://github.com/xiph/ogg)
 * [libperseus-sdr (Microtelecom)](https://github.com/bubnikv/libperseus-sdr)
 * [librfnm (RFNM)](https://github.com/AlexandreRouma/librfnm)

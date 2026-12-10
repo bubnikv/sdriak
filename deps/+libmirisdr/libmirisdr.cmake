@@ -1,17 +1,17 @@
 #
-# libmirisdr — Mirics MSi2500/MSi3101 USB driver (ericek111 fork of libmirisdr-5).
-# Pure-C library; needs libusb-1.0 and pthreads-win32 on Windows.
+# libmirisdr-6 — direct USB driver for Mirics-based receivers and SDRplay RSPs.
+# The Windows utilities use the pthreads4w paths supplied by deps/CMakeLists.txt.
 #
 add_cmake_project(libmirisdr
-    GIT_REPOSITORY https://github.com/ericek111/libmirisdr-5
-    # master @ 2026-05-31; bump when intentional.
-    GIT_TAG        b4e6ffaf81fac1b74646537cdfee29580817ef74
+    GIT_REPOSITORY https://github.com/BertoldVdb/libmirisdr-6
+    # Also the tip of delterio/libmirisdr-6's main branch when ported.
+    GIT_TAG        134a7e9ee91d074a34161b314b51b3f2cd9f6822
     GIT_SHALLOW    OFF
-    PATCH_COMMAND  ${CMAKE_COMMAND}
-                       -DSRC=<SOURCE_DIR>
-                       -P ${CMAKE_CURRENT_LIST_DIR}/patch_libmirisdr.cmake
+    PATCH_COMMAND  ${CMAKE_COMMAND} -DSRC=<SOURCE_DIR>
+                   -P ${CMAKE_CURRENT_LIST_DIR}/patch_android.cmake
     CMAKE_ARGS
         -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+        -DENABLE_SOAPY=OFF
 )
 
 set(DEP_libmirisdr_DEPENDS libusb)
@@ -20,7 +20,7 @@ if (WIN32)
 endif ()
 
 sdrpp_emit_imported_config(libmirisdr
-    LIB_NAMES   mirisdr
-    DLL_NAMES   mirisdr.dll
-    HEADER      mirisdr.h
+    LIB_NAMES    mirisdr
+    DLL_NAMES    mirisdr.dll
+    HEADER       mirisdr.h
 )

@@ -290,6 +290,10 @@ int sdrpp_main(int argc, char* argv[]) {
     defConfig["moduleInstances"]["RTL-TCP Source"]["enabled"] = true;
     defConfig["moduleInstances"]["SDRplay Source"]["module"] = "sdrplay_source";
     defConfig["moduleInstances"]["SDRplay Source"]["enabled"] = true;
+#ifdef SDRIAK_HAS_MIRISDR_SOURCE
+    defConfig["moduleInstances"]["MiriSDR Source"]["module"] = "mirisdr_source";
+    defConfig["moduleInstances"]["MiriSDR Source"]["enabled"] = true;
+#endif
     defConfig["moduleInstances"]["SDRIAK Server Source"]["module"] = "sdriak_server_source";
     defConfig["moduleInstances"]["SDRIAK Server Source"]["enabled"] = true;
     defConfig["moduleInstances"]["Spectran HTTP Source"]["module"] = "spectran_http_source";
@@ -416,6 +420,9 @@ int sdrpp_main(int argc, char* argv[]) {
         configAccess.set("modules", json::array({
             "airspy_source.so",
             "airspyhf_source.so",
+#ifdef SDRIAK_HAS_MIRISDR_SOURCE
+            "mirisdr_source.so",
+#endif
             "hackrf_source.so",
             "hermes_source.so",
             "hydrasdr_source.so",

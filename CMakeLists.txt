@@ -55,6 +55,7 @@ option(OPT_BUILD_RTL_TCP_SOURCE "Build RTL-TCP Source Module (no dependencies re
 option(OPT_BUILD_SDDC_SOURCE "Build SDDC Source Module (Dependencies: libusb)" OFF)
 option(OPT_BUILD_SDRIAK_SERVER_SOURCE "Build SDRIAK Server Source Module (no dependencies required)" ON)
 option(OPT_BUILD_SDRPLAY_SOURCE "Build SDRplay Source Module (Dependencies: libsdrplay)" OFF)
+option(OPT_BUILD_MIRISDR_SOURCE "Build the direct-USB MiriSDR and SDRplay source (Dependencies: libmirisdr-6)" ${OPT_BUILD_AIRSPY_SOURCE})
 option(OPT_BUILD_SOAPY_SOURCE "Build SoapySDR Source Module (Dependencies: soapysdr)" OFF)
 option(OPT_BUILD_SPECTRAN_SOURCE "Build Spectran Source Module (Dependencies: Aaronia RTSA Suite)" OFF)
 option(OPT_BUILD_SPECTRAN_HTTP_SOURCE "Build Spectran HTTP Source Module (no dependencies required)" ON)
@@ -230,6 +231,9 @@ include(${CMAKE_SOURCE_DIR}/cmake/sdrpp_stage_runtime_dlls.cmake)
 
 # Core of SDRIAK
 add_subdirectory("core")
+if (OPT_BUILD_MIRISDR_SOURCE)
+    target_compile_definitions(sdrpp_core PRIVATE SDRIAK_HAS_MIRISDR_SOURCE)
+endif ()
 
 function(sdrpp_add_optional_modules)
     foreach (_entry IN LISTS ARGN)
@@ -277,6 +281,7 @@ sdrpp_add_optional_modules(
     SDDC_SOURCE:source_modules/sddc_source
     SDRIAK_SERVER_SOURCE:source_modules/sdriak_server_source
     SDRPLAY_SOURCE:source_modules/sdrplay_source
+    MIRISDR_SOURCE:source_modules/mirisdr_source
     SOAPY_SOURCE:source_modules/soapy_source
     SPECTRAN_SOURCE:source_modules/spectran_source
     SPECTRAN_HTTP_SOURCE:source_modules/spectran_http_source

@@ -69,7 +69,7 @@ namespace sdrpp_credits {
         "libhackrf (Great Scott Gadgets)",
         "libhydrasdr (HydraSDR)",
         "libiio (Analog Devices)",
-        "libmirisdr-5 (ericek111)",
+        "libmirisdr-6 (Bertold Van den Bergh and contributors)",
         "libogg (Xiph.Org)",
         "libperseus-sdr (Microtelecom)",
         "librfnm (RFNM)",
