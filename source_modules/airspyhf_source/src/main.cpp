@@ -10,7 +10,9 @@
 #include <gui/widgets/stepped_slider.h>
 
 #include <array>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <utility>
 
 #ifdef __ANDROID__
@@ -135,7 +137,10 @@ public:
         clearDeviceSelection();
 #ifdef __ANDROID__
         backend::UsbDeviceLease usbHandle(backend::AIRSPYHF_VIDPIDS);
-        if (!usbHandle.valid()) { return; }
+        if (!usbHandle.valid()) {
+            selectionError = "Could not access the Airspy HF+ USB device";
+            return;
+        }
 #endif
         airspyhf_device_t* dev = nullptr;
 #ifndef __ANDROID__
@@ -146,7 +151,9 @@ public:
         char serialText[17];
         std::snprintf(serialText, sizeof(serialText), "%016" PRIX64, serial);
         if (err != AIRSPYHF_SUCCESS) {
-            flog::error("Could not open Airspy HF+ {} (error {})", serialText, err);
+            selectionError = std::string("Could not open Airspy HF+ ") + serialText + " (error " + std::to_string(err)
+                + "); it may be in use by another program";
+            flog::error("{}", selectionError);
             return;
         }
 
@@ -157,7 +164,8 @@ public:
             && airspyhf_get_samplerates(dev, sampleRates.data(), rateCount) == AIRSPYHF_SUCCESS;
         airspyhf_close(dev);
         if (!gotRates) {
-            flog::error("Could not read sample rates from Airspy HF+ {}", serialText);
+            selectionError = std::string("Could not read sample rates from Airspy HF+ ") + serialText;
+            flog::error("{}", selectionError);
             return;
         }
 
@@ -177,23 +185,18 @@ public:
 
             // Seed whatever this device is missing, which for a device never seen
             // before is the whole block.
-            dev.ensure("sampleRate", 768000);
+            dev.ensure("sampleRate", kDefaultSampleRate);
             dev.ensure("agcMode", 0);
             dev.ensure("lna", false);
             dev.ensure("attenuation", 0);
 
             // Load sample rate
-            srId = 0;
-            sampleRate = sampleRateList[0];
-            int selectedSr = 0;
-            if (dev.tryGet("sampleRate", selectedSr)) {
-                for (int i = 0; i < sampleRateList.size(); i++) {
-                    if (sampleRateList[i] == selectedSr) {
-                        srId = i;
-                        sampleRate = selectedSr;
-                        break;
-                    }
-                }
+            int savedRate = kDefaultSampleRate;
+            dev.tryGet("sampleRate", savedRate);
+            srId = sampleRateIndexFor(savedRate);
+            sampleRate = sampleRateList[srId];
+            if (sampleRateList[srId] != static_cast<uint32_t>(savedRate)) {
+                flog::warn("Airspy HF+ {} does not offer {} S/s, using {} S/s", selectedSerStr, savedRate, sampleRateList[srId]);
             }
 
             // Load Gains
@@ -204,12 +207,34 @@ public:
     }
 
 private:
+    // Offered by every firmware release so far.
+    static constexpr int kDefaultSampleRate = 768000;
+
     void clearDeviceSelection() {
         selectedSerial = 0;
         selectedSerStr.clear();
+        selectionError.clear();
         sampleRateList.clear();
         sampleRateListTxt.clear();
         srId = 0;
+    }
+
+    // The saved rate when the firmware offers it. Firmware updates change the
+    // rate list (R6.0.0 dropped 912/456/384 ksps and lists 1475 ksps first),
+    // so fall back to the default rate, then to the nearest offered rate,
+    // rather than to the first entry. sampleRateList must not be empty.
+    int sampleRateIndexFor(int savedRate) const {
+        int nearest = 0;
+        int fallback = -1;
+        for (int i = 0; i < static_cast<int>(sampleRateList.size()); i++) {
+            const int64_t rate = sampleRateList[i];
+            if (rate == savedRate) { return i; }
+            if (rate == kDefaultSampleRate) { fallback = i; }
+            if (std::llabs(rate - savedRate) < std::llabs(static_cast<int64_t>(sampleRateList[nearest]) - savedRate)) {
+                nearest = i;
+            }
+        }
+        return fallback >= 0 ? fallback : nearest;
     }
 
 #ifdef __ANDROID__
@@ -255,12 +280,19 @@ private:
     static void start(void* ctx) {
         auto& source = *static_cast<AirspyHFSourceModule*>(ctx);
         if (source.running) { return; }
-        source.startupError.clear();
+        source.playbackError.clear();
 #ifdef __ANDROID__
         source.refreshAndroidSelectionIfNeeded();
 #endif
+        // A receiver that failed to open when selected (e.g. busy in another
+        // program) stays listed; try it again now.
+        if (source.selectedSerial == 0 && source.devId >= 0 && static_cast<size_t>(source.devId) < source.devList.size()) {
+            source.selectBySerial(source.devList[source.devId]);
+            core::setInputSampleRate(source.sampleRate);
+        }
         if (source.selectedSerial == 0) {
-            source.failStartup("Select an Airspy HF+ receiver before starting");
+            source.failStartup(source.selectionError.empty() ? "Select an Airspy HF+ receiver before starting"
+                                                             : source.selectionError);
             return;
         }
 
@@ -317,27 +349,39 @@ private:
     void failStartup(std::string reason) {
         closeDevice();
         flog::error("{}", reason);
-        startupError = std::move(reason);
+        playbackError = std::move(reason);
         // The Play handler is still on the stack. Report failure on the next
         // source tick so the caller cannot overwrite it with a playing state.
         if (!core::args["server"].b()) { gui::mainWindow.deferPlaybackStart(); }
     }
 
+    // libairspyhf ends streaming on its own when a USB transfer or the event
+    // loop fails, e.g. when the receiver drops off the bus. Turn that into a
+    // playback failure, which stops the source through the normal path.
+    void checkStreaming() {
+        if (running && playbackError.empty() && openDev && !airspyhf_is_streaming(openDev)) {
+            playbackError = "Airspy HF+ stopped streaming; check the USB connection";
+            flog::error("{}", playbackError);
+        }
+    }
+
     static void uiTick(void* ctx) {
         auto& source = *static_cast<AirspyHFSourceModule*>(ctx);
-        if (!source.startupError.empty()) {
-            gui::mainWindow.reportPlaybackFailure(std::exchange(source.startupError, {}));
+        source.checkStreaming();
+        if (!source.playbackError.empty()) {
+            gui::mainWindow.reportPlaybackFailure(std::exchange(source.playbackError, {}));
         }
     }
 
     static SourceManager::ServerUpdate serverTick(void* ctx) {
         auto& source = *static_cast<AirspyHFSourceModule*>(ctx);
-        return {std::exchange(source.startupError, {})};
+        source.checkStreaming();
+        return {std::exchange(source.playbackError, {})};
     }
 
     static void stop(void* ctx) {
         auto& source = *static_cast<AirspyHFSourceModule*>(ctx);
-        source.startupError.clear();
+        source.playbackError.clear();
         if (!source.running) { return; }
         source.running = false;
         source.closeDevice();
@@ -450,7 +494,10 @@ private:
     double sampleRate;
     SourceManager::SourceHandler handler;
     bool running = false;
-    std::string startupError;
+    // Reported to the main window or the server client on the next tick.
+    std::string playbackError;
+    // Why the last selectBySerial() left no receiver selected.
+    std::string selectionError;
     double freq = 0.0;
     uint64_t selectedSerial = 0;
     int devId = 0;
