@@ -18,6 +18,7 @@
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -255,6 +256,19 @@ namespace {
         return rate <= 750000 ? 450000 : 1620000;
     }
 
+    // What each gain stage adds in the band of the tune in force, from mirisdr_tune_check().
+    // Bands lack stages or step them otherwise: the AM inputs have no LNA, and the mix
+    // buffer steps 0/24 dB on AM2 but 0/6/12/18 dB on AM1 and the Hi-Z inputs.
+    struct StageRanges {
+        bool valid = false;
+        int amp = 0;
+        int lna = 0;
+        int mixer = 0;
+        int baseband = 0;
+        int maxTotal = 0;
+        std::vector<int> mixbuffer;
+    };
+
     struct Receiver {
         std::string serial;
         std::string port;
@@ -284,7 +298,11 @@ public:
         handler.stream = &stream;
         handler.startHandler = [](void* ctx) { self(ctx).start(); };
         handler.stopHandler = [](void* ctx) { self(ctx).stop(); };
-        handler.selectHandler = [](void* ctx) { core::setInputSampleRate(outputRate(self(ctx).settings)); };
+        handler.selectHandler = [](void* ctx) {
+            auto& source = self(ctx);
+            source.ensureListed();
+            core::setInputSampleRate(outputRate(source.settings));
+        };
         handler.deselectHandler = [](void* ctx) {
             self(ctx).stop();
             sigpath::sourceManager.clearTuningLimits();
@@ -296,7 +314,8 @@ public:
         };
         handler.menuHandler = [](void* ctx) { self(ctx).menu(); };
         handler.uiTickHandler = [](void* ctx) { self(ctx).service(); };
-        refresh(config.read().value("device", std::string{}));
+        // Receivers are listed when the source is first selected: listing with
+        // MIRISDR_LIST_PROBE_SERIAL briefly opens receivers on their ROM.
         sigpath::sourceManager.registerSource("Mirisdr", &handler, [](void* ctx) -> SourceManager::ServerUpdate {
             auto& source = self(ctx);
             return {source.service(), std::exchange(source.menuChanged, false)};
@@ -320,7 +339,12 @@ public:
 private:
     static MirisdrSourceModule& self(void* ctx) { return *static_cast<MirisdrSourceModule*>(ctx); }
 
+    void ensureListed() {
+        if (!listed) { refresh(config.read().value("device", std::string{})); }
+    }
+
     void refresh(const std::string& preferred) {
+        listed = true;
         receivers.clear();
 #ifdef __ANDROID__
         // Android hands the source a permitted fd after Play is requested.
@@ -396,6 +420,7 @@ private:
     }
 
     void start() {
+        ensureListed();
         if (!enabled || !playback.request()) { return; }
 #ifdef __ANDROID__
         openDeadline = sources::PlaybackRequest::Clock::now() + std::chrono::seconds(30);
@@ -476,6 +501,7 @@ private:
             return "MiriSDR rejected this sample rate, IF or USB format";
         }
         mirisdr_get_tune(device, activeTuner, nullptr, &rfState);
+        updateStageRanges();
         applyRate(actual);
         if (initialFrequency != frequency) { sigpath::sourceManager.reportCenterFrequency(initialFrequency); }
 
@@ -615,8 +641,54 @@ private:
         mirisdr_stream_result_t actual{};
         if (mirisdr_get_stream(device, nullptr, &actual) == 0 && actual.rate) { applyRate(actual); }
         mirisdr_get_tune(device, activeTuner, nullptr, &rfState);
+        updateStageRanges();
         if (!status.empty()) { status.clear(); menuChanged = true; }
         return true;
+    }
+
+    // Probes the gain stages of the band in force, as SoapyMiriSDR::stageRanges() does.
+    // mirisdr_tune_check() only plans, so this costs no USB traffic.
+    void updateStageRanges() {
+        const std::array<int, 4> key{{activeTuner, static_cast<int>(rfState.band),
+            rfState.frontend.antenna, rfState.frontend.direct_sampling}};
+        if (stages.valid && key == stageKey) { return; }
+        stageKey = key;
+        stages = {};
+        menuChanged = true;
+
+        mirisdr_tune_config_t tc{};
+        if (mirisdr_get_tune(device, activeTuner, &tc, nullptr) < 0) { return; }
+        mirisdr_tune_result_t r{};
+        tc.gain.mode = MIRISDR_GAIN_TOTAL;
+        tc.gain.total = 1000;   // the most the band can do
+        if (mirisdr_tune_check(device, activeTuner, &tc, &r) < 0) { return; }
+        const int maxTotal = r.gain.total;
+
+        tc.gain.mode = MIRISDR_GAIN_STAGES;
+        tc.gain.lna = tc.gain.mixer = tc.gain.mixbuffer = tc.gain.baseband = 0;
+        tc.gain.amp_bypass = 1;
+        if (mirisdr_tune_check(device, activeTuner, &tc, &r) < 0) { return; }
+        const int base = r.gain.total;
+        const auto added = [&](int& field, int value) {
+            const int previous = field;
+            field = value;
+            const int gain = mirisdr_tune_check(device, activeTuner, &tc, &r) == 0 ? r.gain.total - base : 0;
+            field = previous;
+            return gain;
+        };
+
+        StageRanges probed;
+        probed.amp = added(tc.gain.amp_bypass, 0);
+        probed.lna = added(tc.gain.lna, 1);
+        probed.mixer = added(tc.gain.mixer, 1);
+        // Only the values that add gain: a band without the stage snaps any to 0.
+        for (int db = 1; db <= 24; ++db) {
+            if (added(tc.gain.mixbuffer, db) == db) { probed.mixbuffer.push_back(db); }
+        }
+        probed.baseband = std::max(added(tc.gain.baseband, 59), 0);
+        probed.maxTotal = maxTotal;
+        probed.valid = true;
+        stages = std::move(probed);
     }
 
     static void readCallback(unsigned char* buffer, uint32_t bytes, void* ctx) {
@@ -698,6 +770,7 @@ private:
         usb.reset();
 #endif
         acceptedRate.store(0);
+        stages = {};
         streamFault = false;
         if (changed) { menuChanged = true; }
     }
@@ -791,26 +864,72 @@ private:
             }
         }
         changed |= SmGui::Checkbox(label("Individual gain stages").c_str(), &settings.stageGain);
+        // While streaming, offer only the stages and steps the current band has. The
+        // settings keep what was asked, and each tune takes the nearest the band has.
+        const bool live = stages.valid;
         if (settings.stageGain) {
-            if (knownCaps && caps[std::min(settings.tuner, tunerCount - 1)].amp_bypass_hz) {
-                changed |= SmGui::Checkbox(label("RF preamp").c_str(), &settings.amp);
+            const bool hasAmp = live ? stages.amp > 0
+                                     : knownCaps && caps[std::min(settings.tuner, tunerCount - 1)].amp_bypass_hz;
+            if (hasAmp) { changed |= stageCheckbox("RF preamp", settings.amp, live ? stages.amp : 0); }
+            if (!live || stages.lna > 0) { changed |= stageCheckbox("LNA", settings.gain_lna, live ? stages.lna : 0); }
+            if (!live || stages.mixer > 0) {
+                changed |= stageCheckbox("Mixer gain", settings.gain_mixer, live ? stages.mixer : 0);
             }
-            changed |= SmGui::Checkbox(label("LNA").c_str(), &settings.gain_lna);
-            changed |= SmGui::Checkbox(label("Mixer gain").c_str(), &settings.gain_mixer);
-            const std::array<Choice, 5> mixBufferChoices{{
-                {0, "0 dB"}, {6, "6 dB"}, {12, "12 dB"}, {18, "18 dB"}, {24, "24 dB"}
-            }};
-            changed |= choose(label("Mix buffer gain"), settings.gain_mb, mixBufferChoices);
-            changed |= SmGui::SliderInt(label("IF gain (dB)").c_str(), &settings.gain_bb, 0, 59);
+
+            std::vector<Choice> mixBuffer{{0, "0 dB"}};
+            for (int db : live ? stages.mixbuffer : std::vector<int>{6, 12, 18, 24}) {
+                mixBuffer.push_back({db, std::to_string(db) + " dB"});
+            }
+            if (mixBuffer.size() > 1) {
+                int shown = 0;
+                for (const auto& step : mixBuffer) {
+                    if (std::abs(step.value - settings.gain_mb) < std::abs(shown - settings.gain_mb)) { shown = step.value; }
+                }
+                if (choose(label("Mix buffer gain"), shown, mixBuffer)) {
+                    settings.gain_mb = shown;
+                    changed = true;
+                }
+            }
+
+            const int maxBaseband = live ? stages.baseband : 59;
+            if (maxBaseband > 0) {
+                int baseband = std::min(settings.gain_bb, maxBaseband);
+                if (SmGui::SliderInt(label("IF gain (dB)").c_str(), &baseband, 0, maxBaseband)) {
+                    settings.gain_bb = baseband;
+                    changed = true;
+                }
+            }
         }
         else {
-            const int maxGain = 102 + (knownCaps ? caps[std::min(settings.tuner, tunerCount - 1)].amp_max_db : 0);
-            changed |= SmGui::SliderInt(label("Gain (dB)").c_str(), &settings.totalGain, 0, maxGain);
+            const int maxGain = live ? stages.maxTotal
+                                     : 102 + (knownCaps ? caps[std::min(settings.tuner, tunerCount - 1)].amp_max_db : 0);
+            int total = std::min(settings.totalGain, maxGain);
+            if (SmGui::SliderInt(label("Gain (dB)").c_str(), &total, 0, maxGain)) {
+                settings.totalGain = total;
+                changed = true;
+            }
+        }
+        if (live) {
+            const auto& g = rfState.gain;
+            SmGui::Text(("In force: LNA " + std::to_string(g.lna) + ", mixer " + std::to_string(g.mixer)
+                + ", mix buffer " + std::to_string(g.mixbuffer) + " dB, IF " + std::to_string(g.baseband) + " dB"
+                + (stages.amp > 0 ? (g.amp_bypass ? ", preamp bypassed" : ", preamp in") : "")).c_str());
+        }
+        return changed;
+    }
+
+    // A stage switch, with the dB it adds in the current band when that is known.
+    bool stageCheckbox(const char* item, bool& value, int db) {
+        const bool changed = SmGui::Checkbox(label(item).c_str(), &value);
+        if (db > 0) {
+            SmGui::SameLine();
+            SmGui::Text(("+" + std::to_string(db) + " dB").c_str());
         }
         return changed;
     }
 
     void menu() {
+        ensureListed();
         const bool busy = playback.requested();
         if (busy) { SmGui::BeginDisabled(); }
         std::vector<Choice> devices;
@@ -916,6 +1035,9 @@ private:
     mirisdr_dev_t* device = nullptr;
     std::array<mirisdr_frontend_caps_t, 2> caps{};
     bool knownCaps = false;
+    bool listed = false;
+    StageRanges stages;
+    std::array<int, 4> stageKey{};
     int tunerCount = 1;
     int activeTuner = 0;
     uint32_t tunedFrequency = defaultFrequency;
