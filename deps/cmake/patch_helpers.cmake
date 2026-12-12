@@ -22,17 +22,25 @@
 # call is a no-op. Errors out (FATAL_ERROR) when the patch neither applies
 # nor is already applied — the upstream shape changed.
 #
+# A source tree without its own .git, such as an unpacked tarball under a
+# build directory, would otherwise be taken for a subdirectory of the
+# enclosing SDRIAK checkout; git apply then resolves the patch paths from
+# that checkout's root and skips them all with exit code 0. Git is told not
+# to look above <src-dir>'s parent.
+#
 function(patch_apply_git_or_fail src patch)
     find_program(_git git REQUIRED)
+    get_filename_component(_ceiling "${src}" DIRECTORY)
+    set(_git "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${_ceiling}" "${_git}")
     execute_process(
-        COMMAND "${_git}" apply --check "${patch}"
+        COMMAND ${_git} apply --check "${patch}"
         WORKING_DIRECTORY "${src}"
         RESULT_VARIABLE _check_rc
         ERROR_VARIABLE _check_err
     )
     if (_check_rc EQUAL 0)
         execute_process(
-            COMMAND "${_git}" apply "${patch}"
+            COMMAND ${_git} apply "${patch}"
             WORKING_DIRECTORY "${src}"
             RESULT_VARIABLE _apply_rc
             ERROR_VARIABLE _apply_err
@@ -43,7 +51,7 @@ function(patch_apply_git_or_fail src patch)
         message(STATUS "Applied ${patch}")
     else ()
         execute_process(
-            COMMAND "${_git}" apply --reverse --check "${patch}"
+            COMMAND ${_git} apply --reverse --check "${patch}"
             WORKING_DIRECTORY "${src}"
             RESULT_VARIABLE _reverse_rc
             ERROR_QUIET
