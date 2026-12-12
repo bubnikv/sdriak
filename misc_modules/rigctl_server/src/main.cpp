@@ -16,6 +16,7 @@
 #include <radio_interface.h>
 #include <atomic>
 #include <memory>
+#include <fmt/format.h>
 #define CONCAT(a, b) ((std::string(a) + b).c_str())
 
 #define MAX_COMMAND_LENGTH 8192
@@ -558,9 +559,10 @@ private:
             }
 
             // Respond with the frequency
-            char buf[128];
-            sprintf(buf, "%" PRIu64 "\n", (uint64_t)freq);
-            client->write(strlen(buf), (uint8_t*)buf);
+            // A uint64_t and the newline always fit.
+            char buf[32];
+            const auto reply = fmt::format_to_n(buf, sizeof(buf), "{}\n", (uint64_t)freq);
+            client->write(reply.size, (uint8_t*)buf);
         }
         else if (parts[0] == "M" || parts[0] == "\\set_mode") {
             std::lock_guard lck(vfoMtx);

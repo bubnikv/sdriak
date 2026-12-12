@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <utility>
+#include <fmt/format.h>
 
 #ifdef __ANDROID__
 #include <android_backend.h>
@@ -91,11 +92,9 @@ public:
         uint64_t serials[256];
         int n = airspyhf_list_devices(serials, 256);
 
-        char buf[1024];
         for (int i = 0; i < n; i++) {
-            sprintf(buf, "%016" PRIX64, serials[i]);
             devList.push_back(serials[i]);
-            devListTxt += buf;
+            devListTxt += serialString(serials[i]);
             devListTxt += '\0';
         }
 #else
@@ -110,6 +109,9 @@ public:
 #endif
     }
 
+    // Device serial as 16 uppercase hex digits, also the device's settings key.
+    static std::string serialString(uint64_t serial) { return fmt::format("{:016X}", serial); }
+
     void selectFirst() {
         devId = 0;
         if (devList.size() != 0) {
@@ -120,11 +122,8 @@ public:
     }
 
     void selectByString(std::string serial) {
-        char buf[1024];
         for (int i = 0; i < devList.size(); i++) {
-            sprintf(buf, "%016" PRIX64, devList[i]);
-            std::string str = buf;
-            if (serial == str) {
+            if (serial == serialString(devList[i])) {
                 devId = i;
                 selectBySerial(devList[i]);
                 return;
@@ -148,8 +147,7 @@ public:
 #else
         int err = airspyhf_open_fd(&dev, usbHandle.fd());
 #endif
-        char serialText[17];
-        std::snprintf(serialText, sizeof(serialText), "%016" PRIX64, serial);
+        const std::string serialText = serialString(serial);
         if (err != AIRSPYHF_SUCCESS) {
             selectionError = std::string("Could not open Airspy HF+ ") + serialText + " (error " + std::to_string(err)
                 + "); it may be in use by another program";

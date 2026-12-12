@@ -8,6 +8,7 @@
 #include <stdexcept>
 
 #include <json.hpp>
+#include <fmt/format.h>
 
 #include "utils/flog.h"
 #include "utils/proto/curl_http.h"
@@ -346,18 +347,18 @@ void KiwiSDRClient::sendTuneCommand(double freq, Modulation mod) {
     const double serverFreq = freq - static_cast<double>(serverFrequencyOffset.load());
     // The server clamps the passband to +-(rate/2 - 1); stay just inside.
     const int halfBand = audioRate() / 2 - 100;
-    char buf[1024];
+    std::string command;
     switch (mod) {
     case Modulation::TUNE_IQ:
-        snprintf(buf, sizeof buf, "SET mod=iq low_cut=%d high_cut=%d freq=%0.3f", -halfBand, halfBand, serverFreq / 1000.0);
+        command = fmt::format("SET mod=iq low_cut={} high_cut={} freq={:.3f}", -halfBand, halfBand, serverFreq / 1000.0);
         break;
     case Modulation::TUNE_REAL:
-        snprintf(buf, sizeof buf, "SET mod=usb low_cut=0 high_cut=8000 freq=%0.3f", (serverFreq - 3000) / 1000.0);
+        command = fmt::format("SET mod=usb low_cut=0 high_cut=8000 freq={:.3f}", (serverFreq - 3000) / 1000.0);
         break;
     }
     newFreqSinceTune = false;
     tuneSentTicks.store(Clock::now().time_since_epoch().count());
-    wsClient.queueString(buf, "tune");
+    wsClient.queueString(std::move(command), "tune");
 }
 
 void KiwiSDRClient::sendAgcLine() {
@@ -365,15 +366,14 @@ void KiwiSDRClient::sendAgcLine() {
     // always reflects a single, coherent setAgc() — never a mix of
     // before/after values from an in-flight update on another thread.
     AgcSettings snap = getAgc();
-    char buf[256];
-    snprintf(buf, sizeof buf, "SET agc=%d hang=%d thresh=%d slope=%d decay=%d manGain=%d",
-             snap.enabled ? 1 : 0,
-             snap.hang ? 1 : 0,
-             snap.thresholdDb,
-             snap.slopeDb,
-             snap.decayMs,
-             snap.manualGainDb);
-    wsClient.queueString(buf, "agc");
+    wsClient.queueString(fmt::format("SET agc={} hang={} thresh={} slope={} decay={} manGain={}",
+                                     snap.enabled ? 1 : 0,
+                                     snap.hang ? 1 : 0,
+                                     snap.thresholdDb,
+                                     snap.slopeDb,
+                                     snap.decayMs,
+                                     snap.manualGainDb),
+                         "agc");
 }
 
 void KiwiSDRClient::parseMsgFrame(const std::string& msg) {

@@ -76,15 +76,6 @@ patch_replace_or_fail(ofdm_source [=[
 set(ofdm_file "${CMAKE_CURRENT_BINARY_DIR}/ofdm_demodulator.cpp")
 dab_write_source("${ofdm_file}" "${ofdm_source}")
 
-# fmt installs format.h. Its old core.h forwarding header only ships in
-# the source tree at the revision used by the bundled dependency.
-set(mp2_source_file "${engine_dir}/dab/audio/mp2_audio_decoder.cpp")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${mp2_source_file}")
-file(READ "${mp2_source_file}" mp2_source)
-patch_replace_or_fail(mp2_source "#include <fmt/core.h>" "#include <fmt/format.h>")
-set(mp2_file "${CMAKE_CURRENT_BINARY_DIR}/mp2_audio_decoder.cpp")
-dab_write_source("${mp2_file}" "${mp2_source}")
-
 # DAB-Radio selects its Viterbi kernel (scalar, SSE4.1, AVX2, NEON) from the
 # compiler's target flags. AArch64 always has NEON. On x86 build the decoder
 # once per tier and let src/viterbi_dispatch.cpp pick one from CPUID at run
@@ -176,7 +167,7 @@ add_library(dab_receiver STATIC
     ${engine_dir}/dab/audio/aac_frame_processor.cpp
     ${engine_dir}/dab/audio/aac_audio_decoder.cpp
     ${engine_dir}/dab/audio/aac_data_decoder.cpp
-    "${mp2_file}"
+    ${engine_dir}/dab/audio/mp2_audio_decoder.cpp
     ${engine_dir}/dab/mot/MOT_assembler.cpp
     ${engine_dir}/dab/mot/MOT_processor.cpp
     ${engine_dir}/dab/mot/MOT_slideshow_processor.cpp
@@ -206,6 +197,6 @@ target_include_directories(dab_receiver PRIVATE
 target_link_libraries(dab_receiver PRIVATE sdrpp_core Threads::Threads)
 sdrpp_link_dep(dab_receiver faad2)
 sdrpp_link_dep(dab_receiver mpg123 PC_NAME libmpg123 TARGETS MPG123::libmpg123)
-sdrpp_link_dep(dab_receiver fmt TARGETS fmt::fmt-header-only)
+sdrpp_link_dep(dab_receiver fmt TARGETS fmt::fmt)
 # The license texts of these components ship in every package through
 # root/res/licenses/THIRD_PARTY_NOTICES.txt.

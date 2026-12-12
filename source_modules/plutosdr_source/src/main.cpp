@@ -1,4 +1,5 @@
 #include <utils/flog.h>
+#include <utils/freq_formatting.h>
 #include <module.h>
 #include <gui/gui.h>
 #include <signal_path/signal_path.h>
@@ -39,14 +40,14 @@ public:
 
         // Define valid samplerates
         for (int sr = 1000000; sr <= 61440000; sr += 500000) {
-            samplerates.define(sr, getBandwdithScaled(sr), sr);
+            samplerates.define(sr, utils::formatBandwidth(sr), sr);
         }
-        samplerates.define(61440000, getBandwdithScaled(61440000.0), 61440000.0);
+        samplerates.define(61440000, utils::formatBandwidth(61440000.0), 61440000.0);
 
         // Define valid bandwidths
         bandwidths.define(0, "Auto", 0);
         for (int bw = 1000000.0; bw <= 52000000; bw += 500000) {
-            bandwidths.define(bw, getBandwdithScaled(bw), bw);
+            bandwidths.define(bw, utils::formatBandwidth(bw), bw);
         }
 
         // Define gain modes
@@ -98,20 +99,6 @@ public:
     }
 
 private:
-    std::string getBandwdithScaled(double bw) {
-        char buf[1024];
-        if (bw >= 1000000.0) {
-            sprintf(buf, "%.1lfMHz", bw / 1000000.0);
-        }
-        else if (bw >= 1000.0) {
-            sprintf(buf, "%.1lfKHz", bw / 1000.0);
-        }
-        else {
-            sprintf(buf, "%.1lfHz", bw);
-        }
-        return std::string(buf);
-    }
-
     void refresh() {
         // Clear device list
         devices.clear();

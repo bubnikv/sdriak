@@ -20,6 +20,7 @@
 
 #include <sat_decoder.h>
 #include <noaa_hrpt_decoder.h>
+#include <fmt/chrono.h>
 
 #define CONCAT(a, b) ((std::string(a) + b).c_str())
 
@@ -34,9 +35,7 @@ SDRPP_MOD_INFO{
 std::string genFileName(std::string prefix, std::string suffix) {
     time_t now = time(0);
     tm* ltm = localtime(&now);
-    char buf[1024];
-    sprintf(buf, "%s_%02d-%02d-%02d_%02d-%02d-%02d%s", prefix.c_str(), ltm->tm_hour, ltm->tm_min, ltm->tm_sec, ltm->tm_mday, ltm->tm_mon + 1, ltm->tm_year + 1900, suffix.c_str());
-    return buf;
+    return fmt::format("{}_{:%H-%M-%S_%d-%m-%Y}{}", prefix, *ltm, suffix);
 }
 
 class WeatherSatDecoderModule : public ModuleManager::Instance {

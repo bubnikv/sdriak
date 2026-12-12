@@ -2,6 +2,7 @@
 
 #include <imgui.h>
 #include <module.h>
+#include <utils/freq_formatting.h>
 #include <gui/gui.h>
 #include <gui/style.h>
 #include <utils/optionlist.h>
@@ -44,16 +45,16 @@ public:
 
         // Define VFO samplerates
         for (int i = 3000; i <= 192000; i <<= 1) {
-            samplerates.define(i, getSrScaled(i), i);
+            samplerates.define(i, utils::formatBandwidth(i, utils::kSampleRateUnits), i);
         }
         for (int i = 250000; i < 1000000; i += 250000) {
-            samplerates.define(i, getSrScaled(i), i);
+            samplerates.define(i, utils::formatBandwidth(i, utils::kSampleRateUnits), i);
         }
         for (int i = 1000000; i < 10000000; i += 500000) {
-            samplerates.define(i, getSrScaled(i), i);
+            samplerates.define(i, utils::formatBandwidth(i, utils::kSampleRateUnits), i);
         }
         for (int i = 10000000; i <= 100000000; i += 5000000) {
-            samplerates.define(i, getSrScaled(i), i);
+            samplerates.define(i, utils::formatBandwidth(i, utils::kSampleRateUnits), i);
         }
 
         // Define protocols
@@ -186,20 +187,6 @@ public:
     }
 
 private:
-    std::string getSrScaled(double sr) {
-        char buf[1024];
-        if (sr >= 1000000.0) {
-            sprintf(buf, "%.1lf MS/s", sr / 1000000.0);
-        }
-        else if (sr >= 1000.0) {
-            sprintf(buf, "%.1lf KS/s", sr / 1000.0);
-        }
-        else {
-            sprintf(buf, "%.1lf S/s", sr);
-        }
-        return std::string(buf);
-    }
-
     static void menuHandler(void* ctx) {
         IQExporterModule* _this = (IQExporterModule*)ctx;
         const auto session = _this->activeSession();

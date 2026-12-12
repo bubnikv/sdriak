@@ -1,5 +1,8 @@
 #include "hrfreq.h"
 #include <utils/flog.h>
+#include <utils/freq_formatting.h>
+#include <cmath>
+#include <fmt/format.h>
 
 namespace hrfreq {
 
@@ -24,26 +27,21 @@ namespace hrfreq {
             suffix = "kHz";
         }
 
-        // Convert to string (TODO: Not sure if limiting the decimals rounds)
-        char numBuf[128];
-        int numLen = sprintf(numBuf, "%0.*lf", maxDecimals, freq);
+        // Fixed-point text rounded to maxDecimals; inf and nan keep printf's spelling
+        if (!std::isfinite(freq)) { return utils::printfNonFinite(freq) + suffix; }
+        std::string str = fmt::format("{:.{}f}", freq, maxDecimals);
 
         // If there is a decimal point, remove the useless zeros
         if (maxDecimals) {
-            for (int i = numLen-1; i >= 0; i--) {
-                bool dot = (numBuf[i] == '.');
-                if (numBuf[i] != '0' && !dot) { break; }
-                numBuf[i] = 0;
-                if (dot) { break; }
+            while (!str.empty()) {
+                const char c = str.back();
+                if (c != '0' && c != '.') { break; }
+                str.pop_back();
+                if (c == '.') { break; }
             }
         }
 
-        // Concat the suffix
-        char finalBuf[128];
-        sprintf(finalBuf, "%s%s", numBuf, suffix);
-
-        // Return the final string
-        return finalBuf;
+        return str + suffix;
     }
 
     bool isNumeric(char c) {

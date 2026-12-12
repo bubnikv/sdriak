@@ -1,5 +1,7 @@
 #include <imgui.h>
 #include <utils/flog.h>
+#include <utils/freq_formatting.h>
+#include <fmt/format.h>
 #include <module.h>
 #include <gui/gui.h>
 #include <signal_path/signal_path.h>
@@ -87,11 +89,9 @@ public:
         uint64_t serials[256];
         int n = airspy_list_devices(serials, 256);
 
-        char buf[1024];
         for (int i = 0; i < n; i++) {
-            sprintf(buf, "%016" PRIX64, serials[i]);
             devList.push_back(serials[i]);
-            devListTxt += buf;
+            devListTxt += serialString(serials[i]);
             devListTxt += '\0';
         }
 #else
@@ -106,6 +106,9 @@ public:
 #endif
     }
 
+    // Device serial as 16 uppercase hex digits, also the device's settings key.
+    static std::string serialString(uint64_t serial) { return fmt::format("{:016X}", serial); }
+
     void selectFirst() {
         if (devList.size() != 0) {
             selectBySerial(devList[0]);
@@ -117,11 +120,8 @@ public:
     }
 
     void selectByString(std::string serial) {
-        char buf[1024];
         for (int i = 0; i < devList.size(); i++) {
-            sprintf(buf, "%016" PRIX64, devList[i]);
-            std::string str = buf;
-            if (serial == str) {
+            if (serial == serialString(devList[i])) {
                 selectBySerial(devList[i]);
                 return;
             }
@@ -146,17 +146,13 @@ public:
             int err = airspy_open_fd(&dev, usbHandle.fd());
 #endif
             if (err != 0) {
-                char buf[1024];
-                sprintf(buf, "%016" PRIX64, serial);
-                flog::error("Could not open Airspy {0}", buf);
+                flog::error("Could not open Airspy {0}", serialString(serial));
                 selectedSerial = 0;
                 return;
             }
         }
         catch (const std::exception& e) {
-            char buf[1024];
-            sprintf(buf, "%016" PRIX64, serial);
-            flog::error("Could not open Airspy {}", buf);
+            flog::error("Could not open Airspy {}", serialString(serial));
             return;
         }
         selectedSerial = serial;
@@ -169,13 +165,11 @@ public:
         sampleRateListTxt = "";
         for (int i = 0; i < n; i++) {
             sampleRateList.push_back(sampleRates[i]);
-            sampleRateListTxt += getBandwdithScaled(sampleRates[i]);
+            sampleRateListTxt += utils::formatBandwidth(sampleRates[i]);
             sampleRateListTxt += '\0';
         }
 
-        char buf[1024];
-        sprintf(buf, "%016" PRIX64, serial);
-        selectedSerStr = std::string(buf);
+        selectedSerStr = serialString(serial);
 
         // Load config here
         {
@@ -258,20 +252,6 @@ private:
     }
 #endif
 
-    std::string getBandwdithScaled(double bw) {
-        char buf[1024];
-        if (bw >= 1000000.0) {
-            sprintf(buf, "%.1lfMHz", bw / 1000000.0);
-        }
-        else if (bw >= 1000.0) {
-            sprintf(buf, "%.1lfKHz", bw / 1000.0);
-        }
-        else {
-            sprintf(buf, "%.1lfHz", bw);
-        }
-        return std::string(buf);
-    }
-
     static void menuSelected(void* ctx) {
         AirspySourceModule* _this = (AirspySourceModule*)ctx;
         core::setInputSampleRate(_this->sampleRate);
@@ -308,9 +288,7 @@ private:
         int err = airspy_open_fd(&_this->openDev, _this->androidUsbHandle.fd());
 #endif
         if (err != 0) {
-            char buf[1024];
-            sprintf(buf, "%016" PRIX64, _this->selectedSerial);
-            flog::error("Could not open Airspy {0}", buf);
+            flog::error("Could not open Airspy {0}", serialString(_this->selectedSerial));
 #ifdef __ANDROID__
             _this->androidUsbHandle.reset();
 #endif

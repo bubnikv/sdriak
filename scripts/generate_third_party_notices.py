@@ -78,7 +78,7 @@ LIBRARIES = [
      + text('Code from FAAD2 is copyright (c) Nero AG, www.nero.com')),
     ('FFTW', '3.3.10', 'https://www.fftw.org', gh('FFTW/fftw3', 'fftw-3.3.10', 'COPYRIGHT', 'COPYING')),
     ('FLAC', '1.5.0', 'https://github.com/xiph/flac', gh('xiph/flac', '1.5.0', 'COPYING.Xiph')),
-    ('fmt', '0147e08', 'https://github.com/fmtlib/fmt', gh('fmtlib/fmt', '0147e08225db261f5689fc17a986ede7f1db56f0', 'LICENSE')),
+    ('fmt', '12.1.0', 'https://github.com/fmtlib/fmt', gh('fmtlib/fmt', '407c905e45ad75fc29bf0f9bb7c5c2fd3475976f', 'LICENSE')),
     ('GLFW', '3.4', 'https://github.com/glfw/glfw', gh('glfw/glfw', '3.4', 'LICENSE.md')),
     ('libad9361-iio', '0.2', 'https://github.com/analogdevicesinc/libad9361-iio', gh('analogdevicesinc/libad9361-iio', 'v0.2', 'LICENSE')),
     ('libairspy', 'c672100', 'https://github.com/airspy/airspyone_host', gh('airspy/airspyone_host', 'c6721000f19601512e9ba6b0340e5d9ced22a900', 'libairspy/LICENSE.md')),

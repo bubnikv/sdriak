@@ -1,6 +1,7 @@
 #include <spyserver_client.h>
 #include <imgui.h>
 #include <utils/flog.h>
+#include <utils/freq_formatting.h>
 #include <signal_path/playback_request.h>
 #include <module.h>
 #include <gui/gui.h>
@@ -228,20 +229,6 @@ private:
             configAccess.set("port", port);
         }
         tryConnect();
-    }
-
-    std::string getBandwdithScaled(double bw) {
-        char buf[1024];
-        if (bw >= 1000000.0) {
-            sprintf(buf, "%.1lfMHz", bw / 1000000.0);
-        }
-        else if (bw >= 1000.0) {
-            sprintf(buf, "%.1lfKHz", bw / 1000.0);
-        }
-        else {
-            sprintf(buf, "%.1lfHz", bw);
-        }
-        return std::string(buf);
     }
 
     static void menuSelected(void* ctx) {
@@ -595,7 +582,7 @@ private:
         for (int i = client->devInfo.MinimumIQDecimation; i <= client->devInfo.DecimationStageCount; i++) {
             double sr = (double)client->devInfo.MaximumSampleRate / ((double)(1U << i));
             sampleRates.push_back(sr);
-            sampleRatesTxt += getBandwdithScaled(sr);
+            sampleRatesTxt += utils::formatBandwidth(sr);
             sampleRatesTxt += '\0';
         }
 

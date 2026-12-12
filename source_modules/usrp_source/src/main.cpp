@@ -12,6 +12,7 @@
 #include <uhd/usrp/multi_usrp.hpp>
 #include <utils/optionlist.h>
 #include <utils/freq_formatting.h>
+#include <fmt/format.h>
 
 #define CONCAT(a, b) ((std::string(a) + b).c_str())
 
@@ -74,16 +75,15 @@ public:
         uhd::device_addr_t hint;
         uhd::device_addrs_t devList = uhd::device::find(hint);
 
-        char buf[1024];
         for (const auto& devAddr : devList) {
             std::string serial = devAddr["serial"];
             std::string model = devAddr.has_key("product") ? devAddr["product"] : devAddr["type"];
-            sprintf(buf, "USRP %s [%s]", model.c_str(), serial.c_str());
+            const std::string name = fmt::format("USRP {} [{}]", model, serial);
 
             // Work-around for UHD sometimes reporting the same device twice
             if (devices.keyExists(serial)) { continue; }
 
-            devices.define(serial, buf, devAddr);
+            devices.define(serial, name, devAddr);
         }
     }
 
@@ -108,13 +108,12 @@ public:
         auto dev = uhd::usrp::multi_usrp::make(devices[devId]);
 
         // List subdevices
-        char buf[1024];
         channels.clear();
         auto subdevs = dev->get_rx_subdev_spec();
         for (int i = 0; i < subdevs.size(); i++) {
             std::string slot = subdevs[i].db_name + ',' + subdevs[i].sd_name;
-            sprintf(buf, "%s [%s]", dev->get_rx_subdev_name(i).c_str(), slot.c_str());
-            channels.define(buf, buf, buf);
+            const std::string name = fmt::format("{} [{}]", dev->get_rx_subdev_name(i), slot);
+            channels.define(name, name, name);
         }
 
         // Select channel

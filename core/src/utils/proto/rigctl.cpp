@@ -4,11 +4,11 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
-#include <iomanip>
 #include <locale>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <fmt/format.h>
 
 namespace net::rigctl {
     namespace {
@@ -83,10 +83,7 @@ namespace net::rigctl {
 
     int Client::setFreq(double freq, const std::atomic<bool>& cancelled) {
         if (!std::isfinite(freq)) { throw std::runtime_error("Invalid Rigctl frequency"); }
-        std::ostringstream line;
-        line.imbue(std::locale::classic());
-        line << "F " << std::fixed << std::setprecision(6) << freq << '\n';
-        const auto command = line.str();
+        const auto command = fmt::format("F {:.6f}\n", freq);
         const auto deadline = Clock::now() + kTuneTimeout;
         // Clear any idle data that arrived since the worker last polled.
         for (;;) {
@@ -294,9 +291,7 @@ namespace net::rigctl {
     
     int Client::setInt(std::string cmd, int value) {
         // Send command
-        char buf[128];
-        sprintf(buf, "%s %d\n", cmd.c_str(), value);
-        sock->sendstr(buf);
+        sock->sendstr(fmt::format("{} {}\n", cmd, value));
 
         // Receive status
         return recvStatus();
@@ -317,9 +312,7 @@ namespace net::rigctl {
 
     int Client::setFloat(std::string cmd, double value) {
         // Send command
-        char buf[128];
-        sprintf(buf, "%s %lf\n", cmd.c_str(), value);
-        sock->sendstr(buf);
+        sock->sendstr(fmt::format("{} {:.6f}\n", cmd, value));
 
         // Receive status
         return recvStatus();
@@ -480,21 +473,15 @@ namespace net::rigctl {
     }
 
     void Server::sendStatus(std::shared_ptr<Socket> sock, int status) {
-        char buf[128];
-        sprintf(buf, "RPRT %d\n", status);
-        sock->sendstr(buf);
+        sock->sendstr(fmt::format("RPRT {}\n", status));
     }
 
     void Server::sendInt(std::shared_ptr<Socket> sock, int value) {
-        char buf[128];
-        sprintf(buf, "%d\n", value);
-        sock->sendstr(buf);
+        sock->sendstr(fmt::format("{}\n", value));
     }
 
     void Server::sendFloat(std::shared_ptr<Socket> sock, double value) {
-        char buf[128];
-        sprintf(buf, "%lf\n", value);
-        sock->sendstr(buf);
+        sock->sendstr(fmt::format("{:.6f}\n", value));
     }
 
     std::shared_ptr<Server> listen(std::string host, int port) {

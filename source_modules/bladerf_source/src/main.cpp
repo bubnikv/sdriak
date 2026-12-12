@@ -1,5 +1,6 @@
 #include <imgui.h>
 #include <utils/flog.h>
+#include <utils/freq_formatting.h>
 #include <module.h>
 #include <gui/gui.h>
 #include <signal_path/signal_path.h>
@@ -171,30 +172,30 @@ public:
         sampleRates.clear();
         sampleRatesTxt = "";
         sampleRates.push_back(srRange->min);
-        sampleRatesTxt += getBandwdithScaled(srRange->min);
+        sampleRatesTxt += utils::formatBandwidth(srRange->min);
         sampleRatesTxt += '\0';
         for (int i = 2000000; i < srRange->max; i += 2000000) {
             sampleRates.push_back(i);
-            sampleRatesTxt += getBandwdithScaled(i);
+            sampleRatesTxt += utils::formatBandwidth(i);
             sampleRatesTxt += '\0';
         }
         sampleRates.push_back(srRange->max);
-        sampleRatesTxt += getBandwdithScaled(srRange->max);
+        sampleRatesTxt += utils::formatBandwidth(srRange->max);
         sampleRatesTxt += '\0';
 
         // Generate bandwidth list
         bandwidths.clear();
         bandwidthsTxt = "";
         bandwidths.push_back(bwRange->min);
-        bandwidthsTxt += getBandwdithScaled(bwRange->min);
+        bandwidthsTxt += utils::formatBandwidth(bwRange->min);
         bandwidthsTxt += '\0';
         for (int i = 2000000; i < bwRange->max; i += 2000000) {
             bandwidths.push_back(i);
-            bandwidthsTxt += getBandwdithScaled(i);
+            bandwidthsTxt += utils::formatBandwidth(i);
             bandwidthsTxt += '\0';
         }
         bandwidths.push_back(bwRange->max);
-        bandwidthsTxt += getBandwdithScaled(bwRange->max);
+        bandwidthsTxt += utils::formatBandwidth(bwRange->max);
         bandwidthsTxt += '\0';
         bandwidthsTxt += "Auto";
         bandwidthsTxt += '\0';
@@ -289,20 +290,6 @@ public:
     }
 
 private:
-    std::string getBandwdithScaled(double bw) {
-        char buf[1024];
-        if (bw >= 1000000.0) {
-            sprintf(buf, "%.1lfMHz", bw / 1000000.0);
-        }
-        else if (bw >= 1000.0) {
-            sprintf(buf, "%.1lfKHz", bw / 1000.0);
-        }
-        else {
-            sprintf(buf, "%.1lfHz", bw);
-        }
-        return std::string(buf);
-    }
-
     static void menuSelected(void* ctx) {
         BladeRFSourceModule* _this = (BladeRFSourceModule*)ctx;
         core::setInputSampleRate(_this->sampleRate);

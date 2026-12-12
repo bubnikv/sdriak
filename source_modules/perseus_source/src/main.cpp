@@ -1,4 +1,5 @@
 #include <utils/flog.h>
+#include <utils/freq_formatting.h>
 #include <module.h>
 #include <gui/gui.h>
 #include <signal_path/signal_path.h>
@@ -9,6 +10,7 @@
 #include <gui/widgets/stepped_slider.h>
 #include <perseus-sdr.h>
 #include <utils/optionlist.h>
+#include <fmt/format.h>
 
 #define CONCAT(a, b) ((std::string(a) + b).c_str())
 
@@ -108,11 +110,8 @@ public:
             }
 
             // Create entry
-            char serial[128];
-            char buf[128];
-            sprintf(serial, "%05d", (int)prodId.sn);
-            sprintf(buf, "Perseus %d.%d [%s]", (int)prodId.hwver, (int)prodId.hwrel, serial);
-            devList.define(serial, buf, i);
+            const std::string serial = fmt::format("{:05d}", (int)prodId.sn);
+            devList.define(serial, fmt::format("Perseus {}.{} [{}]", (int)prodId.hwver, (int)prodId.hwrel, serial), i);
 
             // Close device
             perseus_close(dev);
@@ -174,7 +173,7 @@ public:
         }
         for (int i = 0; i < MAX_SAMPLERATE_COUNT; i++) {
             if (!samplerates[i]) { break; }
-            srList.define(samplerates[i], getBandwdithScaled(samplerates[i]), samplerates[i]);
+            srList.define(samplerates[i], utils::formatBandwidth(samplerates[i]), samplerates[i]);
         }
 
         // TODO: List attenuator values
@@ -207,20 +206,6 @@ public:
     }
 
 private:
-    std::string getBandwdithScaled(double bw) {
-        char buf[1024];
-        if (bw >= 1000000.0) {
-            sprintf(buf, "%.1lfMHz", bw / 1000000.0);
-        }
-        else if (bw >= 1000.0) {
-            sprintf(buf, "%.1lfKHz", bw / 1000.0);
-        }
-        else {
-            sprintf(buf, "%.1lfHz", bw);
-        }
-        return std::string(buf);
-    }
-
     static void menuSelected(void* ctx) {
         PerseusSourceModule* _this = (PerseusSourceModule*)ctx;
         core::setInputSampleRate(_this->sampleRate);

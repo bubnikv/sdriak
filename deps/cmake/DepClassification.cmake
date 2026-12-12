@@ -91,10 +91,12 @@ sdrpp_register_dep(mpg123
     DEFAULT_LINKAGE portable:static distro:static android:static
     USAGE module-private)
 
+# {fmt} formats core's log lines (utils/flog.h includes <fmt/base.h>), so
+# modules compile against its headers and link it through sdrpp_core.
 sdrpp_register_dep(fmt
     DEFAULT_SOURCE  portable:bundled distro:bundled android:bundled
     DEFAULT_LINKAGE portable:static distro:static android:static
-    USAGE module-private)
+    USAGE core)
 
 sdrpp_register_dep(codec2
     DEFAULT_SOURCE  portable:bundled distro:system android:bundled

@@ -1,4 +1,5 @@
 #include <utils/flog.h>
+#include <utils/freq_formatting.h>
 #include <module.h>
 #include <gui/gui.h>
 #include <signal_path/signal_path.h>
@@ -7,6 +8,7 @@
 #include <config.h>
 #include <gui/smgui.h>
 #include <lime/LimeSuite.h>
+#include <fmt/format.h>
 
 
 #define CONCAT(a, b) ((std::string(a) + b).c_str())
@@ -68,18 +70,17 @@ public:
 
     void refresh() {
         devCount = LMS_GetDeviceList(devList);
-        char buf[256];
         devListTxt = "";
 
         for (int i = 0; i < devCount; i++) {
             lms_device_t* dev = NULL;
             LMS_Open(&dev, devList[i], NULL);
             const lms_dev_info_t* info = LMS_GetDeviceInfo(dev);
-            sprintf(buf, "%s [%" PRIX64 "]", info->deviceName, info->boardSerialNumber);
+            const std::string name = fmt::format("{} [{:X}]", info->deviceName, info->boardSerialNumber);
             LMS_Close(dev);
 
-            devNames.push_back(buf);
-            devListTxt += buf;
+            devNames.push_back(name);
+            devListTxt += name;
             devListTxt += '\0';
         }
     }
@@ -121,10 +122,8 @@ public:
         LMS_Open(&dev, info, NULL);
 
         channelCount = LMS_GetNumChannels(dev, false);
-        char buf[32];
         for (int i = 0; i < channelCount; i++) {
-            sprintf(buf, "CH %d", i + 1);
-            channelNamesTxt += buf;
+            fmt::format_to(std::back_inserter(channelNamesTxt), "CH {}", i + 1);
             channelNamesTxt += '\0';
         }
 
@@ -153,15 +152,15 @@ public:
         sampleRates.clear();
         sampleRatesTxt = "";
         sampleRates.push_back(srRange.min);
-        sampleRatesTxt += getBandwdithScaled(srRange.min);
+        sampleRatesTxt += utils::formatBandwidth(srRange.min);
         sampleRatesTxt += '\0';
         for (int i = 1000000; i < srRange.max; i += 1000000) {
             sampleRates.push_back(i);
-            sampleRatesTxt += getBandwdithScaled(i);
+            sampleRatesTxt += utils::formatBandwidth(i);
             sampleRatesTxt += '\0';
         }
         sampleRates.push_back(srRange.max);
-        sampleRatesTxt += getBandwdithScaled(srRange.max);
+        sampleRatesTxt += utils::formatBandwidth(srRange.max);
         sampleRatesTxt += '\0';
 
         // List supported bandwidths
@@ -170,15 +169,15 @@ public:
         bandwidths.clear();
         bandwidthsTxt = "";
         bandwidths.push_back(bwRange.min);
-        bandwidthsTxt += getBandwdithScaled(bwRange.min);
+        bandwidthsTxt += utils::formatBandwidth(bwRange.min);
         bandwidthsTxt += '\0';
         for (int i = 2000000; i < bwRange.max; i += 1000000) {
             bandwidths.push_back(i);
-            bandwidthsTxt += getBandwdithScaled(i);
+            bandwidthsTxt += utils::formatBandwidth(i);
             bandwidthsTxt += '\0';
         }
         bandwidths.push_back(bwRange.max);
-        bandwidthsTxt += getBandwdithScaled(bwRange.max);
+        bandwidthsTxt += utils::formatBandwidth(bwRange.max);
         bandwidthsTxt += '\0';
         bandwidthsTxt += "Auto";
         bandwidthsTxt += '\0';
@@ -240,20 +239,6 @@ public:
     }
 
 private:
-    std::string getBandwdithScaled(double bw) {
-        char buf[1024];
-        if (bw >= 1000000.0) {
-            sprintf(buf, "%.1lfMHz", bw / 1000000.0);
-        }
-        else if (bw >= 1000.0) {
-            sprintf(buf, "%.1lfKHz", bw / 1000.0);
-        }
-        else {
-            sprintf(buf, "%.1lfHz", bw);
-        }
-        return std::string(buf);
-    }
-
     int getBestBandwidth(int sampleRate) {
         for (int i = 0; i < bandwidths.size(); i++) {
             if (bandwidths[i] >= sampleRate) {

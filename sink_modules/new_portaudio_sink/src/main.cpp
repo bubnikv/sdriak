@@ -9,6 +9,8 @@
 #include <utils/flog.h>
 #include <config.h>
 #include <algorithm>
+#include <iterator>
+#include <fmt/format.h>
 #include <core.h>
 
 #define CONCAT(a, b) ((std::string(a) + b).c_str())
@@ -198,7 +200,6 @@ private:
         // Get number of devices
         int devCount = Pa_GetDeviceCount();
         PaStreamParameters outputParams;
-        char buffer[128];
 
         for (int i = 0; i < devCount; i++) {
             AudioDevice_t dev;
@@ -243,8 +244,7 @@ private:
             int srId = 0;
             int _48kId = -1;
             for (auto sr : dev.sampleRates) {
-                sprintf(buffer, "%d", (int)sr);
-                dev.sampleRatesTxt += buffer;
+                fmt::format_to(std::back_inserter(dev.sampleRatesTxt), "{}", (int)sr);
                 dev.sampleRatesTxt += '\0';
 
                 // Save ID of the default sample rate and 48KHz
@@ -265,10 +265,11 @@ private:
             }
 #endif
             // Create device name and save to list
-            sprintf(buffer, "[%s] %s", apiName.c_str(), dev.deviceInfo->name);
-            devices[buffer] = dev;
-            deviceNames.push_back(buffer);
-            deviceNamesTxt += buffer;
+            // The "[API] device" text is also the device's settings key.
+            const std::string name = fmt::format("[{}] {}", apiName, dev.deviceInfo->name ? dev.deviceInfo->name : "");
+            devices[name] = dev;
+            deviceNames.push_back(name);
+            deviceNamesTxt += name;
             deviceNamesTxt += '\0';
         }
     }

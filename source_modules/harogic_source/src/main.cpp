@@ -7,6 +7,7 @@
 #include <utils/optionlist.h>
 #include <htra_api.h>
 #include <atomic>
+#include <fmt/format.h>
 
 SDRPP_MOD_INFO{
     /* Name:            */ "harogic_source",
@@ -80,8 +81,7 @@ private:
             if (ret < 0) { break; }
 
             // Create serial string
-            char serial[64];
-            sprintf(serial, "%" PRIX64, binfo.DeviceInfo.DeviceUID);
+            const std::string serial = fmt::format("{:X}", binfo.DeviceInfo.DeviceUID);
             
             // Add the device to the list
             devices.define(serial, serial, i);
@@ -132,9 +132,7 @@ private:
         samplerates.clear();
         for (int i = 0; i < 8; i++) {
             double sr = profile.NativeIQSampleRate_SPS / (double)(1 << i);
-            char buf[128];
-            sprintf(buf, "%.02fMHz", sr / 1e6);
-            samplerates.define(1 << i, buf, sr);
+            samplerates.define(1 << i, fmt::format("{:.2f}MHz", sr / 1e6), sr);
         }
 
         // Define RX ports

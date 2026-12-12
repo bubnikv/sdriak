@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <imgui.h>
 #include <module.h>
+#include <utils/freq_formatting.h>
 #include <gui/gui.h>
 #include <gui/smgui.h>
 #include <signal_path/signal_path.h>
@@ -81,20 +82,6 @@ public:
     };
 
 private:
-    std::string getBandwdithScaled(double bw) {
-        char buf[1024];
-        if (bw >= 1000000.0) {
-            sprintf(buf, "%.1lfMHz", bw / 1000000.0);
-        }
-        else if (bw >= 1000.0) {
-            sprintf(buf, "%.1lfKHz", bw / 1000.0);
-        }
-        else {
-            sprintf(buf, "%.1lfHz", bw);
-        }
-        return std::string(buf);
-    }
-
     void refresh() {
         devices.clear();
         
@@ -169,7 +156,7 @@ private:
         // Generate samplerate list
         samplerates.clear();
         for (int i = 0; i < srCount; i++) {
-            std::string str = getBandwdithScaled(srList[i]);
+            std::string str = utils::formatBandwidth(srList[i]);
             samplerates.define(srList[i], str, srList[i]);
         }
 

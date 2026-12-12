@@ -5,6 +5,7 @@
 #include <inttypes.h>
 #include <crc16.h>
 #include <utils/flog.h>
+#include <fmt/format.h>
 
 bool M17CheckCRC(uint8_t* data, int len) {
     // TODO: Implement
@@ -81,9 +82,7 @@ M17LSF M17DecodeLSF(uint8_t* _lsf) {
         lsf.dst = "Broadcast";
     }
     else {
-        char buf[128];
-        sprintf(buf, "%" PRIX64, lsf.rawDst);
-        lsf.dst = buf;
+        lsf.dst = fmt::format("{:X}", lsf.rawDst);
     }
 
     // Decode SRC
@@ -96,9 +95,7 @@ M17LSF M17DecodeLSF(uint8_t* _lsf) {
         lsf.src = buf;
     }
     else {
-        char buf[128];
-        sprintf(buf, "%" PRIX64, lsf.rawSrc);
-        lsf.src = buf;
+        lsf.src = fmt::format("{:X}", lsf.rawSrc);
     }
 
     // Decode TYPE

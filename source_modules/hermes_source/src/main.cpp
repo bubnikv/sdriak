@@ -10,6 +10,7 @@
 #include <gui/widgets/stepped_slider.h>
 #include <dsp/routing/stream_link.h>
 #include <utils/optionlist.h>
+#include <fmt/format.h>
 
 #define CONCAT(a, b) ((std::string(a) + b).c_str())
 
@@ -75,14 +76,12 @@ public:
 
 private:
     void refresh() {
-        char mac[128];
-        char buf[128];
         devices.clear();
         auto devList = hermes::discover();
         for (auto& d : devList) {
-            sprintf(mac, "%02X%02X%02X%02X%02X%02X", d.mac[0], d.mac[1], d.mac[2], d.mac[3], d.mac[4], d.mac[5]);
-            sprintf(buf, "Hermes-Lite 2 [%s]", mac);
-            devices.define(mac, buf, d);
+            const std::string mac = fmt::format("{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}",
+                                                d.mac[0], d.mac[1], d.mac[2], d.mac[3], d.mac[4], d.mac[5]);
+            devices.define(mac, fmt::format("Hermes-Lite 2 [{}]", mac), d);
         }
     }
 

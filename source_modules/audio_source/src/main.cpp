@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <utils/flog.h>
+#include <utils/freq_formatting.h>
 #include <module.h>
 #include <gui/gui.h>
 #include <signal_path/signal_path.h>
@@ -129,7 +130,7 @@ public:
         // List samplerates and save ID of the preference one
         sampleRates.clear();
         for (const auto& sr : info.sampleRates) {
-            std::string name = getBandwdithScaled(sr);
+            std::string name = utils::formatBandwidth(sr);
             sampleRates.define(sr, name, sr);
             if (sr == info.preferredSampleRate) {
                 srId = sampleRates.valueId(sr);
@@ -149,20 +150,6 @@ public:
     }
 
 private:
-    std::string getBandwdithScaled(double bw) {
-        char buf[1024];
-        if (bw >= 1000000.0) {
-            sprintf(buf, "%.1lfMHz", bw / 1000000.0);
-        }
-        else if (bw >= 1000.0) {
-            sprintf(buf, "%.1lfKHz", bw / 1000.0);
-        }
-        else {
-            sprintf(buf, "%.1lfHz", bw);
-        }
-        return std::string(buf);
-    }
-
     static void menuSelected(void* ctx) {
         AudioSourceModule* _this = (AudioSourceModule*)ctx;
         core::setInputSampleRate(_this->sampleRate);

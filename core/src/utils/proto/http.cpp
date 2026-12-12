@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <thread>
 #include <vector>
+#include <fmt/format.h>
 
 #include "../ascii.h"
 
@@ -450,9 +451,7 @@ namespace net::http {
     }
 
     std::string ChunkHeader::serialize() {
-        char buf[64];
-        snprintf(buf, sizeof buf, "%zX\r\n", length);
-        return buf;
+        return fmt::format("{:X}\r\n", length);
     }
 
     void ChunkHeader::deserialize(const std::string& data) {

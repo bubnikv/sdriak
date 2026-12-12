@@ -111,20 +111,6 @@ public:
     }
 
 private:
-    std::string getSrScaled(double sr) {
-        char buf[1024];
-        if (sr >= 1000000.0) {
-            sprintf(buf, "%.1lf MS/s", sr / 1000000.0);
-        }
-        else if (sr >= 1000.0) {
-            sprintf(buf, "%.1lf KS/s", sr / 1000.0);
-        }
-        else {
-            sprintf(buf, "%.1lf S/s", sr);
-        }
-        return std::string(buf);
-    }
-
     static void menuSelected(void* ctx) {
         NetworkSourceModule* _this = (NetworkSourceModule*)ctx;
         core::setInputSampleRate(_this->samplerate);

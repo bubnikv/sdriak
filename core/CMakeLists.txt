@@ -139,6 +139,14 @@ if (OPT_BUILD_TESTS AND NOT ANDROID)
     add_test(NAME line_image_rows_tests COMMAND line_image_rows_tests)
     set_tests_properties(line_image_rows_tests PROPERTIES TIMEOUT 15)
 
+    add_executable(flog_tests tests/flog_tests.cpp)
+    target_link_libraries(flog_tests PRIVATE sdrpp_core)
+    add_test(NAME flog_tests COMMAND flog_tests)
+
+    add_executable(freq_formatting_tests tests/freq_formatting_tests.cpp)
+    target_link_libraries(freq_formatting_tests PRIVATE sdrpp_core)
+    add_test(NAME freq_formatting_tests COMMAND freq_formatting_tests)
+
     add_executable(path_picker_tests tests/path_picker_tests.cpp)
     target_link_libraries(path_picker_tests PRIVATE sdrpp_core)
     add_test(NAME path_picker_tests COMMAND path_picker_tests)
@@ -264,6 +272,11 @@ sdrpp_link_dep(sdrpp_core zstd PUBLIC PC_NAME libzstd
     SHARED_TARGETS zstd::libzstd_shared zstd::libzstd zstd
     STATIC_TARGETS zstd::libzstd_static)
 sdrpp_link_dep(sdrpp_core Volk PUBLIC PC_NAME volk TARGETS Volk::volk volk::volk volk)
+
+# {fmt} backs utils/flog. flog.h includes the {fmt} headers, so modules get
+# them through sdrpp_core; the compiled library keeps the formatting code out
+# of every translation unit.
+sdrpp_link_dep(sdrpp_core fmt PUBLIC TARGETS fmt::fmt)
 
 # libFLAC is a core implementation detail of the utils/wav writer (recorder
 # FLAC container). Modules consume wav::Writer, not FLAC itself — keep the

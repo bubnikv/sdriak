@@ -1,5 +1,6 @@
 #include <imgui.h>
 #include <utils/flog.h>
+#include <utils/freq_formatting.h>
 #include <module.h>
 #include <gui/gui.h>
 #include <signal_path/signal_path.h>
@@ -438,23 +439,9 @@ private:
 #endif
 
     std::string getBandwidthScaled(double bw) {
-        char buf[1024];
-        if (bw >= 1000000.0) {
-            double mhz = bw / 1000000.0;
-            // Use 2 decimal places if needed to avoid duplicates, otherwise 1
-            if (fmod(mhz * 10.0, 1.0) > 0.001) {
-                snprintf(buf, sizeof(buf), "%.2lfMHz", mhz);
-            } else {
-                snprintf(buf, sizeof(buf), "%.1lfMHz", mhz);
-            }
-        }
-        else if (bw >= 1000.0) {
-            snprintf(buf, sizeof(buf), "%.1lfKHz", bw / 1000.0);
-        }
-        else {
-            snprintf(buf, sizeof(buf), "%.1lfHz", bw);
-        }
-        return std::string(buf);
+        // Use 2 decimal places if needed to avoid duplicates, otherwise 1
+        const bool fine = bw >= 1000000.0 && fmod(bw / 1000000.0 * 10.0, 1.0) > 0.001;
+        return utils::formatBandwidth(bw, utils::kBandwidthUnits, fine ? 2 : 1);
     }
 
     // Apply all gain settings based on current gainMode and capabilities

@@ -1994,7 +1994,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
 
-fmt 0147e08
+fmt 12.1.0
 https://github.com/fmtlib/fmt
 
 Copyright (c) 2012 - present, Victor Zverovich and {fmt} contributors

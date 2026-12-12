@@ -18,6 +18,7 @@
 #include <gui/style.h>
 #include <gui/widgets/volume_meter.h>
 #include <regex>
+#include <fmt/format.h>
 #include <gui/widgets/folder_select.h>
 #include <gui/widgets/narrow_iq_notice.h>
 #include <recorder_interface.h>
@@ -512,7 +513,6 @@ private:
         // Get data
         time_t now = time(0);
         tm* ltm = (timezones[timezoneId] == TIME_ZONE_UTC) ? gmtime(&now) : localtime(&now);
-        char buf[1024];
         double freq = gui::waterfall.getCenterFrequency();
         if (gui::waterfall.vfos.find(name) != gui::waterfall.vfos.end()) {
             freq += gui::waterfall.vfos[name]->generalOffset;
@@ -522,21 +522,14 @@ private:
         std::string type = (recMode == RECORDER_MODE_AUDIO) ? "audio" : "baseband";
 
         // Format to string
-        char freqStr[128];
-        char hourStr[128];
-        char minStr[128];
-        char secStr[128];
-        char dayStr[128];
-        char monStr[128];
-        char yearStr[128];
+        const std::string freqStr = fmt::format("{:.0f}Hz", freq);
+        const std::string hourStr = fmt::format("{:02d}", ltm->tm_hour);
+        const std::string minStr = fmt::format("{:02d}", ltm->tm_min);
+        const std::string secStr = fmt::format("{:02d}", ltm->tm_sec);
+        const std::string dayStr = fmt::format("{:02d}", ltm->tm_mday);
+        const std::string monStr = fmt::format("{:02d}", ltm->tm_mon + 1);
+        const std::string yearStr = fmt::format("{:02d}", ltm->tm_year + 1900);
         const char* modeStr = (recMode == RECORDER_MODE_AUDIO) ? "Unknown" : "IQ";
-        sprintf(freqStr, "%.0lfHz", freq);
-        sprintf(hourStr, "%02d", ltm->tm_hour);
-        sprintf(minStr, "%02d", ltm->tm_min);
-        sprintf(secStr, "%02d", ltm->tm_sec);
-        sprintf(dayStr, "%02d", ltm->tm_mday);
-        sprintf(monStr, "%02d", ltm->tm_mon + 1);
-        sprintf(yearStr, "%02d", ltm->tm_year + 1900);
         if (core::modComManager.getModuleName(name) == "radio") {
             int mode = -1;
             core::modComManager.callInterface(name, RADIO_IFACE_CMD_GET_MODE, NULL, &mode);

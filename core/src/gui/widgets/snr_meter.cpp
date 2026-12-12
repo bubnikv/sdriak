@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <gui/style.h>
+#include <utils/format_buffer.h>
 
 #ifndef IMGUI_DEFINE_MATH_OPERATORS
 #define IMGUI_DEFINE_MATH_OPERATORS
@@ -32,7 +33,7 @@ namespace {
         float maxLabelWidth = 0.0f;
         char buf[32];
         for (int i = 0; i < 10; i++) {
-            sprintf(buf, "%d", (i - 9) * 10);
+            utils::formatTo(buf, "{}", (i - 9) * 10);
             maxLabelWidth = std::max(maxLabelWidth, ImGui::CalcTextSize(buf).x);
         }
         cachedLabelWidth = maxLabelWidth;
@@ -144,8 +145,8 @@ namespace ImGui {
         bool skipFirstLabel = false;
         {
             char b0[32], b1[32];
-            sprintf(b0, "%d", tickLabelValue(firstLabelIdx));
-            sprintf(b1, "%d", tickLabelValue(secondLabelIdx));
+            utils::formatTo(b0, "{}", tickLabelValue(firstLabelIdx));
+            utils::formatTo(b1, "{}", tickLabelValue(secondLabelIdx));
             float w0 = ImGui::CalcTextSize(b0).x;
             float w1 = ImGui::CalcTextSize(b1).x;
             float x0 = std::max(roundf((float)firstLabelIdx * it - w0 / 2.0f) + 1, 0.0f);
@@ -160,7 +161,7 @@ namespace ImGui {
             window->DrawList->AddLine(min + ImVec2(roundf((float)i * it), barHeight - 1), min + ImVec2(roundf((float)i * it), tickBottom - 1), text, style::lineWidth());
             if (!labeled) { continue; }
             if (i == firstLabelIdx && skipFirstLabel) { continue; }
-            sprintf(buf, "%d", tickLabelValue(i));
+            utils::formatTo(buf, "{}", tickLabelValue(i));
             ImVec2 sz = ImGui::CalcTextSize(buf);
             // Center the label on the tick, but keep the first one inside the widget
             float labelX = std::max(roundf(((float)i * it) - (sz.x / 2.0f)) + 1, 0.0f);
@@ -171,7 +172,8 @@ namespace ImGui {
         // is too narrow to reserve the column without starving the bar.
         if (showReadout) {
             if (std::isfinite(levelMax)) {
-                sprintf(buf, dbfsMode ? "%+.1f dB" : "%.1f dB", dbfsMode ? levelMax : levelMax + METER_RANGE);
+                if (dbfsMode) { utils::formatTo(buf, "{:+.1f} dB", (double)levelMax); }
+                else { utils::formatTo(buf, "{:.1f} dB", (double)(levelMax + METER_RANGE)); }
             }
             else {
                 strcpy(buf, "--.- dB");
@@ -180,7 +182,7 @@ namespace ImGui {
             window->DrawList->AddText(min + ImVec2(size.x - sz.x, 0), text, buf);
 
             if (std::isfinite(snr)) {
-                sprintf(buf, "%.1f dB", snr);
+                utils::formatTo(buf, "{:.1f} dB", (double)snr);
             }
             else {
                 strcpy(buf, "--.- dB");
