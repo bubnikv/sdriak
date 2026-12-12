@@ -507,12 +507,6 @@ if (MSVC)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:${_sdrpp_plugin_target}>" "${_sdrpp_windows_bundle_stage_dir}/modules/"
             VERBATIM)
     endforeach ()
-    if (TARGET dab_decoder)
-        add_custom_command(TARGET stage_windows_bundle POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_directory "$<TARGET_PROPERTY:dab_decoder,SDRPP_DAB_LICENSE_DIRECTORY>"
-                "${_sdrpp_windows_bundle_stage_dir}/licenses/dab_decoder"
-            VERBATIM)
-    endif ()
 endif ()
 
 if (APPLE)
@@ -520,13 +514,8 @@ if (APPLE)
     set(_sdrpp_macos_bundle_dir "${SDRPP_MACOS_BUNDLE_STAGE_ROOT}/$<CONFIG>/SDRIAK.app")
     get_property(_sdrpp_plugin_targets GLOBAL PROPERTY SDRPP_PLUGIN_TARGETS)
 
-    set(_sdrpp_dab_licenses "")
-    if (TARGET dab_decoder)
-        get_target_property(_sdrpp_dab_licenses dab_decoder SDRPP_DAB_LICENSE_DIRECTORY)
-    endif ()
     set(_sdrpp_stage_macos_commands
         COMMAND ${CMAKE_COMMAND} -E env
-            "SDRPP_DAB_LICENSE_DIRECTORY=${_sdrpp_dab_licenses}"
             sh "${CMAKE_SOURCE_DIR}/macos/stage_macos_bundle.sh"
             "${_sdrpp_macos_bundle_dir}"
             "$<TARGET_FILE:sdrpp>"

@@ -223,19 +223,6 @@ function(add_cmake_project projectname)
     set_property(TARGET dep_${projectname} PROPERTY SDRPP_RESOLVED_USAGE "${_policy_USAGE}")
 endfunction()
 
-# Install the notices alongside the dependency artifacts in the cached prefix.
-function(sdrpp_install_dep_licenses name)
-    set(_files "")
-    foreach (_file IN LISTS ARGN)
-        list(APPEND _files "<SOURCE_DIR>/${_file}")
-    endforeach ()
-    set(_destination "${SDRPP_DEPS_INSTALL_PREFIX}/share/licenses/${name}")
-    ExternalProject_Add_Step(dep_${name} install_licenses
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${_destination}"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_files} "${_destination}"
-        DEPENDEES install)
-endfunction()
-
 #
 # sdrpp_emit_imported_config(<name>
 #     [TARGET <imported-target>]

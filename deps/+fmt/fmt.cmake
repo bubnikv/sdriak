@@ -13,4 +13,3 @@ sdrpp_validate_dep(fmt
     HEADER format.h
     INCLUDE_SUBDIR fmt
     REQUIRES_CONFIG)
-sdrpp_install_dep_licenses(fmt LICENSE)

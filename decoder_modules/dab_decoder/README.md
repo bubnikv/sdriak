@@ -2,13 +2,34 @@
 
 SDRIAK builds the module by default. Enable **DAB Decoder** in Module Manager,
 tune its VFO to a Band III DAB ensemble, and choose an audio service in the
-decoder panel. Select the output device in Sinks. The VFO feeds the receiver
-2.048 MS/s IQ. Replay an IQ recording centred on the ensemble with File
-Source to use the same path offline.
+decoder panel. Select the output device in Sinks. The VFO is 1.712 MHz wide,
+the DAB channel raster, and feeds the receiver 2.048 MS/s IQ. Replay an IQ
+recording centred on the ensemble with File Source to use the same path
+offline.
 
 The receiver supports Mode I, classic DAB MP2 and DAB+ HE-AAC stereo or mono
-audio, and dynamic labels. The first available audio service plays
-automatically. Tune between ensembles with the decoder VFO.
+audio, dynamic labels and MOT slideshow images. Tuning the VFO or the source
+restarts the receiver on the new ensemble. The decoder remembers the service
+chosen on each ensemble, by ensemble and service ID, in
+`dab_decoder_config.json`, and plays the first service of an ensemble it has
+not seen.
+
+The panel shows the synchronisation state, frequency offset and signal level,
+the bit rate and protection of the service, and the error state of the audio
+chain: superframe firecode, Reed-Solomon and AAC access units for DAB+, and the
+audio decoder for both.
+
+## Threads and instruction sets
+
+The OFDM demodulator runs on DAB-Radio's own threads. It hands each 96 ms
+frame to a service decoding thread through a queue of four frames, so the FIC
+and audio decoding run alongside the demodulation of the next frame.
+
+DAB-Radio chooses its Viterbi decoder kernel from the compiler's target flags.
+On x86 the module compiles that decoder three times, for plain x86, SSE4.1 and
+AVX2, each copy in its own namespace, and picks one with CPUID when the first
+receiver starts. AArch64 always uses NEON. The rest of DAB-Radio uses the
+baseline instruction set; FFTW chooses its own kernels at run time.
 
 ## Third-party code
 
@@ -18,6 +39,8 @@ digests in `dependencies.cmake`. FAAD2, mpg123 and fmt come from the usual
 prefix automatically, or point `CMAKE_PREFIX_PATH` at a matching prebuilt
 prefix. Corresponding source for a redistributed build includes these
 revisions, this module, and the build files that apply the integration changes.
+Their license texts ship in every package in
+`root/res/licenses/THIRD_PARTY_NOTICES.txt`.
 
 | Component | License |
 |---|---|
@@ -32,7 +55,9 @@ Code from FAAD2 is copyright (c) Nero AG, www.nero.com.
 William Yang wrote DAB-Radio, ViterbiDecoderCpp, and the standalone
 [SDR++ DAB Radio plugin](https://github.com/williamyang98/SDRPlusPlus-DAB-Radio-Plugin),
 whose first commit dates to December 2022. The standalone plugin, SDR++ Brown,
-and SDRIAK all use DAB-Radio revision `0a09ba34`.
+and SDRIAK all use DAB-Radio revision `0a09ba34`. The decoupled service
+decoding thread, the signal and audio error indicators and the slideshow follow
+the standalone plugin's design.
 
 Alexandre Rouma (Ryzerth) introduced the experimental SDR++ `dab_decoder` in
 `79dd5bdc`. Sanny Sanoff (sannysanoff) committed the SDR++ Brown radio-mode
@@ -43,4 +68,5 @@ SDR# reference engine changes carried in Brown's VDK patch.
 SDRIAK integrates Yang's upstream differential demodulator through its own
 VFO, service selector, and audio pipeline. It follows Brown's dependency
 pins and guards the same coarse-frequency interpolation against silence,
-with local changes for FFTW planner locking and profiling.
+with local changes for FFTW planner locking, profiling and the run-time
+choice of the Viterbi kernel.

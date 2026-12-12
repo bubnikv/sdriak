@@ -85,8 +85,77 @@ patch_replace_or_fail(mp2_source "#include <fmt/core.h>" "#include <fmt/format.h
 set(mp2_file "${CMAKE_CURRENT_BINARY_DIR}/mp2_audio_decoder.cpp")
 dab_write_source("${mp2_file}" "${mp2_source}")
 
+# DAB-Radio selects its Viterbi kernel (scalar, SSE4.1, AVX2, NEON) from the
+# compiler's target flags. AArch64 always has NEON. On x86 build the decoder
+# once per tier and let src/viterbi_dispatch.cpp pick one from CPUID at run
+# time; see src/viterbi_tier.cpp for how the copies stay apart.
+if (MSVC)
+    set(dab_target_arch "${MSVC_CXX_ARCHITECTURE_ID}")
+else ()
+    set(dab_target_arch "${CMAKE_SYSTEM_PROCESSOR}")
+endif ()
+string(TOLOWER "${dab_target_arch}" dab_target_arch)
+if (dab_target_arch MATCHES "^(x64|x86|amd64|x86_64|i[3-6]86)$")
+    set(viterbi_header_file "${engine_dir}/dab/algorithms/dab_viterbi_decoder.h")
+    set(viterbi_source_file "${engine_dir}/dab/algorithms/dab_viterbi_decoder.cpp")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${viterbi_header_file}" "${viterbi_source_file}")
+    set(viterbi_tier_dir "${CMAKE_CURRENT_BINARY_DIR}/viterbi_tier")
+
+    file(READ "${viterbi_header_file}" viterbi_header)
+    patch_replace_or_fail(viterbi_header
+        "std::vector<int16_t> m_depunctured_symbols;"
+        "std::vector<int16_t, DabTierAllocator<int16_t>> m_depunctured_symbols;")
+    dab_write_source("${viterbi_tier_dir}/dab_viterbi_decoder_tier.h" "${viterbi_header}")
+
+    # The branch table and decoder settings become function statics, so no
+    # tier's code runs while the module loads, only after CPUID chose it.
+    file(READ "${viterbi_source_file}" viterbi_source)
+    patch_replace_or_fail(viterbi_source "#include \"./dab_viterbi_decoder.h\"" "#include \"dab_viterbi_decoder_tier.h\"")
+    patch_replace_or_fail(viterbi_source "static const auto decoder_config = create_decoder_config();\n" "")
+    patch_replace_or_fail(viterbi_source [=[
+static const auto decoder_branch_table = ViterbiBranchTable<K,R,int16_t>(
+    code_polynomial,
+    soft_decision_high, soft_decision_low
+);
+]=] "")
+    patch_replace_or_fail(viterbi_source [=[
+    m_decoder = std::make_unique<DAB_Viterbi_Decoder_Internal>(
+]=] [=[
+    static const auto decoder_config = create_decoder_config();
+    static const auto decoder_branch_table = ViterbiBranchTable<K,R,int16_t>(
+        code_polynomial,
+        soft_decision_high, soft_decision_low
+    );
+    m_decoder = std::make_unique<DAB_Viterbi_Decoder_Internal>(
+]=])
+    dab_write_source("${viterbi_tier_dir}/dab_viterbi_decoder_tier.inc" "${viterbi_source}")
+
+    # No instruction set flags here: src/viterbi_tier.cpp widens the target
+    # for the decoder sources only.
+    set(viterbi_sources src/viterbi_dispatch.cpp)
+    set(viterbi_tier_index 0)
+    foreach (tier IN ITEMS scalar sse41 avx2)
+        add_library(dab_viterbi_${tier} OBJECT src/viterbi_tier.cpp)
+        set_target_properties(dab_viterbi_${tier} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+        target_compile_definitions(dab_viterbi_${tier} PRIVATE
+            DAB_VITERBI_TIER=${viterbi_tier_index}
+            DAB_VITERBI_NAMESPACE=dab_viterbi_${tier}
+            DAB_VITERBI_FACTORY=dab_viterbi_create_${tier})
+        math(EXPR viterbi_tier_index "${viterbi_tier_index} + 1")
+        target_include_directories(dab_viterbi_${tier} PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src"
+            "${viterbi_tier_dir}"
+            "${engine_dir}"
+            "${dab_viterbi_SOURCE_DIR}/include")
+        list(APPEND viterbi_sources $<TARGET_OBJECTS:dab_viterbi_${tier}>)
+    endforeach ()
+else ()
+    set(viterbi_sources ${engine_dir}/dab/algorithms/dab_viterbi_decoder.cpp)
+endif ()
+
 add_library(dab_receiver STATIC
     src/receiver.cpp
+    ${viterbi_sources}
     "${ofdm_file}"
     ${engine_dir}/ofdm/ofdm_demodulator_threads.cpp
     ${engine_dir}/ofdm/dab_prs_ref.cpp
@@ -94,7 +163,6 @@ add_library(dab_receiver STATIC
     ${engine_dir}/ofdm/dab_mapper_ref.cpp
     ${engine_dir}/ofdm/dsp/apply_pll.cpp
     ${engine_dir}/ofdm/dsp/complex_conj_mul_sum.cpp
-    ${engine_dir}/dab/algorithms/dab_viterbi_decoder.cpp
     ${engine_dir}/dab/algorithms/reed_solomon_decoder.cpp
     ${engine_dir}/dab/fic/fic_decoder.cpp
     ${engine_dir}/dab/fic/fig_processor.cpp
@@ -130,6 +198,7 @@ add_library(dab_receiver STATIC
 set_target_properties(dab_receiver PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(dab_receiver PRIVATE
     "${SDRPP_CORE_ROOT}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${engine_dir}"
     "${engine_dir}/ofdm"
     "${engine_dir}/dab/audio"
@@ -138,17 +207,5 @@ target_link_libraries(dab_receiver PRIVATE sdrpp_core Threads::Threads)
 sdrpp_link_dep(dab_receiver faad2)
 sdrpp_link_dep(dab_receiver mpg123 PC_NAME libmpg123 TARGETS MPG123::libmpg123)
 sdrpp_link_dep(dab_receiver fmt TARGETS fmt::fmt-header-only)
-
-set(dab_licenses "${CMAKE_CURRENT_BINARY_DIR}/licenses")
-configure_file("${CMAKE_CURRENT_SOURCE_DIR}/README.md" "${dab_licenses}/README.md" COPYONLY)
-configure_file("${dab_radio_SOURCE_DIR}/LICENSE.txt" "${dab_licenses}/DAB-Radio.txt" COPYONLY)
-configure_file("${dab_viterbi_SOURCE_DIR}/LICENSE" "${dab_licenses}/ViterbiDecoderCpp.txt" COPYONLY)
-foreach (prefix IN LISTS CMAKE_PREFIX_PATH)
-    foreach (dependency IN ITEMS faad2 mpg123 fmt)
-        if (IS_DIRECTORY "${prefix}/share/licenses/${dependency}")
-            file(COPY "${prefix}/share/licenses/${dependency}" DESTINATION "${dab_licenses}")
-        endif ()
-    endforeach ()
-endforeach ()
-set_property(TARGET dab_decoder PROPERTY SDRPP_DAB_LICENSE_DIRECTORY "${dab_licenses}")
-install(DIRECTORY "${dab_licenses}/" DESTINATION share/doc/sdriak/dab_decoder)
+# The license texts of these components ship in every package through
+# root/res/licenses/THIRD_PARTY_NOTICES.txt.

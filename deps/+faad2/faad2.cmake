@@ -15,4 +15,3 @@ sdrpp_emit_imported_config(faad2
     LIB_NAMES faad
     HEADER neaacdec.h
     LINK_LIBRARIES ${_faad2_link_libraries})
-sdrpp_install_dep_licenses(faad2 COPYING AUTHORS)

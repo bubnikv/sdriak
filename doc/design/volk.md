@@ -195,7 +195,6 @@ those wrappers:
 * `core/src/gui/widgets/waterfall.cpp`
 * `decoder_modules/atv_decoder/src/main.cpp`
 * `decoder_modules/atv_decoder/src/amplitude.h`
-* `decoder_modules/dab_decoder/src/dab_dsp.h`
 * `decoder_modules/vor_receiver/src/vor_receiver.h`
 * `misc_modules/noise_reduction_logmmse/src/logmmse.h`
 

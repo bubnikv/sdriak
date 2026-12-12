@@ -13,4 +13,3 @@ sdrpp_validate_dep(mpg123
     LIB_NAMES mpg123
     HEADER mpg123.h
     REQUIRES_CONFIG)
-sdrpp_install_dep_licenses(mpg123 COPYING AUTHORS)
