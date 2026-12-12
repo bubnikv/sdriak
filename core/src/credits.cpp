@@ -51,6 +51,7 @@ namespace sdrpp_credits {
     const char* libraries[] = {
         "codec2 (David Rowe)",
         "curl (Daniel Stenberg)",
+        "DAB-Radio (William Yang)",
         "Dear ImGui (ocornut)",
         "discord-rpc (Discord)",
         "earcut.hpp (Mapbox)",
@@ -91,6 +92,7 @@ namespace sdrpp_credits {
         "sondedump (dbdexter-dev)",
         "spdlog (Gabi Melman)",
         "stb (Sean Barrett)",
+        "ViterbiDecoderCpp (William Yang)",
         "VOLK (libvolk.org)",
         "zlib (Jean-loup Gailly, Mark Adler)",
         "Zstandard (Meta)"

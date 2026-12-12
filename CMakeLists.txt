@@ -78,7 +78,7 @@ option(OPT_BUILD_PORTAUDIO_SINK "Build PortAudio Sink Module (Dependencies: port
 option(OPT_BUILD_ATV_DECODER "Build ATV decoder (no dependencies required)" ON)
 option(OPT_BUILD_CW_ENGINE "Build the CW skimmer engine library the CW decoder modules link (no dependencies required)" ON)
 cmake_dependent_option(OPT_BUILD_CW_DEEPCW "Build the CW engine's DeepCW neural decoders, v1 and v2 (ONNX Runtime, loaded at run time; the models are not bundled)" OFF "OPT_BUILD_CW_ENGINE" OFF)
-option(OPT_BUILD_DAB_DECODER "Build the DAB/DAB+ decoder (no dependencies required)" OFF)
+option(OPT_BUILD_DAB_DECODER "Build the DAB/DAB+ decoder" ON)
 option(OPT_BUILD_FALCON9_DECODER "Build the falcon9 live decoder (Dependencies: ffplay)" OFF)
 option(OPT_BUILD_KG_SSTV_DECODER "Build the KG SSTV (KG-STV) decoder module (no dependencies required)" OFF)
 option(OPT_BUILD_M17_DECODER "Build the M17 decoder module (Dependencies: codec2)" OFF)
@@ -316,6 +316,9 @@ sdrpp_add_optional_modules(
     VOR_RECEIVER:decoder_modules/vor_receiver
     WEATHER_SAT_DECODER:decoder_modules/weather_sat_decoder
 )
+if (TARGET dab_decoder)
+    target_compile_definitions(sdrpp_core PRIVATE SDRIAK_HAS_DAB_DECODER)
+endif ()
 
 # Misc
 sdrpp_add_optional_modules(
@@ -504,6 +507,12 @@ if (MSVC)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:${_sdrpp_plugin_target}>" "${_sdrpp_windows_bundle_stage_dir}/modules/"
             VERBATIM)
     endforeach ()
+    if (TARGET dab_decoder)
+        add_custom_command(TARGET stage_windows_bundle POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_directory "$<TARGET_PROPERTY:dab_decoder,SDRPP_DAB_LICENSE_DIRECTORY>"
+                "${_sdrpp_windows_bundle_stage_dir}/licenses/dab_decoder"
+            VERBATIM)
+    endif ()
 endif ()
 
 if (APPLE)
@@ -511,8 +520,13 @@ if (APPLE)
     set(_sdrpp_macos_bundle_dir "${SDRPP_MACOS_BUNDLE_STAGE_ROOT}/$<CONFIG>/SDRIAK.app")
     get_property(_sdrpp_plugin_targets GLOBAL PROPERTY SDRPP_PLUGIN_TARGETS)
 
+    set(_sdrpp_dab_licenses "")
+    if (TARGET dab_decoder)
+        get_target_property(_sdrpp_dab_licenses dab_decoder SDRPP_DAB_LICENSE_DIRECTORY)
+    endif ()
     set(_sdrpp_stage_macos_commands
         COMMAND ${CMAKE_COMMAND} -E env
+            "SDRPP_DAB_LICENSE_DIRECTORY=${_sdrpp_dab_licenses}"
             sh "${CMAKE_SOURCE_DIR}/macos/stage_macos_bundle.sh"
             "${_sdrpp_macos_bundle_dir}"
             "$<TARGET_FILE:sdrpp>"

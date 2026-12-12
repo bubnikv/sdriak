@@ -1,10 +1,9 @@
 cmake_minimum_required(VERSION 3.16...3.24)
 project(dab_decoder)
 
-file(GLOB_RECURSE SRC "src/*.cpp" "src/*.c")
+set(SRC src/main.cpp)
 
 include(${SDRPP_MODULE_CMAKE})
+include(dependencies.cmake)
 
-target_include_directories(dab_decoder PRIVATE "src/")
-
-sdrpp_link_dep(dab_decoder codec2)
+target_link_libraries(dab_decoder PRIVATE dab_receiver)

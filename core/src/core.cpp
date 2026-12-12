@@ -178,7 +178,7 @@ int sdrpp_main(int argc, char* argv[]) {
     }
 
     // ======== DEFAULT CONFIG ========
-    constexpr int CURRENT_CONFIG_VERSION = 1;
+    constexpr int CURRENT_CONFIG_VERSION = 2;
     json defConfig;
     // Increment when a released core config needs an explicit migration. Nested
     // subsystems may carry their own versions as frequencyMemory does below.
@@ -309,6 +309,9 @@ int sdrpp_main(int argc, char* argv[]) {
     defConfig["moduleInstances"]["Network Sink"] = "network_sink";
 
     defConfig["moduleInstances"]["Radio"] = "radio";
+#ifdef SDRIAK_HAS_DAB_DECODER
+    defConfig["moduleInstances"]["DAB Decoder"] = {{"module", "dab_decoder"}, {"enabled", false}};
+#endif
     defConfig["moduleInstances"]["Radiosonde Decoder"]["module"] = "radiosonde_decoder";
     defConfig["moduleInstances"]["Radiosonde Decoder"]["enabled"] = false;
 
@@ -441,6 +444,9 @@ int sdrpp_main(int argc, char* argv[]) {
             "network_sink.so",
             "audio_sink.so",
 
+#ifdef SDRIAK_HAS_DAB_DECODER
+            "dab_decoder.so",
+#endif
             "m17_decoder.so",
             "meteor_demodulator.so",
             "radio.so",
@@ -463,8 +469,22 @@ int sdrpp_main(int argc, char* argv[]) {
             flog::info("Migrating core config schema from version {0} to {1}",
                        storedConfigVersion,
                        CURRENT_CONFIG_VERSION);
-            // Version 1 establishes the explicit schema marker. Future migrations
-            // run immediately before advancing this value.
+#ifdef SDRIAK_HAS_DAB_DECODER
+            if (storedConfigVersion < 2) {
+                auto instances = configAccess.section("moduleInstances");
+                const json* entries = instances.peek();
+                if (entries && entries->is_object()) {
+                    const bool hasDab = std::any_of(entries->begin(), entries->end(), [](const json& entry) {
+                        if (entry.is_string()) { return entry == "dab_decoder"; }
+                        const auto module = entry.find("module");
+                        return module != entry.end() && *module == "dab_decoder";
+                    });
+                    if (!hasDab) {
+                        instances.ensure("DAB Decoder", defConfig["moduleInstances"]["DAB Decoder"]);
+                    }
+                }
+            }
+#endif
             configAccess.set("configVersion", CURRENT_CONFIG_VERSION);
         }
         else if (storedConfigVersion > CURRENT_CONFIG_VERSION) {

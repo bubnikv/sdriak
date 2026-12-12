@@ -32,6 +32,11 @@ for plugin_path in "$@"; do
     bundle_install_binary "$BUNDLE" "$BUNDLE/Contents/Plugins" "$plugin_path"
 done
 
+if [ -n "${SDRPP_DAB_LICENSE_DIRECTORY:-}" ]; then
+    mkdir -p "$BUNDLE/Contents/Resources/licenses/dab_decoder"
+    cp -R "$SDRPP_DAB_LICENSE_DIRECTORY/." "$BUNDLE/Contents/Resources/licenses/dab_decoder/"
+fi
+
 # SDRplay's closed-source API .so is blacklisted in bundle_utils.sh
 # (versioned names like libsdrplay_api.so.3.14 / .so.3.15 would otherwise
 # trip bundle_install_binary's recursive dep walk against the plugin), so

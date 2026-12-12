@@ -81,6 +81,21 @@ sdrpp_register_dep(pthreads
     USAGE shared-runtime)
 
 # Single-module / feature-specific dependencies.
+sdrpp_register_dep(faad2
+    DEFAULT_SOURCE  portable:bundled distro:bundled android:bundled
+    DEFAULT_LINKAGE portable:static distro:static android:static
+    USAGE module-private)
+
+sdrpp_register_dep(mpg123
+    DEFAULT_SOURCE  portable:bundled distro:bundled android:bundled
+    DEFAULT_LINKAGE portable:static distro:static android:static
+    USAGE module-private)
+
+sdrpp_register_dep(fmt
+    DEFAULT_SOURCE  portable:bundled distro:bundled android:bundled
+    DEFAULT_LINKAGE portable:static distro:static android:static
+    USAGE module-private)
+
 sdrpp_register_dep(codec2
     DEFAULT_SOURCE  portable:bundled distro:system android:bundled
     DEFAULT_LINKAGE portable:shared distro:shared android:shared
