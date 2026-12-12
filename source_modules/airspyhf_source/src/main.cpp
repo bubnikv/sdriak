@@ -13,8 +13,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <utility>
 #include <fmt/format.h>
+#include <utils/format_buffer.h>
 
 #ifdef __ANDROID__
 #include <android_backend.h>
@@ -94,7 +96,7 @@ public:
 
         for (int i = 0; i < n; i++) {
             devList.push_back(serials[i]);
-            devListTxt += serialString(serials[i]);
+            fmt::format_to(std::back_inserter(devListTxt), "{:016X}", serials[i]);
             devListTxt += '\0';
         }
 #else
@@ -147,7 +149,8 @@ public:
 #else
         int err = airspyhf_open_fd(&dev, usbHandle.fd());
 #endif
-        const std::string serialText = serialString(serial);
+        char serialText[17];
+        utils::formatTo(serialText, "{:016X}", serial);
         if (err != AIRSPYHF_SUCCESS) {
             selectionError = std::string("Could not open Airspy HF+ ") + serialText + " (error " + std::to_string(err)
                 + "); it may be in use by another program";

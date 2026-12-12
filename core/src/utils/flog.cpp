@@ -57,29 +57,34 @@ namespace flog {
     };
 #endif
 
-    std::string vformatMessage(fmt::string_view fmt, fmt::format_args args) {
-        try {
-            return fmt::vformat(fmt, args);
-        }
-        catch (const std::exception& e) {
-            std::string out(fmt.data(), fmt.size());
-            out += " [log format error: ";
-            out += e.what();
-            out += ']';
-            return out;
+    namespace {
+        // Formats into out. A format error leaves the raw format string
+        // followed by the error instead.
+        void formatOrReport(fmt::memory_buffer& out, fmt::string_view format, fmt::format_args args) {
+            try {
+                fmt::vformat_to(fmt::appender(out), format, args);
+            }
+            catch (const fmt::format_error& e) {
+                const std::string_view what = e.what();
+                out.clear();
+                out.append(format);
+                out.append(std::string_view(" [log format error: "));
+                out.append(what);
+                out.push_back(']');
+            }
         }
     }
 
-    void vlog(Type type, fmt::string_view fmt, fmt::format_args args) {
+    std::string vformatMessage(fmt::string_view format, fmt::format_args args) {
+        fmt::memory_buffer buffer;
+        formatOrReport(buffer, format, args);
+        return fmt::to_string(buffer);
+    }
+
+    void vlog(Type type, fmt::string_view format, fmt::format_args args) {
         // Lines up to the buffer's inline size are formatted without touching the heap.
         fmt::memory_buffer buffer;
-        try {
-            fmt::vformat_to(fmt::appender(buffer), fmt, args);
-        }
-        catch (const std::exception&) {
-            write(type, vformatMessage(fmt, args));
-            return;
-        }
+        formatOrReport(buffer, format, args);
         write(type, std::string_view(buffer.data(), buffer.size()));
     }
 

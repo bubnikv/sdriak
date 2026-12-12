@@ -25,10 +25,10 @@ namespace flog {
 
     // Formats a message. A format error yields the raw format string followed
     // by the error, so a bad log call never throws.
-    std::string vformatMessage(fmt::string_view fmt, fmt::format_args args);
+    std::string vformatMessage(fmt::string_view format, fmt::format_args args);
 
     // Formats and writes one log line.
-    void vlog(Type type, fmt::string_view fmt, fmt::format_args args);
+    void vlog(Type type, fmt::string_view format, fmt::format_args args);
 
     // Writes one already formatted log line.
     void write(Type type, std::string_view message);
@@ -41,45 +41,45 @@ namespace flog {
         inline const T& arg(const T& value) { return value; }
 
         template <typename... Args>
-        inline std::string formatMapped(fmt::string_view fmt, const Args&... args) {
-            return vformatMessage(fmt, fmt::make_format_args(args...));
+        inline std::string formatMapped(fmt::string_view format, const Args&... args) {
+            return vformatMessage(format, fmt::make_format_args(args...));
         }
 
         template <typename... Args>
-        inline void logMapped(Type type, fmt::string_view fmt, const Args&... args) {
-            vlog(type, fmt, fmt::make_format_args(args...));
+        inline void logMapped(Type type, fmt::string_view format, const Args&... args) {
+            vlog(type, format, fmt::make_format_args(args...));
         }
     }
 
     template <typename... Args>
-    inline std::string formatMessage(fmt::format_string<Args...> fmt, const Args&... args) {
-        return detail::formatMapped(fmt, detail::arg(args)...);
+    inline std::string formatMessage(fmt::format_string<Args...> format, const Args&... args) {
+        return detail::formatMapped(format, detail::arg(args)...);
     }
 
     // Logging functions
     template <typename... Args>
-    inline void log(Type type, fmt::format_string<Args...> fmt, const Args&... args) {
-        detail::logMapped(type, fmt, detail::arg(args)...);
+    inline void log(Type type, fmt::format_string<Args...> format, const Args&... args) {
+        detail::logMapped(type, format, detail::arg(args)...);
     }
 
     template <typename... Args>
-    inline void debug(fmt::format_string<Args...> fmt, const Args&... args) {
-        detail::logMapped(TYPE_DEBUG, fmt, detail::arg(args)...);
+    inline void debug(fmt::format_string<Args...> format, const Args&... args) {
+        detail::logMapped(TYPE_DEBUG, format, detail::arg(args)...);
     }
 
     template <typename... Args>
-    inline void info(fmt::format_string<Args...> fmt, const Args&... args) {
-        detail::logMapped(TYPE_INFO, fmt, detail::arg(args)...);
+    inline void info(fmt::format_string<Args...> format, const Args&... args) {
+        detail::logMapped(TYPE_INFO, format, detail::arg(args)...);
     }
 
     template <typename... Args>
-    inline void warn(fmt::format_string<Args...> fmt, const Args&... args) {
-        detail::logMapped(TYPE_WARNING, fmt, detail::arg(args)...);
+    inline void warn(fmt::format_string<Args...> format, const Args&... args) {
+        detail::logMapped(TYPE_WARNING, format, detail::arg(args)...);
     }
 
     template <typename... Args>
-    inline void error(fmt::format_string<Args...> fmt, const Args&... args) {
-        detail::logMapped(TYPE_ERROR, fmt, detail::arg(args)...);
+    inline void error(fmt::format_string<Args...> format, const Args&... args) {
+        detail::logMapped(TYPE_ERROR, format, detail::arg(args)...);
     }
 
     // Entry points called by plugins built against the logger's earlier

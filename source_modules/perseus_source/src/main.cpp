@@ -173,7 +173,7 @@ public:
         }
         for (int i = 0; i < MAX_SAMPLERATE_COUNT; i++) {
             if (!samplerates[i]) { break; }
-            srList.define(samplerates[i], utils::formatBandwidth(samplerates[i]), samplerates[i]);
+            srList.define(samplerates[i], utils::formatScaled(samplerates[i]), samplerates[i]);
         }
 
         // TODO: List attenuator values

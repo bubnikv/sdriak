@@ -41,7 +41,8 @@ namespace hrfreq {
             }
         }
 
-        return str + suffix;
+        str += suffix;
+        return str;
     }
 
     bool isNumeric(char c) {

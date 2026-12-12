@@ -40,14 +40,14 @@ public:
 
         // Define valid samplerates
         for (int sr = 1000000; sr <= 61440000; sr += 500000) {
-            samplerates.define(sr, utils::formatBandwidth(sr), sr);
+            samplerates.define(sr, utils::formatScaled(sr), sr);
         }
-        samplerates.define(61440000, utils::formatBandwidth(61440000.0), 61440000.0);
+        samplerates.define(61440000, utils::formatScaled(61440000.0), 61440000.0);
 
         // Define valid bandwidths
         bandwidths.define(0, "Auto", 0);
         for (int bw = 1000000.0; bw <= 52000000; bw += 500000) {
-            bandwidths.define(bw, utils::formatBandwidth(bw), bw);
+            bandwidths.define(bw, utils::formatScaled(bw), bw);
         }
 
         // Define gain modes

@@ -266,11 +266,11 @@ private:
 #endif
             // Create device name and save to list
             // The "[API] device" text is also the device's settings key.
-            const std::string name = fmt::format("[{}] {}", apiName, dev.deviceInfo->name ? dev.deviceInfo->name : "");
+            std::string name = fmt::format("[{}] {}", apiName, dev.deviceInfo->name ? dev.deviceInfo->name : "");
             devices[name] = dev;
-            deviceNames.push_back(name);
             deviceNamesTxt += name;
             deviceNamesTxt += '\0';
+            deviceNames.push_back(std::move(name));
         }
     }
 

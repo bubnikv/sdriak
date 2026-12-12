@@ -407,7 +407,7 @@ namespace ImGui {
 #ifdef __ANDROID__
             if (fftResizePending) {
                 // The touch was held back waiting for its drag direction and
-                // turned out to be a plain tap — give it its original meaning:
+                // turned out to be a plain tap â€” give it its original meaning:
                 // select the VFO under the finger, or tune to the tap.
                 fftResizePending = false;
                 if (hoveredVFOName != "") {
@@ -440,7 +440,7 @@ namespace ImGui {
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
 #ifdef __ANDROID__
                 if (!mouseInFFTResizePill) {
-                    // Not on the pill — hold the Android touch back until its
+                    // Not on the pill â€” hold the Android touch back until its
                     // drag direction is known (resolved below). This remains a
                     // platform behavior when touch styling, and therefore the
                     // optional immediate-grab pill, is disabled.
@@ -468,7 +468,7 @@ namespace ImGui {
             float dx = mousePos.x - fftResizePendingPos.x;
             float dy = mousePos.y - fftResizePendingPos.y;
             if (std::max(fabsf(dx), fabsf(dy)) < style::dp(6.0f)) {
-                return; // still undecided — swallow the touch for now
+                return; // still undecided â€” swallow the touch for now
             }
             fftResizePending = false;
             if (fabsf(dy) > fabsf(dx)) {
@@ -591,8 +591,8 @@ namespace ImGui {
         if (zoomWheel != 0.0f) {
             double newBw = viewBandwidth * std::pow(0.9, (double)zoomWheel);
             newBw = std::clamp(newBw, wholeBandwidth / 200.0, wholeBandwidth);
-            // Anchor the zoom on the frequency under the cursor — the first
-            // (tuning) finger when pinching on touch — so that frequency keeps
+            // Anchor the zoom on the frequency under the cursor â€” the first
+            // (tuning) finger when pinching on touch â€” so that frequency keeps
             // its screen position while the view stretches around it.
             double anchorX = (double)mousePos.x - fftAreaMin.x;
             if (newBw != viewBandwidth && anchorX >= 0.0 && anchorX < (double)dataWidth) {
@@ -1016,7 +1016,7 @@ namespace ImGui {
         wfMin = ImVec2(fftAreaMin.x, freqAreaMax.y + 1);
         wfMax = ImVec2(fftAreaMin.x + dataWidth, wfMin.y + waterfallHeight);
 
-        // Use style::baseFont directly — GImGui->Font is stale when onResize() is called
+        // Use style::baseFont directly â€” GImGui->Font is stale when onResize() is called
         // from setFFTHeight() during a scale change (before NewFrame() restores it).
         {
             float tw = style::baseFont->CalcTextSizeA(style::baseFont->FontSize, FLT_MAX, 0.0f, "000.000").x;

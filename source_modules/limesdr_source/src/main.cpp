@@ -76,12 +76,12 @@ public:
             lms_device_t* dev = NULL;
             LMS_Open(&dev, devList[i], NULL);
             const lms_dev_info_t* info = LMS_GetDeviceInfo(dev);
-            const std::string name = fmt::format("{} [{:X}]", info->deviceName, info->boardSerialNumber);
+            std::string name = fmt::format("{} [{:X}]", info->deviceName, info->boardSerialNumber);
             LMS_Close(dev);
 
-            devNames.push_back(name);
             devListTxt += name;
             devListTxt += '\0';
+            devNames.push_back(std::move(name));
         }
     }
 
@@ -152,15 +152,15 @@ public:
         sampleRates.clear();
         sampleRatesTxt = "";
         sampleRates.push_back(srRange.min);
-        sampleRatesTxt += utils::formatBandwidth(srRange.min);
+        sampleRatesTxt += utils::formatScaled(srRange.min);
         sampleRatesTxt += '\0';
         for (int i = 1000000; i < srRange.max; i += 1000000) {
             sampleRates.push_back(i);
-            sampleRatesTxt += utils::formatBandwidth(i);
+            sampleRatesTxt += utils::formatScaled(i);
             sampleRatesTxt += '\0';
         }
         sampleRates.push_back(srRange.max);
-        sampleRatesTxt += utils::formatBandwidth(srRange.max);
+        sampleRatesTxt += utils::formatScaled(srRange.max);
         sampleRatesTxt += '\0';
 
         // List supported bandwidths
@@ -169,15 +169,15 @@ public:
         bandwidths.clear();
         bandwidthsTxt = "";
         bandwidths.push_back(bwRange.min);
-        bandwidthsTxt += utils::formatBandwidth(bwRange.min);
+        bandwidthsTxt += utils::formatScaled(bwRange.min);
         bandwidthsTxt += '\0';
         for (int i = 2000000; i < bwRange.max; i += 1000000) {
             bandwidths.push_back(i);
-            bandwidthsTxt += utils::formatBandwidth(i);
+            bandwidthsTxt += utils::formatScaled(i);
             bandwidthsTxt += '\0';
         }
         bandwidths.push_back(bwRange.max);
-        bandwidthsTxt += utils::formatBandwidth(bwRange.max);
+        bandwidthsTxt += utils::formatScaled(bwRange.max);
         bandwidthsTxt += '\0';
         bandwidthsTxt += "Auto";
         bandwidthsTxt += '\0';

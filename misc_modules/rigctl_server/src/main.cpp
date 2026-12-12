@@ -562,7 +562,7 @@ private:
             // A uint64_t and the newline always fit.
             char buf[32];
             const auto reply = fmt::format_to_n(buf, sizeof(buf), "{}\n", (uint64_t)freq);
-            client->write(reply.size, (uint8_t*)buf);
+            client->write((int)(reply.out - buf), (uint8_t*)buf);
         }
         else if (parts[0] == "M" || parts[0] == "\\set_mode") {
             std::lock_guard lck(vfoMtx);

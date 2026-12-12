@@ -42,20 +42,21 @@ namespace utils {
         return detail::trimmedFixed(freq, 6) + "Hz";
     }
 
-    // Unit suffixes for formatBandwidth(), including any separating space.
+    // Unit suffixes for formatScaled(), including any separating space.
     struct ScaledUnits {
         const char* mega;
         const char* kilo;
         const char* one;
     };
 
-    // Spelling of the source modules' sample-rate and bandwidth lists.
-    inline constexpr ScaledUnits kBandwidthUnits{"MHz", "KHz", "Hz"};
+    // Hertz as spelled in the source modules' sample-rate and bandwidth
+    // lists, and samples per second as in the IQ exporter's list.
+    inline constexpr ScaledUnits kHertzUnits{"MHz", "KHz", "Hz"};
     inline constexpr ScaledUnits kSampleRateUnits{" MS/s", " KS/s", " S/s"};
 
-    // Scales to mega, kilo or one and prints a fixed number of decimals:
-    // 2400000 -> "2.4MHz", 250000 -> "250.0KHz".
-    inline std::string formatBandwidth(double value, const ScaledUnits& units = kBandwidthUnits, int decimals = 1) {
+    // Scales a sample rate or bandwidth to mega, kilo or one and prints a
+    // fixed number of decimals: 2400000 -> "2.4MHz", 250000 -> "250.0KHz".
+    inline std::string formatScaled(double value, const ScaledUnits& units = kHertzUnits, int decimals = 1) {
         if (value >= 1000000.0) { return fmt::format("{:.{}f}{}", value / 1000000.0, decimals, units.mega); }
         if (value >= 1000.0) { return fmt::format("{:.{}f}{}", value / 1000.0, decimals, units.kilo); }
         return fmt::format("{:.{}f}{}", value, decimals, units.one);

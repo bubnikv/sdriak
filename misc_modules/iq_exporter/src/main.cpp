@@ -45,16 +45,16 @@ public:
 
         // Define VFO samplerates
         for (int i = 3000; i <= 192000; i <<= 1) {
-            samplerates.define(i, utils::formatBandwidth(i, utils::kSampleRateUnits), i);
+            samplerates.define(i, utils::formatScaled(i, utils::kSampleRateUnits), i);
         }
         for (int i = 250000; i < 1000000; i += 250000) {
-            samplerates.define(i, utils::formatBandwidth(i, utils::kSampleRateUnits), i);
+            samplerates.define(i, utils::formatScaled(i, utils::kSampleRateUnits), i);
         }
         for (int i = 1000000; i < 10000000; i += 500000) {
-            samplerates.define(i, utils::formatBandwidth(i, utils::kSampleRateUnits), i);
+            samplerates.define(i, utils::formatScaled(i, utils::kSampleRateUnits), i);
         }
         for (int i = 10000000; i <= 100000000; i += 5000000) {
-            samplerates.define(i, utils::formatBandwidth(i, utils::kSampleRateUnits), i);
+            samplerates.define(i, utils::formatScaled(i, utils::kSampleRateUnits), i);
         }
 
         // Define protocols

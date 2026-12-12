@@ -130,7 +130,7 @@ public:
         // List samplerates and save ID of the preference one
         sampleRates.clear();
         for (const auto& sr : info.sampleRates) {
-            std::string name = utils::formatBandwidth(sr);
+            std::string name = utils::formatScaled(sr);
             sampleRates.define(sr, name, sr);
             if (sr == info.preferredSampleRate) {
                 srId = sampleRates.valueId(sr);

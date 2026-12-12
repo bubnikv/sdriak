@@ -156,7 +156,7 @@ private:
         // Generate samplerate list
         samplerates.clear();
         for (int i = 0; i < srCount; i++) {
-            std::string str = utils::formatBandwidth(srList[i]);
+            std::string str = utils::formatScaled(srList[i]);
             samplerates.define(srList[i], str, srList[i]);
         }
 

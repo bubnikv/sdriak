@@ -53,17 +53,17 @@ namespace {
         expectEqual(utils::formatScaledLabel(123456.0, tiny), "123", "truncated label");
     }
 
-    void testBandwidth() {
-        expectEqual(utils::formatBandwidth(2400000.0), "2.4MHz", "MHz");
-        expectEqual(utils::formatBandwidth(250000.0), "250.0KHz", "KHz");
-        expectEqual(utils::formatBandwidth(500.0), "500.0Hz", "Hz");
-        expectEqual(utils::formatBandwidth(2560000.0), "2.6MHz", "one decimal rounds");
-        expectEqual(utils::formatBandwidth(2560000.0, utils::kBandwidthUnits, 2), "2.56MHz", "two decimals");
-        expectEqual(utils::formatBandwidth(3000.0, utils::kSampleRateUnits), "3.0 KS/s", "sample-rate units");
-        expectEqual(utils::formatBandwidth(10000000.0, utils::kSampleRateUnits), "10.0 MS/s", "MS/s");
+    void testScaled() {
+        expectEqual(utils::formatScaled(2400000.0), "2.4MHz", "MHz");
+        expectEqual(utils::formatScaled(250000.0), "250.0KHz", "KHz");
+        expectEqual(utils::formatScaled(500.0), "500.0Hz", "Hz");
+        expectEqual(utils::formatScaled(2560000.0), "2.6MHz", "one decimal rounds");
+        expectEqual(utils::formatScaled(2560000.0, utils::kHertzUnits, 2), "2.56MHz", "two decimals");
+        expectEqual(utils::formatScaled(3000.0, utils::kSampleRateUnits), "3.0 KS/s", "sample-rate units");
+        expectEqual(utils::formatScaled(10000000.0, utils::kSampleRateUnits), "10.0 MS/s", "MS/s");
         char buf[64];
         std::snprintf(buf, sizeof buf, "%.1lfMHz", 61440000.0 / 1000000.0);
-        expectEqual(utils::formatBandwidth(61440000.0), buf, "matches printf");
+        expectEqual(utils::formatScaled(61440000.0), buf, "matches printf");
     }
 
     // The printf implementations these helpers replaced, verbatim apart from
@@ -181,7 +181,7 @@ namespace {
 
 int main() {
     testScaledLabel();
-    testBandwidth();
+    testScaled();
     testChunkHeader();
     testPrintfEquivalence();
     testFormatTo();

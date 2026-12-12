@@ -582,7 +582,7 @@ private:
         for (int i = client->devInfo.MinimumIQDecimation; i <= client->devInfo.DecimationStageCount; i++) {
             double sr = (double)client->devInfo.MaximumSampleRate / ((double)(1U << i));
             sampleRates.push_back(sr);
-            sampleRatesTxt += utils::formatBandwidth(sr);
+            sampleRatesTxt += utils::formatScaled(sr);
             sampleRatesTxt += '\0';
         }
 

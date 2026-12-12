@@ -441,7 +441,7 @@ private:
     std::string getBandwidthScaled(double bw) {
         // Use 2 decimal places if needed to avoid duplicates, otherwise 1
         const bool fine = bw >= 1000000.0 && fmod(bw / 1000000.0 * 10.0, 1.0) > 0.001;
-        return utils::formatBandwidth(bw, utils::kBandwidthUnits, fine ? 2 : 1);
+        return utils::formatScaled(bw, utils::kHertzUnits, fine ? 2 : 1);
     }
 
     // Apply all gain settings based on current gainMode and capabilities

@@ -2,6 +2,7 @@
 #include <utils/flog.h>
 #include <utils/freq_formatting.h>
 #include <fmt/format.h>
+#include <iterator>
 #include <module.h>
 #include <gui/gui.h>
 #include <signal_path/signal_path.h>
@@ -91,7 +92,7 @@ public:
 
         for (int i = 0; i < n; i++) {
             devList.push_back(serials[i]);
-            devListTxt += serialString(serials[i]);
+            fmt::format_to(std::back_inserter(devListTxt), "{:016X}", serials[i]);
             devListTxt += '\0';
         }
 #else
@@ -165,7 +166,7 @@ public:
         sampleRateListTxt = "";
         for (int i = 0; i < n; i++) {
             sampleRateList.push_back(sampleRates[i]);
-            sampleRateListTxt += utils::formatBandwidth(sampleRates[i]);
+            sampleRateListTxt += utils::formatScaled(sampleRates[i]);
             sampleRateListTxt += '\0';
         }
 
