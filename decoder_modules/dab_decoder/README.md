@@ -79,5 +79,5 @@ pins and guards the same coarse-frequency interpolation against silence.
 The changes to DAB-Radio are git patches in `patches/`, applied to a copy of
 its source tree at configure time: FFTW planner locking, the profiler, the
 silence guard and atomic frequency offsets; the FIG 0/0 and C/N handling that
-reconfiguration needs; and the hooks for the run-time choice of the Viterbi
-kernel.
+reconfiguration needs; the hooks for the run-time choice of the Viterbi
+kernel; and an SSE4.1 gate on the PLL kernel for x86 targets without it.

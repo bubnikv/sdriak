@@ -1,0 +1,38 @@
+From cd8766b3ffe189e05add88c928de36d36b6a3057 Mon Sep 17 00:00:00 2001
+From: SDRIAK <sdriak@invalid>
+Date: Sat, 12 Dec 2026 20:00:00 +0100
+Subject: [PATCH 4/4] ofdm: gate the 128-bit PLL kernel on SSE4.1
+
+apply_pll_sse3() rounds with _mm_round_ps, an SSE4.1 instruction, but the
+kernel was selected by __SSE3__. Targets with SSE3/SSSE3 and no SSE4.1, such
+as the Android i686 ABI, failed to compile. Those targets now take the
+scalar path.
+---
+ src/ofdm/dsp/apply_pll.cpp | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/ofdm/dsp/apply_pll.cpp b/src/ofdm/dsp/apply_pll.cpp
+index ccfe909..591d670 100644
+--- a/src/ofdm/dsp/apply_pll.cpp
++++ b/src/ofdm/dsp/apply_pll.cpp
+@@ -32,7 +32,7 @@ static void apply_pll_scalar(
+ // x86
+ #if defined(__ARCH_X86__)
+ 
+-#if defined(__SSE3__)
++#if defined(__SSE4_1__)
+ #include <smmintrin.h>
+ #include <xmmintrin.h>
+ #include "./x86/c32_mul.h"
+@@ -125,7 +125,7 @@ void apply_pll_auto(
+     #if defined(__ARCH_X86__)
+         #if defined(__AVX__)
+         apply_pll_avx(x, y, freq_norm, dt_norm);
+-        #elif defined(__SSE3__)
++        #elif defined(__SSE4_1__)
+         apply_pll_sse3(x, y, freq_norm, dt_norm);
+         #else
+         apply_pll_scalar(x, y, freq_norm, dt_norm);
+-- 
+2.51.0.windows.2
+

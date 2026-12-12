@@ -35,13 +35,15 @@ dab_fetch(dab_viterbi williamyang98/ViterbiDecoderCpp
 #  0002 FIG 0/0 change flags in DAB_Misc_Info and next-configuration MCI
 #       skipped, so the receiver can rebuild at a multiplex reconfiguration.
 #  0003 Hooks for compiling the Viterbi decoder once per instruction set.
+#  0004 SSE4.1 gate on the 128-bit PLL kernel, which uses _mm_round_ps.
 # The copy is refreshed when the revision or a patch changes. configure_file
 # rewrites only files whose content differs, so a refresh recompiles just the
 # files that changed.
 set(dab_patches
     "${CMAKE_CURRENT_SOURCE_DIR}/patches/0001-ofdm-fftw-lock-profiler-silence-atomics.patch"
     "${CMAKE_CURRENT_SOURCE_DIR}/patches/0002-fic-reconfiguration.patch"
-    "${CMAKE_CURRENT_SOURCE_DIR}/patches/0003-viterbi-tier-hooks.patch")
+    "${CMAKE_CURRENT_SOURCE_DIR}/patches/0003-viterbi-tier-hooks.patch"
+    "${CMAKE_CURRENT_SOURCE_DIR}/patches/0004-apply-pll-sse41-gate.patch")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${dab_patches})
 set(dab_patched_root "${CMAKE_CURRENT_BINARY_DIR}/dab_radio-patched")
 set(dab_patch_stamp "${dab_radio_revision}")
