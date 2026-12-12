@@ -41,7 +41,7 @@ apt_install_with_refresh() {
 # curl configures: MbedTLS supplies no trust store and curl bakes in the path.
 apt_install_with_refresh build-essential cmake git pkg-config ca-certificates libfftw3-dev libglfw3-dev ${VOLK_PACKAGE} liborc-0.4-dev libzstd-dev ${CURL_APT} libairspy-dev libairspyhf-dev \
     libiio-dev libad9361-dev librtaudio-dev libhackrf-dev librtlsdr-dev libbladerf-dev liblimesuite-dev p7zip-full wget portaudio19-dev \
-    libcodec2-dev libflac-dev libopus-dev libogg-dev autoconf libtool xxd libspdlog-dev ${EXTRA_APT}
+    libcodec2-dev libflac-dev libopus-dev libogg-dev autoconf libtool xxd ${EXTRA_APT}
 
 # Older base images (Debian bullseye, Ubuntu focal) ship a cmake too old for
 # the --preset CLI (3.19+) and CMakePresets v3 (3.21+) that deps/ relies on.

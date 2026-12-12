@@ -203,7 +203,12 @@ sdrpp_register_dep(sondedump
     DEFAULT_LINKAGE portable:static distro:static android:static
     USAGE module-private)
 
+# Bundled on distro too: Debian/Ubuntu libspdlog-dev is built against the
+# distro's older {fmt} and includes <fmt/core.h>, which resolves to our fmt 12
+# in the deps prefix and fails to compile (fmt 11+ rejects rvalues in
+# make_format_args). Our build uses spdlog's own bundled fmt, under
+# spdlog/fmt/bundled/. Static on distro so the .deb doesn't ship libspdlog.so.
 sdrpp_register_dep(spdlog
-    DEFAULT_SOURCE  portable:bundled distro:system android:bundled
-    DEFAULT_LINKAGE portable:shared distro:shared android:shared
+    DEFAULT_SOURCE  portable:bundled distro:bundled android:bundled
+    DEFAULT_LINKAGE portable:shared distro:static android:shared
     USAGE module-private)
