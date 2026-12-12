@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -202,16 +203,35 @@ namespace {
         }
 
     private:
+        // Slideshows are usually 320x240 to 800x800. The budget, 8 MB of RGBA,
+        // bounds what a malformed or hostile header makes the decoder allocate.
+        static constexpr int kMaxSlideSide = 2048;
+        static constexpr long long kMaxSlidePixels = 2048LL * 1024;
+
+        struct StbiFree {
+            void operator()(stbi_uc* pixels) const { stbi_image_free(pixels); }
+        };
+
+        static bool fits(int width, int height) {
+            return width > 0 && height > 0 && width <= kMaxSlideSide && height <= kMaxSlideSide &&
+                   (long long)width * height <= kMaxSlidePixels;
+        }
+
         void decode(const std::vector<uint8_t>& data) {
+            if (data.empty() || data.size() > size_t(std::numeric_limits<int>::max())) { return; }
+            const auto* bytes = data.data();
+            const int size = int(data.size());
             int width = 0, height = 0, channels = 0;
-            stbi_uc* pixels = stbi_load_from_memory(data.data(), int(data.size()), &width, &height, &channels, 4);
+            if (!stbi_info_from_memory(bytes, size, &width, &height, &channels)) { return; }
+            if (!fits(width, height)) { return; }
+            std::unique_ptr<stbi_uc, StbiFree> pixels(stbi_load_from_memory(bytes, size, &width, &height, &channels, 4));
             if (!pixels) { return; }
-            if (width > 0 && height > 0 && width <= 4096 && height <= 4096) {
-                m_display = std::make_unique<ImGui::ImageDisplay>(width, height);
-                std::memcpy(m_display->buffer, pixels, size_t(width) * size_t(height) * 4);
-                m_display->swap();
-            }
-            stbi_image_free(pixels);
+            // stbi_info and the decoder read the same header; copy only what
+            // was checked.
+            if (!fits(width, height)) { return; }
+            m_display = std::make_unique<ImGui::ImageDisplay>(width, height);
+            std::memcpy(m_display->buffer, pixels.get(), size_t(width) * size_t(height) * 4);
+            m_display->swap();
         }
 
         std::shared_ptr<const std::vector<uint8_t>> m_image;

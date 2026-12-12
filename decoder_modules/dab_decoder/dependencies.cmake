@@ -22,59 +22,49 @@ function(dab_fetch name repository revision hash)
     set(${name}_SOURCE_DIR "${${name}_SOURCE_DIR}" PARENT_SCOPE)
 endfunction()
 
+set(dab_radio_revision 0a09ba34a40286cf77e0c48aa47cac64b86341ef)
 dab_fetch(dab_radio williamyang98/DAB-Radio
-    0a09ba34a40286cf77e0c48aa47cac64b86341ef 375d2af8e34751f0707d3ec0f3d86be5cd6b9143f8ede7286163378cf7a32004)
+    ${dab_radio_revision} 375d2af8e34751f0707d3ec0f3d86be5cd6b9143f8ede7286163378cf7a32004)
 dab_fetch(dab_viterbi williamyang98/ViterbiDecoderCpp
     5749af98be5654771154d58aa7c1283bba792fb4 0e64c2293352aaafe5ce75ffad5f35f1398ea9a50e9c908e4f92c459d1b5ea56)
 
-function(dab_write_source path content)
-    if (CMAKE_VERSION VERSION_LESS 3.18)
-        file(WRITE "${path}" "${content}")
-    else ()
-        file(CONFIGURE OUTPUT "${path}" CONTENT "${content}" @ONLY)
-    endif ()
-endfunction()
-
-# Compile the upstream differential demodulator with three local changes.
-# Protect FFTW planning with the same mutex used by the rest of the process,
-# disable the development profiler, and keep silence from poisoning sync.
-set(engine_dir "${dab_radio_SOURCE_DIR}/src")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${engine_dir}/ofdm/ofdm_demodulator.cpp")
-file(READ "${engine_dir}/ofdm/ofdm_demodulator.cpp" ofdm_source)
-patch_replace_or_fail(ofdm_source "#include <fftw3.h>" "#include <dsp/buffer/fftw.h>")
-patch_replace_or_fail(ofdm_source "#define PROFILE_ENABLE 1" "#define PROFILE_ENABLE 0")
-patch_replace_or_fail(ofdm_source [=[
-    m_fft_plan = fftwf_plan_dft_1d((int)m_params.nb_fft, nullptr, nullptr, FFTW_FORWARD, FFTW_ESTIMATE);
-    m_ifft_plan = fftwf_plan_dft_1d((int)m_params.nb_fft, nullptr, nullptr, FFTW_BACKWARD, FFTW_ESTIMATE);
-]=] [=[
-    {
-        std::lock_guard<std::mutex> lock(dsp::buffer::fftwMutex());
-        m_fft_plan = fftwf_plan_dft_1d((int)m_params.nb_fft, nullptr, nullptr, FFTW_FORWARD, FFTW_ESTIMATE);
-        m_ifft_plan = fftwf_plan_dft_1d((int)m_params.nb_fft, nullptr, nullptr, FFTW_BACKWARD, FFTW_ESTIMATE);
-        if (!m_fft_plan || !m_ifft_plan) {
-            if (m_fft_plan) fftwf_destroy_plan(m_fft_plan);
-            if (m_ifft_plan) fftwf_destroy_plan(m_ifft_plan);
-            throw std::runtime_error("DAB-Radio could not create FFTW plans");
-        }
-    }
-]=])
-patch_replace_or_fail(ofdm_source [=[
-    fftwf_destroy_plan(m_fft_plan);
-    fftwf_destroy_plan(m_ifft_plan);
-]=] [=[
-    std::lock_guard<std::mutex> lock(dsp::buffer::fftwMutex());
-    fftwf_destroy_plan(m_fft_plan);
-    fftwf_destroy_plan(m_ifft_plan);
-]=])
-patch_replace_or_fail(ofdm_source [=[
-    for (const auto& peak: peaks) { lerp_peak += float(peak.index)*peak.magnitude/peak_sum; }
-]=] [=[
-    if (peak_sum > 0.0f && std::isfinite(peak_sum)) {
-        for (const auto& peak: peaks) { lerp_peak += float(peak.index)*peak.magnitude/peak_sum; }
-    }
-]=])
-set(ofdm_file "${CMAKE_CURRENT_BINARY_DIR}/ofdm_demodulator.cpp")
-dab_write_source("${ofdm_file}" "${ofdm_source}")
+# DAB-Radio builds from a patched copy of its src/ tree; the fetched tree stays
+# pristine. Each patch's header explains it:
+#  0001 FFTW planning under the process-wide FFTW mutex, profiler off,
+#       silence guard in coarse frequency sync, atomic frequency offsets.
+#  0002 FIG 0/0 change flags in DAB_Misc_Info and next-configuration MCI
+#       skipped, so the receiver can rebuild at a multiplex reconfiguration.
+#  0003 Hooks for compiling the Viterbi decoder once per instruction set.
+# The copy is refreshed when the revision or a patch changes. configure_file
+# rewrites only files whose content differs, so a refresh recompiles just the
+# files that changed.
+set(dab_patches
+    "${CMAKE_CURRENT_SOURCE_DIR}/patches/0001-ofdm-fftw-lock-profiler-silence-atomics.patch"
+    "${CMAKE_CURRENT_SOURCE_DIR}/patches/0002-fic-reconfiguration.patch"
+    "${CMAKE_CURRENT_SOURCE_DIR}/patches/0003-viterbi-tier-hooks.patch")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${dab_patches})
+set(dab_patched_root "${CMAKE_CURRENT_BINARY_DIR}/dab_radio-patched")
+set(dab_patch_stamp "${dab_radio_revision}")
+foreach (patch IN LISTS dab_patches)
+    file(SHA256 "${patch}" patch_hash)
+    string(APPEND dab_patch_stamp " ${patch_hash}")
+endforeach ()
+set(dab_applied_stamp "")
+if (EXISTS "${dab_patched_root}/patches.stamp")
+    file(READ "${dab_patched_root}/patches.stamp" dab_applied_stamp)
+endif ()
+if (NOT dab_applied_stamp STREQUAL dab_patch_stamp)
+    file(REMOVE "${dab_patched_root}/patches.stamp")
+    file(GLOB_RECURSE dab_radio_files RELATIVE "${dab_radio_SOURCE_DIR}" "${dab_radio_SOURCE_DIR}/src/*")
+    foreach (file IN LISTS dab_radio_files)
+        configure_file("${dab_radio_SOURCE_DIR}/${file}" "${dab_patched_root}/${file}" COPYONLY)
+    endforeach ()
+    foreach (patch IN LISTS dab_patches)
+        patch_apply_git_or_fail("${dab_patched_root}" "${patch}")
+    endforeach ()
+    file(WRITE "${dab_patched_root}/patches.stamp" "${dab_patch_stamp}")
+endif ()
+set(engine_dir "${dab_patched_root}/src")
 
 # DAB-Radio selects its Viterbi kernel (scalar, SSE4.1, AVX2, NEON) from the
 # compiler's target flags. AArch64 always has NEON. On x86 build the decoder
@@ -87,40 +77,6 @@ else ()
 endif ()
 string(TOLOWER "${dab_target_arch}" dab_target_arch)
 if (dab_target_arch MATCHES "^(x64|x86|amd64|x86_64|i[3-6]86)$")
-    set(viterbi_header_file "${engine_dir}/dab/algorithms/dab_viterbi_decoder.h")
-    set(viterbi_source_file "${engine_dir}/dab/algorithms/dab_viterbi_decoder.cpp")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${viterbi_header_file}" "${viterbi_source_file}")
-    set(viterbi_tier_dir "${CMAKE_CURRENT_BINARY_DIR}/viterbi_tier")
-
-    file(READ "${viterbi_header_file}" viterbi_header)
-    patch_replace_or_fail(viterbi_header
-        "std::vector<int16_t> m_depunctured_symbols;"
-        "std::vector<int16_t, DabTierAllocator<int16_t>> m_depunctured_symbols;")
-    dab_write_source("${viterbi_tier_dir}/dab_viterbi_decoder_tier.h" "${viterbi_header}")
-
-    # The branch table and decoder settings become function statics, so no
-    # tier's code runs while the module loads, only after CPUID chose it.
-    file(READ "${viterbi_source_file}" viterbi_source)
-    patch_replace_or_fail(viterbi_source "#include \"./dab_viterbi_decoder.h\"" "#include \"dab_viterbi_decoder_tier.h\"")
-    patch_replace_or_fail(viterbi_source "static const auto decoder_config = create_decoder_config();\n" "")
-    patch_replace_or_fail(viterbi_source [=[
-static const auto decoder_branch_table = ViterbiBranchTable<K,R,int16_t>(
-    code_polynomial,
-    soft_decision_high, soft_decision_low
-);
-]=] "")
-    patch_replace_or_fail(viterbi_source [=[
-    m_decoder = std::make_unique<DAB_Viterbi_Decoder_Internal>(
-]=] [=[
-    static const auto decoder_config = create_decoder_config();
-    static const auto decoder_branch_table = ViterbiBranchTable<K,R,int16_t>(
-        code_polynomial,
-        soft_decision_high, soft_decision_low
-    );
-    m_decoder = std::make_unique<DAB_Viterbi_Decoder_Internal>(
-]=])
-    dab_write_source("${viterbi_tier_dir}/dab_viterbi_decoder_tier.inc" "${viterbi_source}")
-
     # No instruction set flags here: src/viterbi_tier.cpp widens the target
     # for the decoder sources only.
     set(viterbi_sources src/viterbi_dispatch.cpp)
@@ -135,7 +91,6 @@ static const auto decoder_branch_table = ViterbiBranchTable<K,R,int16_t>(
         math(EXPR viterbi_tier_index "${viterbi_tier_index} + 1")
         target_include_directories(dab_viterbi_${tier} PRIVATE
             "${CMAKE_CURRENT_SOURCE_DIR}/src"
-            "${viterbi_tier_dir}"
             "${engine_dir}"
             "${dab_viterbi_SOURCE_DIR}/include")
         list(APPEND viterbi_sources $<TARGET_OBJECTS:dab_viterbi_${tier}>)
@@ -147,7 +102,7 @@ endif ()
 add_library(dab_receiver STATIC
     src/receiver.cpp
     ${viterbi_sources}
-    "${ofdm_file}"
+    ${engine_dir}/ofdm/ofdm_demodulator.cpp
     ${engine_dir}/ofdm/ofdm_demodulator_threads.cpp
     ${engine_dir}/ofdm/dab_prs_ref.cpp
     ${engine_dir}/ofdm/dab_ofdm_params_ref.cpp

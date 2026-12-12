@@ -1,0 +1,77 @@
+From 055284a7e5f070723b168275e26049b971254e50 Mon Sep 17 00:00:00 2001
+From: SDRIAK <sdriak@invalid>
+Date: Sat, 12 Dec 2026 18:17:22 +0100
+Subject: [PATCH 3/3] viterbi: hooks for one decoder copy per instruction set
+
+- DAB_VITERBI_DEPUNCTURE_ALLOCATOR names the allocator of the depuncturing
+  buffer, std::allocator by default. Each copy passes its own type so the
+  std::vector member functions of the copies stay apart.
+- The branch table and decoder settings become function statics, so no copy
+  runs while the module loads.
+---
+ src/dab/algorithms/dab_viterbi_decoder.cpp | 12 +++++++-----
+ src/dab/algorithms/dab_viterbi_decoder.h   |  8 +++++++-
+ 2 files changed, 14 insertions(+), 6 deletions(-)
+
+diff --git a/src/dab/algorithms/dab_viterbi_decoder.cpp b/src/dab/algorithms/dab_viterbi_decoder.cpp
+index 885a0da..6126e0a 100644
+--- a/src/dab/algorithms/dab_viterbi_decoder.cpp
++++ b/src/dab/algorithms/dab_viterbi_decoder.cpp
+@@ -38,14 +38,9 @@ static ViterbiDecoder_Config<uint16_t> create_decoder_config() {
+     config.renormalisation_threshold = std::numeric_limits<uint16_t>::max() - error_margin;
+     return config; 
+ }
+-static const auto decoder_config = create_decoder_config();
+ 
+ // Share the branch table for all decoders
+ // This saves memory since we don't reallocate the same table for each decoder instance
+-static const auto decoder_branch_table = ViterbiBranchTable<K,R,int16_t>(
+-    code_polynomial,
+-    soft_decision_high, soft_decision_low
+-);
+ 
+ // Wrap compile time selected decoder for forward declaration
+ #if defined(__ARCH_X86__)
+@@ -84,6 +79,13 @@ public:
+ DAB_Viterbi_Decoder::DAB_Viterbi_Decoder()
+ : m_depunctured_symbols(), m_accumulated_error(0)
+ {
++    // Function statics: nothing runs at load time, so a build with one copy
++    // per instruction set only runs the copy the CPU supports.
++    static const auto decoder_config = create_decoder_config();
++    static const auto decoder_branch_table = ViterbiBranchTable<K,R,int16_t>(
++        code_polynomial,
++        soft_decision_high, soft_decision_low
++    );
+     m_decoder = std::make_unique<DAB_Viterbi_Decoder_Internal>(
+         decoder_branch_table,
+         decoder_config
+diff --git a/src/dab/algorithms/dab_viterbi_decoder.h b/src/dab/algorithms/dab_viterbi_decoder.h
+index 24afab0..e0af804 100644
+--- a/src/dab/algorithms/dab_viterbi_decoder.h
++++ b/src/dab/algorithms/dab_viterbi_decoder.h
+@@ -7,6 +7,12 @@
+ #include "viterbi_config.h"
+ #include "utility/span.h"
+ 
++// A build that compiles this decoder once per instruction set, each copy in
++// its own namespace, gives every copy a distinct buffer type here.
++#ifndef DAB_VITERBI_DEPUNCTURE_ALLOCATOR
++#define DAB_VITERBI_DEPUNCTURE_ALLOCATOR std::allocator<int16_t>
++#endif
++
+ class DAB_Viterbi_Decoder_Internal;
+ 
+ class DAB_Viterbi_Decoder 
+@@ -16,7 +22,7 @@ public:
+     static constexpr size_t m_code_rate = 4;
+ private:
+     std::unique_ptr<DAB_Viterbi_Decoder_Internal> m_decoder;
+-    std::vector<int16_t> m_depunctured_symbols;
++    std::vector<int16_t, DAB_VITERBI_DEPUNCTURE_ALLOCATOR> m_depunctured_symbols;
+     uint64_t m_accumulated_error;
+ public:
+     DAB_Viterbi_Decoder();
+-- 
+2.51.0.windows.2
+

@@ -61,7 +61,9 @@
 #define DAB_VITERBI_TARGET "sse4.1"
 #endif
 
-#if defined(DAB_VITERBI_TARGET) && !defined(_MSC_VER)
+// clang-cl defines _MSC_VER too, but like clang it needs the target attribute
+// before the AVX2/SSE4.1 intrinsics compile; only MSVC proper accepts them as is.
+#if defined(DAB_VITERBI_TARGET) && (defined(__clang__) || !defined(_MSC_VER))
 #if defined(__clang__)
 #pragma clang attribute push(__attribute__((target(DAB_VITERBI_TARGET))), apply_to = function)
 #else
@@ -89,7 +91,11 @@ namespace DAB_VITERBI_NAMESPACE {
         bool operator!=(const DabTierAllocator<U>&) const noexcept { return false; }
     };
 
-#include "dab_viterbi_decoder_tier.inc"
+    // The decoder source and its header, patched by
+    // patches/0003-viterbi-tier-hooks.patch, compile inside this namespace.
+#define DAB_VITERBI_DEPUNCTURE_ALLOCATOR DabTierAllocator<int16_t>
+#include "dab/algorithms/dab_viterbi_decoder.cpp"
+#undef DAB_VITERBI_DEPUNCTURE_ALLOCATOR
 
     class Forwarder final : public ::DAB_Viterbi_Decoder_Internal {
     public:
@@ -111,7 +117,7 @@ namespace DAB_VITERBI_NAMESPACE {
     };
 }
 
-#if defined(DAB_VITERBI_TARGET) && !defined(_MSC_VER)
+#if defined(DAB_VITERBI_TARGET) && (defined(__clang__) || !defined(_MSC_VER))
 #if defined(__clang__)
 #pragma clang attribute pop
 #else

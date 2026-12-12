@@ -22,6 +22,8 @@
 #include "ofdm/dab_ofdm_params_ref.h"
 #include "ofdm/dab_prs_ref.h"
 #include "ofdm/ofdm_demodulator.h"
+#include "reconfiguration.h"
+#include <utils/flog.h>
 
 namespace dab {
     namespace {
@@ -29,6 +31,9 @@ namespace dab {
         // Frames the OFDM engine may queue ahead of the service decoder before
         // it waits. A Mode I frame lasts 96 ms.
         constexpr std::size_t kMaxPendingFrames = 4;
+        // Frames, about six seconds, to wait after a reconfiguration for the
+        // playing service to reappear before falling back to another one.
+        constexpr int kKeepServiceFrames = 63;
 
         std::string trimLabel(const std::string& label) {
             const auto last = label.find_last_not_of(' ');
@@ -111,7 +116,25 @@ namespace dab {
 
     struct Receiver::Impl {
         explicit Impl(ServicePreference preference) : m_preference(std::move(preference)) {
-            m_radio.On_Audio_Channel().Attach([this](subchannel_id_t id, Basic_Audio_Channel& channel) {
+            m_radio = makeRadio();
+
+            const auto params = get_DAB_OFDM_params(kTransmissionMode);
+            std::vector<std::complex<float>> reference(params.nb_fft);
+            std::vector<int> carriers(params.nb_data_carriers);
+            get_DAB_PRS_reference(kTransmissionMode, reference);
+            get_DAB_mapper_ref(carriers, params.nb_fft);
+            m_demodulator = std::make_unique<OFDM_Demod>(params, reference, carriers, 1);
+            // The demodulator outlives its coordinator thread, unlike the
+            // unique_ptr, which is cleared before the object is destroyed.
+            m_demodulator->On_OFDM_Frame().Attach([this, demodulator = m_demodulator.get()](tcb::span<const viterbi_bit_t> bits) {
+                queueFrame(*demodulator, bits);
+            });
+            m_radioThread = std::thread([this] { radioLoop(); });
+        }
+
+        std::unique_ptr<BasicRadio> makeRadio() {
+            auto radio = std::make_unique<BasicRadio>(get_dab_parameters(kTransmissionMode), 1);
+            radio->On_Audio_Channel().Attach([this](subchannel_id_t id, Basic_Audio_Channel& channel) {
                 channel.OnAudioData().Attach([this, id](BasicAudioParams format, tcb::span<const uint8_t> bytes) {
                     receiveAudio(id, format, bytes);
                 });
@@ -126,17 +149,7 @@ namespace dab {
                     if (m_activeSubchannel == id) { m_status.slide = std::move(slide); }
                 });
             });
-
-            const auto params = get_DAB_OFDM_params(kTransmissionMode);
-            std::vector<std::complex<float>> reference(params.nb_fft);
-            std::vector<int> carriers(params.nb_data_carriers);
-            get_DAB_PRS_reference(kTransmissionMode, reference);
-            get_DAB_mapper_ref(carriers, params.nb_fft);
-            m_demodulator = std::make_unique<OFDM_Demod>(params, reference, carriers, 1);
-            m_demodulator->On_OFDM_Frame().Attach([this](tcb::span<const viterbi_bit_t> bits) {
-                queueFrame(bits);
-            });
-            m_radioThread = std::thread([this] { radioLoop(); });
+            return radio;
         }
 
         ~Impl() {
@@ -151,23 +164,31 @@ namespace dab {
             m_demodulator.reset();
         }
 
+        // IQ thread. The demodulator updates its state, level, coarse offset
+        // and desync count on this thread inside Process; the fine offset and
+        // the frame count come from the coordinator's snapshot.
         void process(const std::complex<float>* iq, std::size_t count) {
             m_demodulator->Process({iq, count});
-            // The OFDM coordinator updates these between frames, so a snapshot
-            // can mix two frames, as in DAB-Radio's own GUI. They are only shown.
             Signal signal;
             signal.state = syncState(m_demodulator->GetState());
             signal.level = m_demodulator->GetSignalAverage();
-            signal.frequencyOffsetHz = m_demodulator->GetNetFrequencyOffset() * float(SAMPLE_RATE);
-            signal.framesRead = m_demodulator->GetTotalFramesRead();
+            // A desync clears the fine offset, which the coordinator only
+            // tracks while frames are demodulated.
+            const bool framing = signal.state == SyncState::ReadingReference || signal.state == SyncState::Locked;
+            const float fine = framing ? m_fineFrequencyOffset.load(std::memory_order_relaxed) : 0.0f;
+            signal.frequencyOffsetHz = (m_demodulator->GetCoarseFrequencyOffset() + fine) * float(SAMPLE_RATE);
+            signal.framesRead = m_framesRead.load(std::memory_order_relaxed);
             signal.framesDesynced = m_demodulator->GetTotalFramesDesync();
             std::lock_guard<std::mutex> lock(m_mutex);
             m_status.signal = signal;
         }
 
-        // OFDM coordinator thread. Waits while the service decoder is behind,
-        // which in turn holds back the IQ producer.
-        void queueFrame(tcb::span<const viterbi_bit_t> bits) {
+        // OFDM coordinator thread, which writes the fine offset and the frame
+        // count just before it hands over the frame. Waits while the service
+        // decoder is behind, which in turn holds back the IQ producer.
+        void queueFrame(const OFDM_Demod& demodulator, tcb::span<const viterbi_bit_t> bits) {
+            m_fineFrequencyOffset.store(demodulator.GetFineFrequencyOffset(), std::memory_order_relaxed);
+            m_framesRead.store(demodulator.GetTotalFramesRead(), std::memory_order_relaxed);
             std::unique_lock<std::mutex> lock(m_frameMutex);
             m_frameCv.wait(lock, [this] { return m_closing || m_frames.size() < kMaxPendingFrames; });
             if (m_closing) { return; }
@@ -232,7 +253,7 @@ namespace dab {
             std::vector<int> componentIds;
             for (const auto& component : database.service_components) {
                 if (!component.is_complete || component.transport_mode != TransportMode::STREAM_MODE_AUDIO) { continue; }
-                if (!m_radio.Get_Audio_Channel(component.subchannel_id)) { continue; }
+                if (!m_radio->Get_Audio_Channel(component.subchannel_id)) { continue; }
                 const uint32_t id = component.service_id.get_unique_identifier();
                 auto existing = std::find_if(services.begin(), services.end(), [&](const Service& entry) { return entry.id == id; });
                 std::size_t index = services.size();
@@ -259,8 +280,11 @@ namespace dab {
                 });
                 if (subchannel != database.subchannels.end() && subchannel->is_complete) {
                     if (subchannel->is_uep) {
-                        entry.bitrateKbps = GetUEPDescriptor(*subchannel).bitrate;
-                        entry.protection = "UEP " + std::to_string(subchannel->uep_prot_index);
+                        // uep_prot_index is the row of the UEP table, not the
+                        // protection level the broadcaster signals.
+                        const auto descriptor = GetUEPDescriptor(*subchannel);
+                        entry.bitrateKbps = descriptor.bitrate;
+                        entry.protection = "UEP " + std::to_string(descriptor.protection_level);
                     }
                     else {
                         entry.bitrateKbps = int(CalculateEEPBitrate(*subchannel));
@@ -273,32 +297,54 @@ namespace dab {
             return services;
         }
 
+        // Service decoding thread. DAB-Radio's database keeps the first value
+        // it saw for each field and BasicRadio never drops a channel, so a
+        // reconfiguration that took effect needs a new BasicRadio. The new one
+        // learns the ensemble again from the FIC; the playing service is kept
+        // by ID and resumes once the new database lists it.
+        void rebuildRadio() {
+            flog::info("DAB decoder: the ensemble was reconfigured, reading it again");
+            m_radio = makeRadio();
+            m_reconfiguration = {};
+            m_keptService = m_selected;
+            m_keptFrames = 0;
+            m_playingSubchannel = -1;
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_activeSubchannel = -1;
+            m_status.services.clear();
+            m_status.dynamicLabel.clear();
+            m_status.slide = {};
+            m_status.audio = {};
+            m_audio.clear();
+            ++m_audioGeneration;
+        }
+
         // Service decoding thread.
         void decodeFrame(tcb::span<const viterbi_bit_t> bits) {
             // BasicRadio completes all channel callbacks before Process returns.
             // This thread owns the channel controls and the ensemble database.
-            m_radio.Process(bits);
-            const auto& database = m_radio.GetDatabase();
+            m_radio->Process(bits);
+            if (m_reconfiguration.update(m_radio->GetMiscInfo().change_flags)) {
+                rebuildRadio();
+                return;
+            }
+            const auto& database = m_radio->GetDatabase();
             const uint16_t ensembleId = database.ensemble.id.get_unique_identifier();
             auto services = listServices(database);
 
-            const auto find = [&](uint32_t id) {
-                return std::find_if(services.begin(), services.end(), [id](const Service& service) { return service.id == id; });
-            };
-            // The user's choice comes first, then the one saved for this
-            // ensemble, then whatever already plays, then the first service.
-            uint32_t desired = m_requested.load();
-            if (find(desired) == services.end() && ensembleId && m_preference) { desired = m_preference(ensembleId); }
-            if (find(desired) == services.end()) { desired = m_selected; }
-            if (find(desired) == services.end()) { desired = services.empty() ? 0 : services.front().id; }
-            const auto target = find(desired);
+            const uint32_t preferred = ensembleId && m_preference ? m_preference(ensembleId) : 0;
+            const uint32_t desired = chooseService(services, m_requested.load(), preferred, m_keptService, m_selected);
+            if (m_keptService && (desired != 0 || ++m_keptFrames >= kKeepServiceFrames)) { m_keptService = 0; }
+            const auto target = std::find_if(services.begin(), services.end(), [desired](const Service& service) {
+                return service.id == desired;
+            });
             const int subchannel = target == services.end() ? -1 : target->subchannel;
 
             // Follow the service if a reconfiguration moved it to another subchannel.
-            Basic_Audio_Channel* next = subchannel >= 0 ? m_radio.Get_Audio_Channel(subchannel_id_t(subchannel)) : nullptr;
+            Basic_Audio_Channel* next = subchannel >= 0 ? m_radio->Get_Audio_Channel(subchannel_id_t(subchannel)) : nullptr;
             if (subchannel != m_playingSubchannel) {
                 if (m_playingSubchannel >= 0) {
-                    if (auto* previous = m_radio.Get_Audio_Channel(subchannel_id_t(m_playingSubchannel))) {
+                    if (auto* previous = m_radio->Get_Audio_Channel(subchannel_id_t(m_playingSubchannel))) {
                         previous->GetControls().StopAll();
                     }
                 }
@@ -319,7 +365,7 @@ namespace dab {
             }
             m_selected = desired;
             const AudioStatus audio = next ? audioStatus(*next) : AudioStatus{};
-            const std::string time = formatTime(m_radio.GetMiscInfo().datetime);
+            const std::string time = formatTime(m_radio->GetMiscInfo().datetime);
 
             std::lock_guard<std::mutex> lock(m_mutex);
             m_status.ensembleId = ensembleId;
@@ -342,6 +388,16 @@ namespace dab {
         // Service decoding thread only.
         int m_playingSubchannel = -1;
         uint32_t m_selected = 0;
+        // The service that played before a reconfiguration, until it is
+        // listed again or kKeepServiceFrames pass.
+        uint32_t m_keptService = 0;
+        int m_keptFrames = 0;
+        ReconfigurationTracker m_reconfiguration;
+        std::unique_ptr<BasicRadio> m_radio;
+
+        // Written by the OFDM coordinator thread, read by the IQ thread.
+        std::atomic<float> m_fineFrequencyOffset{0.0f};
+        std::atomic<int> m_framesRead{0};
 
         std::atomic<uint32_t> m_requested{0};
         const ServicePreference m_preference;
@@ -352,7 +408,6 @@ namespace dab {
         std::vector<std::vector<viterbi_bit_t>> m_spareFrames;
         bool m_closing = false;
 
-        BasicRadio m_radio{get_dab_parameters(kTransmissionMode), 1};
         std::unique_ptr<OFDM_Demod> m_demodulator;
         std::thread m_radioThread;
     };

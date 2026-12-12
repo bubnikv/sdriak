@@ -14,6 +14,13 @@ chosen on each ensemble, by ensemble and service ID, in
 `dab_decoder_config.json`, and plays the first service of an ensemble it has
 not seen.
 
+When the broadcaster reconfigures the multiplex, the receiver reads the
+ensemble again at the moment the change takes effect: FIG 0/0 announces it
+with the change flags, and the announced next configuration is kept apart from
+the current one. The service that was playing resumes by service ID, also when
+it moved to another subchannel; the decoder waits up to six seconds for it to
+reappear before it plays another service.
+
 The panel shows the synchronisation state, frequency offset and signal level,
 the bit rate and protection of the service, and the error state of the audio
 chain: superframe firecode, Reed-Solomon and AAC access units for DAB+, and the
@@ -38,7 +45,8 @@ digests in `dependencies.cmake`. FAAD2, mpg123 and fmt come from the usual
 `deps/` install prefix. Configure with `-DOPT_BUILD_DEPS=ON` to build that
 prefix automatically, or point `CMAKE_PREFIX_PATH` at a matching prebuilt
 prefix. Corresponding source for a redistributed build includes these
-revisions, this module, and the build files that apply the integration changes.
+revisions, this module, its `patches/` directory, and the build files that apply
+the patches.
 Their license texts ship in every package in
 `root/res/licenses/THIRD_PARTY_NOTICES.txt`.
 
@@ -67,6 +75,9 @@ SDR# reference engine changes carried in Brown's VDK patch.
 
 SDRIAK integrates Yang's upstream differential demodulator through its own
 VFO, service selector, and audio pipeline. It follows Brown's dependency
-pins and guards the same coarse-frequency interpolation against silence,
-with local changes for FFTW planner locking, profiling and the run-time
-choice of the Viterbi kernel.
+pins and guards the same coarse-frequency interpolation against silence.
+The changes to DAB-Radio are git patches in `patches/`, applied to a copy of
+its source tree at configure time: FFTW planner locking, the profiler, the
+silence guard and atomic frequency offsets; the FIG 0/0 and C/N handling that
+reconfiguration needs; and the hooks for the run-time choice of the Viterbi
+kernel.
