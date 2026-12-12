@@ -34,7 +34,8 @@ namespace {
         const char* nullText = nullptr;
         char* nullMutable = nullptr;
         char buffer[] = "mutable";
-        expectEqual(flog::formatMessage("[{}][{}][{}]", nullText, nullMutable, buffer), "[][][mutable]", "C strings");
+        expectEqual(flog::formatMessage(FMT_STRING("[{}][{}][{}]"), nullText, nullMutable, buffer), "[][][mutable]", "C strings");
+        expectEqual(flog::formatMessage(FMT_STRING("{:p}"), fmt::ptr(nullText)), "0x0", "C-string pointer");
         expectEqual(flog::formatMessage("{} {}", true, 'x'), "true x", "bool and char");
         expectEqual(flog::formatMessage("{} {}", uint8_t(200), int8_t(-5)), "200 -5", "8-bit integers");
         expectEqual(flog::formatMessage("{} {}", uint64_t(18446744073709551615ull), int64_t(-1)),

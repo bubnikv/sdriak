@@ -2,6 +2,7 @@
 #include <vector>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <stdint.h>
 #if __has_include(<fmt/base.h>)
 #include <fmt/base.h>
@@ -41,6 +42,10 @@ namespace flog {
         inline const T& arg(const T& value) { return value; }
 
         template <typename... Args>
+        using MappedFormatString =
+            fmt::format_string<decltype(::flog::detail::arg(std::declval<const Args&>()))...>;
+
+        template <typename... Args>
         inline std::string formatMapped(fmt::string_view format, const Args&... args) {
             return vformatMessage(format, fmt::make_format_args(args...));
         }
@@ -52,33 +57,33 @@ namespace flog {
     }
 
     template <typename... Args>
-    inline std::string formatMessage(fmt::format_string<Args...> format, const Args&... args) {
+    inline std::string formatMessage(detail::MappedFormatString<Args...> format, const Args&... args) {
         return detail::formatMapped(format, detail::arg(args)...);
     }
 
     // Logging functions
     template <typename... Args>
-    inline void log(Type type, fmt::format_string<Args...> format, const Args&... args) {
+    inline void log(Type type, detail::MappedFormatString<Args...> format, const Args&... args) {
         detail::logMapped(type, format, detail::arg(args)...);
     }
 
     template <typename... Args>
-    inline void debug(fmt::format_string<Args...> format, const Args&... args) {
+    inline void debug(detail::MappedFormatString<Args...> format, const Args&... args) {
         detail::logMapped(TYPE_DEBUG, format, detail::arg(args)...);
     }
 
     template <typename... Args>
-    inline void info(fmt::format_string<Args...> format, const Args&... args) {
+    inline void info(detail::MappedFormatString<Args...> format, const Args&... args) {
         detail::logMapped(TYPE_INFO, format, detail::arg(args)...);
     }
 
     template <typename... Args>
-    inline void warn(fmt::format_string<Args...> format, const Args&... args) {
+    inline void warn(detail::MappedFormatString<Args...> format, const Args&... args) {
         detail::logMapped(TYPE_WARNING, format, detail::arg(args)...);
     }
 
     template <typename... Args>
-    inline void error(fmt::format_string<Args...> format, const Args&... args) {
+    inline void error(detail::MappedFormatString<Args...> format, const Args&... args) {
         detail::logMapped(TYPE_ERROR, format, detail::arg(args)...);
     }
 
