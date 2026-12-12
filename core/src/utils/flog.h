@@ -45,6 +45,16 @@ namespace flog {
         using MappedFormatString =
             fmt::format_string<decltype(::flog::detail::arg(std::declval<const Args&>()))...>;
 
+        // The checked format string's text. {fmt} 9 and later expose it as
+        // get() and deprecate the implicit conversion (12.2); {fmt} 8 only
+        // has the conversion.
+        template <typename S>
+        constexpr auto view(const S& format, int) -> decltype(fmt::string_view(format.get())) { return format.get(); }
+        template <typename S>
+        constexpr fmt::string_view view(const S& format, long) { return format; }
+        template <typename S>
+        constexpr fmt::string_view view(const S& format) { return view(format, 0); }
+
         template <typename... Args>
         inline std::string formatMapped(fmt::string_view format, const Args&... args) {
             return vformatMessage(format, fmt::make_format_args(args...));
@@ -58,33 +68,33 @@ namespace flog {
 
     template <typename... Args>
     inline std::string formatMessage(detail::MappedFormatString<Args...> format, const Args&... args) {
-        return detail::formatMapped(format, detail::arg(args)...);
+        return detail::formatMapped(detail::view(format), detail::arg(args)...);
     }
 
     // Logging functions
     template <typename... Args>
     inline void log(Type type, detail::MappedFormatString<Args...> format, const Args&... args) {
-        detail::logMapped(type, format, detail::arg(args)...);
+        detail::logMapped(type, detail::view(format), detail::arg(args)...);
     }
 
     template <typename... Args>
     inline void debug(detail::MappedFormatString<Args...> format, const Args&... args) {
-        detail::logMapped(TYPE_DEBUG, format, detail::arg(args)...);
+        detail::logMapped(TYPE_DEBUG, detail::view(format), detail::arg(args)...);
     }
 
     template <typename... Args>
     inline void info(detail::MappedFormatString<Args...> format, const Args&... args) {
-        detail::logMapped(TYPE_INFO, format, detail::arg(args)...);
+        detail::logMapped(TYPE_INFO, detail::view(format), detail::arg(args)...);
     }
 
     template <typename... Args>
     inline void warn(detail::MappedFormatString<Args...> format, const Args&... args) {
-        detail::logMapped(TYPE_WARNING, format, detail::arg(args)...);
+        detail::logMapped(TYPE_WARNING, detail::view(format), detail::arg(args)...);
     }
 
     template <typename... Args>
     inline void error(detail::MappedFormatString<Args...> format, const Args&... args) {
-        detail::logMapped(TYPE_ERROR, format, detail::arg(args)...);
+        detail::logMapped(TYPE_ERROR, detail::view(format), detail::arg(args)...);
     }
 
     // Entry points called by plugins built against the logger's earlier

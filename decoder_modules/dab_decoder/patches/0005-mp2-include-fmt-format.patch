@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SDRIAK <sdriak@invalid>
+Date: Sat, 12 Dec 2026 21:00:00 +0100
+Subject: [PATCH 5/5] audio: include fmt/format.h for fmt::format
+
+mp2_audio_decoder.cpp calls fmt::format but included only <fmt/core.h>.
+Since {fmt} 12, core.h declares only the base API, so the file failed to
+compile against a system fmt 12. Every other DAB-Radio source already
+includes <fmt/format.h>.
+---
+ src/dab/audio/mp2_audio_decoder.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/dab/audio/mp2_audio_decoder.cpp b/src/dab/audio/mp2_audio_decoder.cpp
+index 6f86752..9ecd90d 100644
+--- a/src/dab/audio/mp2_audio_decoder.cpp
++++ b/src/dab/audio/mp2_audio_decoder.cpp
+@@ -1,7 +1,7 @@
+ #include "./mp2_audio_decoder.h"
+ #include <mpg123.h>
+ #include <stdexcept>
+-#include <fmt/core.h>
++#include <fmt/format.h>
+ 
+ MP2_Audio_Decoder::MP2_Audio_Decoder() {
+     int res = 0;
