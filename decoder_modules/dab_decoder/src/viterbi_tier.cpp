@@ -65,8 +65,11 @@
 #if defined(__clang__)
 #pragma clang attribute push(__attribute__((target(DAB_VITERBI_TARGET))), apply_to = function)
 #else
+// GCC does not macro-expand #pragma GCC target, so build the pragma with _Pragma.
+#define DAB_VITERBI_PRAGMA(text) _Pragma(#text)
+#define DAB_VITERBI_GCC_TARGET(isa) DAB_VITERBI_PRAGMA(GCC target(isa))
 #pragma GCC push_options
-#pragma GCC target(DAB_VITERBI_TARGET)
+DAB_VITERBI_GCC_TARGET(DAB_VITERBI_TARGET)
 #endif
 #endif
 
