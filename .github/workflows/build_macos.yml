@@ -23,8 +23,18 @@ jobs:
         steps:
         - uses: actions/checkout@v5
 
+        - uses: actions/setup-python@v6
+          with:
+            python-version: '3.12'
+
+        # VOLK's generator needs mako in the interpreter CMake runs. The
+        # runner ships several Pythons and FindPython3 prefers the newest, so
+        # pin the setup-python one and pass it to CMake explicitly.
         - name: Install build tools
-          run: brew install pkg-config autoconf automake libtool p7zip && pip3 install mako --break-system-packages
+          run: |
+              brew install pkg-config autoconf automake libtool p7zip
+              "$pythonLocation/bin/python3" -m pip install mako
+              "$pythonLocation/bin/python3" -c "import sys, mako; print('VOLK Python:', sys.executable); print('Mako:', mako.__version__)"
 
         - name: Cache deps
           uses: ./.github/actions/deps-cache
@@ -34,7 +44,7 @@ jobs:
 
         - name: Prepare CMake
           working-directory: ${{ github.workspace }}
-          run: cmake --preset ${{ inputs.preset }}
+          run: cmake --preset ${{ inputs.preset }} "-DPython3_EXECUTABLE=$pythonLocation/bin/python3"
 
         - name: Build
           working-directory: ${{ github.workspace }}
