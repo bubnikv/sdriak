@@ -86,7 +86,15 @@ set(_errors "")
 # the same basename (libz.dylib + libz.a). The default suffix order on macOS
 # prefers .dylib, so a static-policy validation would silently latch onto the
 # shared lib. Restrict to .a when SHARED=0 to keep the linkage choice honest.
-if (NOT WIN AND NOT SHARED)
+if (ANDROID_ABI)
+    # This script runs on the host without loading the Android toolchain.
+    set(CMAKE_FIND_LIBRARY_PREFIXES "lib")
+    if (SHARED)
+        set(CMAKE_FIND_LIBRARY_SUFFIXES ".so")
+    else ()
+        set(CMAKE_FIND_LIBRARY_SUFFIXES ".a")
+    endif ()
+elseif (NOT WIN AND NOT SHARED)
     set(CMAKE_FIND_LIBRARY_SUFFIXES ".a")
 endif ()
 unset(_lib CACHE)

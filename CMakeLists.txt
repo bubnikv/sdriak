@@ -144,6 +144,10 @@ else ()
     message(STATUS "Effective dependency roots (auto): ${_sdrpp_dep_root_packages_effective}")
 endif ()
 
+# Load the dependency policy before bootstrapping so it can also key the
+# dependency cache on platform package availability.
+include(${CMAKE_SOURCE_DIR}/cmake/sdrpp_find_dep.cmake)
+
 if (OPT_BUILD_DEPS)
     include(${CMAKE_CURRENT_SOURCE_DIR}/deps/autobuild.cmake)
 endif ()
@@ -193,11 +197,6 @@ if (ANDROID)
     set(CMAKE_C_STANDARD 11)
     set(CMAKE_C_STANDARD_REQUIRED ON)
 endif ()
-
-# Provide sdrpp_link_dep() helper to all module subdirectories. Try Config.cmake
-# first, fall back to pkg-config — keeps Linux apt/dpkg flow working while
-# letting Windows resolve via our deps install prefix.
-include(${CMAKE_SOURCE_DIR}/cmake/sdrpp_find_dep.cmake)
 
 # Debug menu: off by default. Compiled in for
 #   1) CI nightly builds — any GitHub Actions build that is not a release-tag
@@ -471,6 +470,10 @@ if (${CMAKE_SYSTEM_NAME} MATCHES "Linux")
     # don't need this — linuxdeploy bundles them into the AppDir automatically.
     if (SDRPP_DEPS_AUTOBUILD_PREFIX AND NOT OPT_BUILD_APPIMAGE)
         file(GLOB _sdrpp_bundled_dep_libs "${SDRPP_DEPS_AUTOBUILD_PREFIX}/lib/*.so*")
+        sdrpp_dep_is_system(fmt _sdrpp_fmt_is_system)
+        if (_sdrpp_fmt_is_system)
+            list(FILTER _sdrpp_bundled_dep_libs EXCLUDE REGEX "/libsdriak_fmtd?\\.so(\\..*)?$")
+        endif ()
         if (_sdrpp_bundled_dep_libs)
             install(FILES ${_sdrpp_bundled_dep_libs} DESTINATION lib)
         endif ()

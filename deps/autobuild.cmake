@@ -161,11 +161,13 @@ endforeach ()
 # Also fold in the resolved dep root set, the build config, and the dep
 # policy overrides — same recipe content with different selection yields a
 # different install prefix and must invalidate.
+sdrpp_dep_is_system(fmt _deps_use_system_fmt)
 string(APPEND _recipe_hash_concat
     "roots:${_dep_root_packages_arg}\n"
     "config:${_deps_build_config}\n"
     "preset:${SDRPP_DEPS_PRESET}\n"
     "profile:${SDRPP_DEP_PROFILE}\n"
+    "system_fmt:${_deps_use_system_fmt}\n"
     "force_bundled:${SDRPP_DEP_FORCE_BUNDLED}\n"
     "force_system:${SDRPP_DEP_FORCE_SYSTEM}\n"
     "force_shared:${SDRPP_DEP_FORCE_SHARED}\n"
@@ -244,5 +246,9 @@ list(PREPEND CMAKE_PREFIX_PATH "${_deps_install_prefix}")
 
 set(SDRPP_DEPS_AUTOBUILD_PREFIX "${_deps_install_prefix}" CACHE INTERNAL "")
 set(CMAKE_PREFIX_PATH "${CMAKE_PREFIX_PATH}" CACHE STRING "" FORCE)
+if (NOT _deps_use_system_fmt)
+    # A previous configure may have cached a system fmt package directory.
+    set(fmt_DIR "${_deps_install_prefix}/lib/cmake/fmt")
+endif ()
 
 message(STATUS "Dependencies installed at ${_deps_install_prefix}")

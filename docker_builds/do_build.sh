@@ -24,12 +24,20 @@ fi
 # retries transient errors, not 404). Wipe the lists and retry the whole
 # update+install cycle so the second attempt sees the post-publish index.
 apt_install_with_refresh() {
-    local attempt
+    local attempt fmt_candidate
+    local packages
     for attempt in 1 2 3; do
         rm -rf /var/lib/apt/lists/*
-        if apt-get -o Acquire::Retries=3 update && \
-           apt-get -o Acquire::Retries=3 install -y "$@"; then
-            return 0
+        if apt-get -o Acquire::Retries=3 update; then
+            packages=("$@")
+            fmt_candidate=$(LC_ALL=C apt-cache policy libfmt-dev | awk '$1 == "Candidate:" { print $2; exit }')
+            if [ -n "$fmt_candidate" ] && [ "$fmt_candidate" != '(none)' ] && \
+               dpkg --compare-versions "${fmt_candidate#*:}" ge 12; then
+                packages+=(libfmt-dev)
+            fi
+            if apt-get -o Acquire::Retries=3 install -y "${packages[@]}"; then
+                return 0
+            fi
         fi
         echo "APT install failed (attempt ${attempt}/3), likely an archive sync race; retrying with a fresh index..." >&2
         sleep $((attempt * 20))

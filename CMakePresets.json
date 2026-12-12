@@ -331,7 +331,7 @@
                 "OPT_BUILD_DEPS": "ON",
                 "SDRPP_DEPS_PRESET": "appimage",
                 "SDRPP_DEPS_BUILD_DIR": "${sourceDir}/deps/build-appimage",
-                "SDRPP_DEP_FORCE_BUNDLED": "libcurl",
+                "SDRPP_DEP_FORCE_BUNDLED": "libcurl,fmt",
                 "OPT_BUILD_APPIMAGE": "ON"
             }
         },

@@ -11,6 +11,38 @@ endif ()
 set(SDRPP_DEP_CLASSIFICATION_LOADED TRUE)
 
 # Core/runtime dependencies.
+# Use one compiled formatter for core and the plugins that format directly.
+set(_fmt_distro_source bundled)
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING
+        AND (NOT SDRPP_DEP_PROFILE OR SDRPP_DEP_PROFILE STREQUAL "distro"))
+    find_package(PkgConfig QUIET)
+    if (PkgConfig_FOUND)
+        # Query the host package directly so CMAKE_PREFIX_PATH cannot select
+        # an fmt from an earlier bundled dependency build.
+        execute_process(COMMAND "${PKG_CONFIG_EXECUTABLE}" ${PKG_CONFIG_ARGN} --modversion fmt
+            OUTPUT_VARIABLE _fmt_system_version OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        if (_fmt_system_version VERSION_GREATER_EQUAL "12")
+            execute_process(COMMAND "${PKG_CONFIG_EXECUTABLE}" ${PKG_CONFIG_ARGN} --variable=libdir fmt
+                OUTPUT_VARIABLE _fmt_system_libdir OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+            set(_fmt_system_config "${_fmt_system_libdir}/cmake/fmt")
+            if (EXISTS "${_fmt_system_libdir}/libfmt.so"
+                    AND (EXISTS "${_fmt_system_config}/fmt-config.cmake" OR EXISTS "${_fmt_system_config}/fmtConfig.cmake"))
+                set(_fmt_distro_source system)
+            endif ()
+        endif ()
+    endif ()
+endif ()
+sdrpp_register_dep(fmt
+    DEFAULT_SOURCE  portable:bundled distro:${_fmt_distro_source} android:bundled
+    DEFAULT_LINKAGE portable:shared distro:shared android:shared
+    USAGE core)
+if (_fmt_distro_source STREQUAL "system")
+    sdrpp_dep_is_system(fmt _fmt_uses_system)
+    if (_fmt_uses_system)
+        set(fmt_DIR "${_fmt_system_config}")
+    endif ()
+endif ()
+
 sdrpp_register_dep(fftw3
     DEFAULT_SOURCE  portable:bundled distro:system android:bundled
     DEFAULT_LINKAGE portable:shared distro:shared android:shared
@@ -90,13 +122,6 @@ sdrpp_register_dep(mpg123
     DEFAULT_SOURCE  portable:bundled distro:bundled android:bundled
     DEFAULT_LINKAGE portable:static distro:static android:static
     USAGE module-private)
-
-# {fmt} formats core's log lines (utils/flog.h includes <fmt/base.h>), so
-# modules compile against its headers and link it through sdrpp_core.
-sdrpp_register_dep(fmt
-    DEFAULT_SOURCE  portable:bundled distro:bundled android:bundled
-    DEFAULT_LINKAGE portable:static distro:static android:static
-    USAGE core)
 
 sdrpp_register_dep(codec2
     DEFAULT_SOURCE  portable:bundled distro:system android:bundled
