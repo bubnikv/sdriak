@@ -258,11 +258,14 @@ private:
         const auto now = Clock::now();
         if (!target || !target->matches(*observed)) {
             cancelSearch();
-            if (!target || target->frequency != observed->frequency) {
-                current = observed->frequency;
-                reception = {};
-            }
+            const bool frequencyChanged = !target || target->frequency != observed->frequency;
             target = observed;
+            if (frequencyChanged && observed->frequency != current) {
+                // The scanner owns the selected VFO until it stops. A manual
+                // tune invalidates the spectrum, but doesn't move the scan.
+                tune(current);
+                return;
+            }
             settledAt = std::max(settledAt, now);
         }
 
