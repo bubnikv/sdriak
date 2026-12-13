@@ -69,11 +69,6 @@ namespace {
         std::shared_ptr<Session> session;
     };
 
-    void connected(Session& session) {
-        expect(waitFor([&] { return session.status() != Status::Connecting; }), "missing rigctl connection outcome");
-        if (session.status() == Status::Failed) { throw std::runtime_error(session.error()); }
-    }
-
     void expectCommand(net::Socket& peer, const std::string& command) {
         std::string wire;
         const auto deadline = Clock::now() + 1s;
@@ -99,6 +94,13 @@ namespace {
         }
     }
 
+    void connected(Session& session, net::Socket& peer, const std::string& response = "7115000\n") {
+        expectCommand(peer, "f");
+        reply(peer, response);
+        expect(waitFor([&] { return session.status() != Status::Connecting; }), "missing rigctl connection outcome");
+        if (session.status() == Status::Failed) { throw std::runtime_error(session.error()); }
+    }
+
     void waitClosed(net::Socket& peer) {
         expect(waitFor([&] {
             uint8_t byte;
@@ -113,7 +115,8 @@ namespace {
         Runner runner;
         auto session = runner.start(fixture.port);
         auto peer = fixture.accept();
-        connected(*session);
+        connected(*session, *peer, "7115000.25\r\n");
+        expect(session->initialFrequency() == 7115000.25, "the worker did not publish the rig's frequency");
 
         uint8_t byte;
         expect(peer->recv(&byte, 1, false, 60) == 0, "connecting issued an unsolicited tune");
@@ -150,7 +153,7 @@ namespace {
         Runner runner;
         auto old = runner.start(fixture.port);
         auto oldPeer = fixture.accept();
-        connected(*old);
+        connected(*old, *oldPeer);
         old->tune(8800000);
         expectCommand(*oldPeer, "F 8800000.000000");
         old->tune(8900000);
@@ -158,7 +161,10 @@ namespace {
         const auto stopped = Clock::now();
         auto replacement = runner.start(fixture.port);
         auto newPeer = fixture.accept();
-        connected(*replacement);
+        // A server that can't read the rig should still accept explicit tunes.
+        connected(*replacement, *newPeer, "RPRT -11\n");
+        expect(!replacement->initialFrequency() && replacement->frequencyReadStatus() == -11,
+               "a read rejection did not leave the frequency unknown");
         expect(Clock::now() - stopped < 750ms, "retry waited for the retired command's reply deadline");
         waitClosed(*oldPeer);
         old->tune(9000000); // An outstanding producer can still hold the retired request.
@@ -175,7 +181,7 @@ namespace {
         Runner runner;
         const auto session = runner.start(fixture.port);
         auto peer = fixture.accept();
-        connected(*session);
+        connected(*session, *peer);
 
         reply(*peer, std::string(2048, 'x'));
         std::this_thread::sleep_for(160ms);
@@ -193,7 +199,7 @@ namespace {
                session->error().find("disconnected") != std::string::npos, "discarding idle data hid EOF");
     }
 
-    void firstConnectionAfterFailureDoesNotResync() {
+    void firstConnectionAfterFailureReadsFrequency() {
         Fixture fixture;
         Connection connection;
         using State = Connection::State;
@@ -211,12 +217,14 @@ namespace {
             now += 1s;
             connection.tick(now);
             auto peer = fixture.accept();
+            expectCommand(*peer, "f");
+            reply(*peer, "7100000\n");
             auto update = Update::None;
             expect(waitFor([&] {
                 update = connection.tick(now);
                 return update != Update::None;
-            }) && update == Update::Connected && connection.state() == State::Connected && connection.error().empty(),
-                   "first successful connection was treated as a resync after an outage");
+            }) && update == Update::Connected && connection.state() == State::Connected && connection.error().empty() &&
+                   connection.initialFrequency() == 7100000, "first successful connection did not read the rig");
             uint8_t byte;
             expect(peer->recv(&byte, 1, false, 100) == 0 && peer->isOpen(),
                    "first successful connection sent an unsolicited rigctl command");
@@ -225,7 +233,7 @@ namespace {
         }
     }
 
-    void reconnectsAndResynchronizes() {
+    void reconnectsWithoutRetuning() {
         Fixture fixture;
         Connection connection;
         using State = Connection::State;
@@ -237,6 +245,8 @@ namespace {
 
         connection.start("127.0.0.1", fixture.port);
         auto peer = fixture.accept();
+        expectCommand(*peer, "f");
+        reply(*peer, "7100000\n");
         awaitUpdate(Update::Connected, "initial connection was not reported");
         auto originalTune = connection.tuneHandler();
         peer->close();
@@ -251,28 +261,23 @@ namespace {
             now += 1ms;
             connection.tick(now);
             peer = fixture.accept();
-            awaitUpdate(Update::Reconnected, "rigctl did not reconnect when backoff expired");
-            expect(connection.state() == State::Synchronizing && connection.error().empty() &&
-                   connection.tick(now) == Update::None, "replacement session retained a stale error or update");
-
-            auto tune = connection.tuneHandler();
-            originalTune(6990000);
-            tune(7425000);
-            expectCommand(*peer, "F 7425000.000000");
+            expectCommand(*peer, "f");
             if (i + 1 < delays.size()) {
-                reply(*peer, "RPRT invalid\n");
-                awaitUpdate(Update::Disconnected, "failed resync stopped retrying");
-                expect(connection.error().find("status code") != std::string::npos, "failed resync lost its reason");
+                reply(*peer, "7100000oops\n");
+                awaitUpdate(Update::Disconnected, "malformed frequency reply stopped retrying");
+                expect(connection.error().find("frequency reply") != std::string::npos, "failed query lost its reason");
             }
             else {
-                reply(*peer, "RPRT 0\n");
-                expect(waitFor([&] {
-                    connection.tick(now);
-                    return connection.state() == State::Connected;
-                }) && connection.error().empty(), "successful resync did not complete reconnecting");
+                reply(*peer, "742");
+                expect(connection.tick(now) == Update::None, "connection published a partial frequency reply");
+                reply(*peer, "5000\n");
+                awaitUpdate(Update::Connected, "rigctl did not reconnect when backoff expired");
+                expect(connection.initialFrequency() == 7425000 && connection.error().empty(),
+                       "reconnect did not publish the rig's new frequency");
+                originalTune(6990000);
                 uint8_t byte;
-                expect(peer->recv(&byte, 1, false, 100) == 0, "resync sent the same tune again");
-                tune(7430000);
+                expect(peer->recv(&byte, 1, false, 100) == 0 && peer->isOpen(), "reconnect sent an unsolicited tune");
+                connection.tuneHandler()(7430000);
                 expectCommand(*peer, "F 7430000.000000");
                 reply(*peer, "RPRT 0\n");
             }
@@ -283,10 +288,10 @@ namespace {
         now += 1s;
         connection.tick(now);
         peer = fixture.accept();
-        awaitUpdate(Update::Reconnected, "successful resync did not reset the backoff");
-        peer->close();
-        awaitUpdate(Update::Disconnected, "second outage lost reconnect state");
+        expectCommand(*peer, "f");
+        expect(connection.state() == State::Reconnecting, "connection reported success before the rig replied");
         connection.stop();
+        waitClosed(*peer);
         expect(connection.tick(now + 30s) == Update::None && connection.state() == State::Idle &&
                !fixture.listener->accept(nullptr, 50), "Stop allowed a scheduled rigctl retry");
     }
@@ -296,7 +301,7 @@ namespace {
         Runner runner;
         const auto run = runner.start(fixture.port);
         auto peer = fixture.accept();
-        connected(*run);
+        connected(*run, *peer);
         run->tune(7100000);
         expectCommand(*peer, "F 7100000.000000");
         reply(*peer, "RPRT 0oops\n");
@@ -306,7 +311,7 @@ namespace {
 
         const auto tooLong = runner.start(fixture.port);
         peer = fixture.accept();
-        connected(*tooLong);
+        connected(*tooLong, *peer);
         tooLong->tune(7100000);
         expectCommand(*peer, "F 7100000.000000");
         reply(*peer, std::string(64, 'x'));
@@ -316,7 +321,7 @@ namespace {
 
         const auto timed = runner.start(fixture.port);
         peer = fixture.accept();
-        connected(*timed);
+        connected(*timed, *peer);
         timed->tune(7100000);
         expectCommand(*peer, "F 7100000.000000");
         std::this_thread::sleep_for(1200ms);
@@ -341,8 +346,8 @@ int main() {
         orderedLatestTune();
         cancellationAndReplacement();
         idleBytesAreDiscarded();
-        firstConnectionAfterFailureDoesNotResync();
-        reconnectsAndResynchronizes();
+        firstConnectionAfterFailureReadsFrequency();
+        reconnectsWithoutRetuning();
         failedReplies();
     });
 }

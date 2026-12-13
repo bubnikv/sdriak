@@ -82,7 +82,9 @@ private:
             sigpath::sourceManager.setPanadapter(ifFreq, tune);
             panadapterActive = true;
         }
-        if (update == Connection::Update::Reconnected) { tune(sigpath::sourceManager.getRadioFrequency()); }
+        if (const auto frequency = connection.initialFrequency()) {
+            sigpath::sourceManager.reportPanadapterFrequency(*frequency);
+        }
     }
 
     static void frame(MainWindow::FrameDrawArgs, void* ctx) {
@@ -129,9 +131,10 @@ private:
             ImGui::TextColored(ImVec4(0.0, 1.0, 0.0, 1.0), "Connected");
             const int code = connection.tuneStatus();
             if (code != 0) { ImGui::TextWrapped("Tune rejected (RPRT %d)", code); }
+            const int readCode = connection.frequencyReadStatus();
+            if (readCode != 0) { ImGui::TextWrapped("Could not read the rig frequency (RPRT %d)", readCode); }
         }
         else if (state == Connection::State::Connecting) { ImGui::TextUnformatted("Connecting..."); }
-        else if (state == Connection::State::Synchronizing) { ImGui::TextWrapped("Reconnected, sending frequency..."); }
         else if (state == Connection::State::Reconnecting) {
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.85f, 0.0f, 1.0f));
             ImGui::TextWrapped("Disconnected: %s, reconnecting", connection.error().c_str());

@@ -14,7 +14,7 @@ namespace net::rigctl {
     namespace {
         using Clock = std::chrono::steady_clock;
         using namespace std::chrono_literals;
-        constexpr auto kTuneTimeout = 3s;
+        constexpr auto kCommandTimeout = 3s;
         constexpr int kReplyPollMs = 25;
 
         void checkWait(Socket& socket, const std::atomic<bool>& cancelled,
@@ -24,12 +24,12 @@ namespace net::rigctl {
             if (Clock::now() >= deadline) { throw std::runtime_error(timeoutMessage); }
         }
 
-        int parseTuneReply(std::string_view line) {
+        int parseStatusReply(std::string_view line) {
             constexpr std::string_view whitespace = " \t\r";
             const auto start = line.find_first_not_of(whitespace);
             if (start != std::string_view::npos) { line.remove_prefix(start); }
             if (line.size() < 5 || line.substr(0, 4) != "RPRT" || whitespace.find(line[4]) == std::string_view::npos) {
-                throw std::runtime_error("Invalid Rigctl tune reply");
+                throw std::runtime_error("Invalid Rigctl status reply");
             }
             const auto codeStart = line.find_first_not_of(whitespace, 4);
             const auto codeEnd = line.find_last_not_of(whitespace);
@@ -70,6 +70,23 @@ namespace net::rigctl {
         return getFloat("f");
     }
 
+    int Client::getFreq(double& freq, const std::atomic<bool>& cancelled) {
+        const auto reply = exchangeLine("f\n", cancelled);
+        if (reply.compare(0, 4, "RPRT") == 0) {
+            const int code = parseStatusReply(reply);
+            if (code != 0) { return code; }
+            throw std::runtime_error("Rigctl frequency reply is missing its value");
+        }
+        std::istringstream parser(reply);
+        parser.imbue(std::locale::classic());
+        double value;
+        if (!(parser >> value) || !(parser >> std::ws).eof() || !std::isfinite(value) || value < 0.0) {
+            throw std::runtime_error("Invalid Rigctl frequency reply");
+        }
+        freq = value;
+        return 0;
+    }
+
     int Client::setFreq(double freq) {
         try {
             const std::atomic<bool> cancelled{false};
@@ -83,15 +100,18 @@ namespace net::rigctl {
 
     int Client::setFreq(double freq, const std::atomic<bool>& cancelled) {
         if (!std::isfinite(freq)) { throw std::runtime_error("Invalid Rigctl frequency"); }
-        const auto command = fmt::format("F {:.6f}\n", freq);
-        const auto deadline = Clock::now() + kTuneTimeout;
+        return parseStatusReply(exchangeLine(fmt::format("F {:.6f}\n", freq), cancelled));
+    }
+
+    std::string Client::exchangeLine(const std::string& command, const std::atomic<bool>& cancelled) {
+        const auto deadline = Clock::now() + kCommandTimeout;
         // Clear any idle data that arrived since the worker last polled.
         for (;;) {
-            checkWait(*sock, cancelled, deadline, "Rigctl tune send timed out");
+            checkWait(*sock, cancelled, deadline, "Rigctl command send timed out");
             if (checkIdle()) { break; }
         }
         for (size_t offset = 0; offset < command.size();) {
-            checkWait(*sock, cancelled, deadline, "Rigctl tune send timed out");
+            checkWait(*sock, cancelled, deadline, "Rigctl command send timed out");
             const auto* data = reinterpret_cast<const uint8_t*>(command.data() + offset);
             const int count = sock->send(data, command.size() - offset);
             if (count > 0) { offset += count; }
@@ -101,10 +121,10 @@ namespace net::rigctl {
         std::array<char, 64> reply;
         size_t size = 0;
         while (size < reply.size()) {
-            checkWait(*sock, cancelled, deadline, "Rigctl tune reply timed out");
+            checkWait(*sock, cancelled, deadline, "Rigctl reply timed out");
             const int count = sock->recv(reinterpret_cast<uint8_t*>(reply.data() + size), reply.size() - size,
                                          false, kReplyPollMs);
-            if (count < 0 && sock->isOpen()) { throw std::runtime_error("Could not read the Rigctl tune reply"); }
+            if (count < 0 && sock->isOpen()) { throw std::runtime_error("Could not read the Rigctl reply"); }
             if (count <= 0) { continue; }
             size += count;
             const std::string_view bytes(reply.data(), size);
@@ -116,12 +136,12 @@ namespace net::rigctl {
             const auto end = bytes.find('\n', first);
             if (end != std::string_view::npos) {
                 if (bytes.substr(end + 1).find_first_not_of(" \t\r\n") != std::string_view::npos) {
-                    throw std::runtime_error("Unexpected data after the Rigctl tune reply");
+                    throw std::runtime_error("Unexpected data after the Rigctl reply");
                 }
-                return parseTuneReply(bytes.substr(first, end - first));
+                return std::string(bytes.substr(first, end - first));
             }
         }
-        throw std::runtime_error("Rigctl tune reply exceeded 64 bytes");
+        throw std::runtime_error("Rigctl reply exceeded 64 bytes");
     }
 
     bool Client::checkIdle() {

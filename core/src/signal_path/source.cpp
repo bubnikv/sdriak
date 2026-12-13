@@ -7,6 +7,7 @@
 #include <gui/main_window.h>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 #ifdef __ANDROID__
 #include <android_backend.h>
@@ -123,17 +124,30 @@ void SourceManager::applyTuning(double freq, bool tuneRadio) {
 
 bool SourceManager::reportCenterFrequency(double hardwareFrequency) {
     if (!selectedHandler || std::atomic_load(&panadapter)) { return true; }
+    return reportTuningFrequency(hardwareFrequency);
+}
+
+void SourceManager::reportPanadapterFrequency(double radioFrequency) {
+    if (!selectedHandler || !std::atomic_load(&panadapter)) { return; }
+    reportTuningFrequency(radioFrequency);
+}
+
+bool SourceManager::reportTuningFrequency(double hardwareFrequency) {
     const bool headless = core::args["server"].b();
     if (!headless && (gui::waterfall.centerFreqMoved || gui::freqSelect.frequencyChanged)) { return false; }
 
     const double displayFrequency = std::max(0.0, hardwareFrequency - tuneOffset);
+    if (displayFrequency >= double(std::numeric_limits<int64_t>::max())) { return true; }
     const bool changed = currentFreq != displayFrequency;
     currentFreq = displayFrequency;
     if (!headless && gui::waterfall.getCenterFrequency() != displayFrequency) {
         gui::waterfall.setCenterFrequency(displayFrequency);
         const auto vfo = gui::waterfall.vfos.find(gui::waterfall.selectedVFO);
         const double offset = vfo != gui::waterfall.vfos.end() && vfo->second ? vfo->second->generalOffset : 0.0;
-        gui::freqSelect.setFrequency(displayFrequency + offset);
+        const double selectedFrequency = displayFrequency + offset;
+        if (selectedFrequency < double(std::numeric_limits<int64_t>::max())) {
+            gui::freqSelect.setFrequency(selectedFrequency);
+        }
         core::configManager.edit().set("frequency", displayFrequency);
     }
     if (changed) { onRetune.emit(hardwareFrequency); }

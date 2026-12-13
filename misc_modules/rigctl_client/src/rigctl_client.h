@@ -25,8 +25,10 @@ namespace rigctl_client {
         Status status() const { return m_status.load(); }
         // Read only after observing Status::Failed.
         const std::string& error() const { return m_error; }
+        // Published with Status::Connected and immutable after that.
+        std::optional<double> initialFrequency() const { return m_initialFrequency; }
+        int frequencyReadStatus() const { return m_frequencyReadStatus; }
         int tuneStatus() const { return m_tuneStatus.load(); }
-        bool receivedTuneReply() const { return m_receivedTuneReply.load(); }
 
     private:
         const std::string m_host;
@@ -34,7 +36,8 @@ namespace rigctl_client {
         std::atomic<bool> m_cancelled{false};
         std::atomic<Status> m_status{Status::Connecting};
         std::atomic<int> m_tuneStatus{0};
-        std::atomic<bool> m_receivedTuneReply{false};
+        std::optional<double> m_initialFrequency;
+        int m_frequencyReadStatus = 0;
         std::string m_error;
         std::mutex m_mutex;
         std::condition_variable m_ready;
@@ -46,8 +49,8 @@ namespace rigctl_client {
     class Connection {
     public:
         using Clock = std::chrono::steady_clock;
-        enum class State { Idle, Connecting, Connected, Reconnecting, Synchronizing };
-        enum class Update { None, Connected, Disconnected, Reconnected };
+        enum class State { Idle, Connecting, Connected, Reconnecting };
+        enum class Update { None, Connected, Disconnected };
 
         ~Connection();
         void start(std::string host, int port);
@@ -56,6 +59,8 @@ namespace rigctl_client {
 
         State state() const { return m_state; }
         const std::string& error() const { return m_error; }
+        std::optional<double> initialFrequency() const { return m_state == State::Connected ? m_session->initialFrequency() : std::nullopt; }
+        int frequencyReadStatus() const { return m_state == State::Connected ? m_session->frequencyReadStatus() : 0; }
         int tuneStatus() const { return m_session ? m_session->tuneStatus() : 0; }
         std::function<void(double)> tuneHandler() const;
 
@@ -69,7 +74,6 @@ namespace rigctl_client {
         std::unique_ptr<SessionWorker> m_worker;
         std::shared_ptr<Session> m_session;
         State m_state = State::Idle;
-        bool m_wasConnected = false;
         std::string m_error;
         Clock::time_point m_retryAt{};
         std::size_t m_attempt = 0;

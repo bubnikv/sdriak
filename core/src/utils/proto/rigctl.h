@@ -188,8 +188,9 @@ namespace net::rigctl {
 
         double getFreq();
         int setFreq(double freq);
-        // Worker-side round trip. The return value is the peer's RPRT code.
+        // Worker-side round trips. Return zero on success or the peer's RPRT code.
         // Transport, framing, timeout and cancellation errors throw.
+        int getFreq(double& freq, const std::atomic<bool>& cancelled);
         int setFreq(double freq, const std::atomic<bool>& cancelled);
         // Discard unsolicited bytes without blocking. Returns true once drained.
         bool checkIdle();
@@ -271,6 +272,7 @@ namespace net::rigctl {
         int reset(ResetType type);
         
     private:
+        std::string exchangeLine(const std::string& command, const std::atomic<bool>& cancelled);
         int recvStatus();
 
         int getInt(std::string cmd);

@@ -37,6 +37,11 @@ namespace rigctl_client {
         try {
             auto peer = net::rigctl::connect(m_host, m_port, 5000);
             if (m_cancelled) { return; }
+            // The rig may have been tuned from its front panel during the outage.
+            double frequency;
+            m_frequencyReadStatus = peer->getFreq(frequency, m_cancelled);
+            if (m_frequencyReadStatus == 0) { m_initialFrequency = frequency; }
+            if (m_cancelled) { return; }
             m_status = Status::Connected;
 
             for (;;) {
@@ -57,7 +62,6 @@ namespace rigctl_client {
                     // A rejection for a target already replaced by the
                     // user cannot describe the current tune request.
                     if (!m_cancelled && !m_frequency) { m_tuneStatus = result; }
-                    m_receivedTuneReply = true;
                 }
             }
         }
@@ -82,7 +86,6 @@ namespace rigctl_client {
     void Connection::stop() {
         cancelSession();
         m_state = State::Idle;
-        m_wasConnected = false;
         m_attempt = 0;
         m_error.clear();
     }
@@ -123,19 +126,9 @@ namespace rigctl_client {
 
         if (m_state == State::Connecting || m_state == State::Reconnecting) {
             m_error.clear();
-            if (m_wasConnected) {
-                m_state = State::Synchronizing;
-                return Update::Reconnected;
-            }
-            m_wasConnected = true;
             m_state = State::Connected;
             m_attempt = 0;
             return Update::Connected;
-        }
-        // A rig that accepts TCP but fails the resync is still in the same outage.
-        if (m_state == State::Synchronizing && m_session->receivedTuneReply()) {
-            m_state = State::Connected;
-            m_attempt = 0;
         }
         return Update::None;
     }
