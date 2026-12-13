@@ -53,6 +53,8 @@ RadiosondeDecoderModule::RadiosondeDecoderModule(std::string name)
 
 	strncpy(gpxOutput.filename, gpxPath.c_str(), sizeof(gpxOutput.filename) - 1);
 	strncpy(ptuOutput.filename, ptuPath.c_str(), sizeof(ptuOutput.filename) - 1);
+	gpxOutput.committedFilename = gpxOutput.filename;
+	ptuOutput.committedFilename = ptuOutput.filename;
 
 	selectedType = std::clamp(typeToSelect, 0, IM_ARRAYSIZE(supportedTypes) - 1);
 	bw = std::get<1>(supportedTypes[selectedType]);
@@ -309,8 +311,8 @@ RadiosondeDecoderModule::menuHandler(void *ctx)
 	gpxStatusChanged = ImGui::Checkbox(CONCAT("GPX track##_gpx_track_", _this->name), &gpx.enabled);
 	ImGui::SameLine();
 	ImGui::SetNextItemWidth(width - ImGui::GetCursorPosX());
-	gpxStatusChanged |= ImGui::InputText(CONCAT("##_gpx_fname_", _this->name), gpx.filename, sizeof(gpx.filename),
-	                                    ImGuiInputTextFlags_EnterReturnsTrue);
+	ImGui::InputText(CONCAT("##_gpx_fname_", _this->name), gpx.filename, sizeof(gpx.filename));
+	gpxStatusChanged |= _this->enabled && ImGui::IsItemDeactivatedAfterEdit() && gpx.committedFilename != gpx.filename;
 	if (gpxStatusChanged) _this->changeOutput(SondeLog::GPX, gpx, wasGPXEnabled);
 
 	auto& ptu = _this->ptuOutput;
@@ -318,8 +320,8 @@ RadiosondeDecoderModule::menuHandler(void *ctx)
 	ptuStatusChanged = ImGui::Checkbox(CONCAT("Log data##_ptu_log_", _this->name), &ptu.enabled);
 	ImGui::SameLine();
 	ImGui::SetNextItemWidth(width - ImGui::GetCursorPosX());
-	ptuStatusChanged |= ImGui::InputText(CONCAT("##_ptu_fname_", _this->name), ptu.filename, sizeof(ptu.filename),
-	                                    ImGuiInputTextFlags_EnterReturnsTrue);
+	ImGui::InputText(CONCAT("##_ptu_fname_", _this->name), ptu.filename, sizeof(ptu.filename));
+	ptuStatusChanged |= _this->enabled && ImGui::IsItemDeactivatedAfterEdit() && ptu.committedFilename != ptu.filename;
 	if (ptuStatusChanged) _this->changeOutput(SondeLog::PTU, ptu, wasPTUEnabled);
 
 	if (!_this->enabled) style::endDisabled();
@@ -337,11 +339,15 @@ RadiosondeDecoderModule::sondeDataHandler(SondeFullData *data, void *ctx)
 void
 RadiosondeDecoderModule::changeOutput(SondeLog::File file, LogOutput& output, bool previouslyEnabled)
 {
-	if (!output.enabled && !previouslyEnabled) return;
+	if (!output.enabled && !previouslyEnabled) {
+		output.committedFilename = output.filename;
+		return;
+	}
 	std::optional<std::string> path;
 	if (output.enabled) path = output.filename;
 	if (const auto request = log->setFile(file, std::move(path))) {
 		output.request = request;
+		output.committedFilename = output.filename;
 	} else {
 		output.enabled = previouslyEnabled;
 		flog::warn("Radiosonde file change queue is full");

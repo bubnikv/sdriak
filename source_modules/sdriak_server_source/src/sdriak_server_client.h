@@ -116,8 +116,14 @@ namespace server {
             bool syncRequired = false;
             // A button or radio button press. Presses are never merged.
             bool event = false;
+            std::optional<int> startupSource;
+            uint64_t startupRun = 0;
         };
-        std::optional<MenuAction> drawMenu(bool waitingForSync);
+        std::optional<MenuAction> drawMenu(bool waitingForSync, bool sourceSelectionLocked, bool startupLocked = false);
+        std::string collectStartupEdits(std::vector<MenuAction>& actions, bool readyOnly = false);
+        void markStartupEditSubmitted(const std::string& id) { startupEdits.markSubmitted(id); }
+        void markStartupEditsSubmitted() { startupEdits.markSubmitted(); }
+        void clearStartupEdits() { startupEdits.clear(); }
         bool takeMenuInvalidation() { return menuInvalidated.exchange(false); }
 
         // Control worker only. There is at most one outstanding request for
@@ -125,7 +131,7 @@ namespace server {
         std::shared_ptr<PacketWaiter> sendFrequency(double freq);
         std::shared_ptr<PacketWaiter> sendMenuAction(MenuAction action);
         std::shared_ptr<PacketWaiter> requestMenu();
-        bool applyMenu(const std::vector<uint8_t>& payload);
+        bool applyMenu(const std::vector<uint8_t>& payload, const MenuAction* startup = nullptr, bool* accepted = nullptr);
         // Control worker only: whether the last received menu has a control
         // with this ID.
         bool menuHasControl(const std::string& id) const { return menuControls.count(id) != 0; }
@@ -240,6 +246,7 @@ namespace server {
         std::mutex sendMtx;
 
         SmGui::DrawList displayedMenu;
+        SmGui::StartupEdits startupEdits;
         LatestValue<SmGui::DrawList> pendingMenu;
         std::unordered_set<std::string> menuControls; // Control worker only.
         std::atomic<bool> menuInvalidated{false};

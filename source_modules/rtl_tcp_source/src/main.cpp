@@ -124,6 +124,55 @@ public:
     }
 
 private:
+    std::string hostId() const { return "##_ip_select_" + name; }
+    std::string portId() const { return "##_port_select_" + name; }
+    std::string rawIqId() const { return "Raw IQ (no greeting)##_rtltcp_" + name; }
+
+    static bool validHost(const std::string& host) {
+        return !host.empty() && host.find_first_of(" \t\r\n") == std::string::npos;
+    }
+
+    static bool validPort(int port) {
+        return port >= 1 && port <= 65535;
+    }
+
+    const char* applyStartupEdits(bool readyOnly = false) {
+        if (readyOnly && startupEdits.empty()) { return nullptr; }
+        const auto hostField = hostId();
+        const auto portField = portId();
+        const auto rawId = rawIqId();
+        bool waitingForEarlierField = false;
+        const auto shouldApply = [&](const char* field) {
+            if (!startupEdits.has(field)) { return false; }
+            waitingForEarlierField |= readyOnly && !startupEdits.ready(field);
+            return !waitingForEarlierField;
+        };
+        const bool applyHost = shouldApply(hostField.c_str());
+        const bool applyPort = shouldApply(portField.c_str());
+        const bool applyRawIq = shouldApply(rawId.c_str());
+        if (readyOnly && !applyHost && !applyPort && !applyRawIq) { return nullptr; }
+        const auto host = applyHost ? startupEdits.text(hostField.c_str(), ip) : std::string(ip);
+        const auto newPort = applyPort ? startupEdits.integer(portField.c_str(), port) : std::optional<int>(port);
+        if (!validHost(host)) {
+            startupEdits.markSubmitted(hostField);
+            return "Enter a host name or IP address";
+        }
+        if (!newPort || !validPort(*newPort)) {
+            startupEdits.markSubmitted(portField);
+            return "Port must be between 1 and 65535";
+        }
+        if (host != ip || *newPort != port) {
+            std::snprintf(ip, sizeof ip, "%s", host.c_str());
+            port = *newPort;
+            saveEndpoint();
+        }
+        if (applyRawIq) { setRawIq(startupEdits.checked(rawId.c_str(), rawIq)); }
+        if (applyHost) { startupEdits.discard(hostField.c_str()); }
+        if (applyPort) { startupEdits.discard(portField.c_str()); }
+        if (applyRawIq) { startupEdits.discard(rawId.c_str()); }
+        return nullptr;
+    }
+
     std::string serverConfigKey() const {
         return remote::RemoteTarget{"tcp", ip, port, ""}.hostPort();
     }
@@ -150,6 +199,7 @@ private:
 
     // The remote browser's Connect: the browser has selected this source.
     void connectRemote(const remote::RemoteEntry& entry) {
+        startupEdits.clear();
         std::snprintf(ip, sizeof ip, "%s", entry.target.host.c_str());
         port = entry.target.port;
         saveEndpoint();
@@ -175,8 +225,8 @@ private:
         if (source.playback.requested()) { return; }
         source.clearPlaybackError();
         source.playback.request();
-        if (source.port <= 0 || source.port > 65535) {
-            source.playbackError = "Port must be between 1 and 65535";
+        if (const char* error = source.applyStartupEdits()) {
+            source.playbackError = error;
             return;
         }
         try {
@@ -274,25 +324,28 @@ private:
         if (playRequested) { SmGui::BeginDisabled(); }
 
         const bool headless = core::args["server"].b();
-        const ImGuiInputTextFlags endpointFlags = headless ? ImGuiInputTextFlags_EnterReturnsTrue : 0;
         char host[sizeof _this->ip];
         std::memcpy(host, _this->ip, sizeof host);
         int port = _this->port;
-        SmGui::ForceSync();
-        const bool hostChanged = SmGui::InputText(CONCAT("##_ip_select_", _this->name), host, sizeof host, endpointFlags);
+        const bool hostChanged = SmGui::InputTextOnPlay(_this->hostId().c_str(), host, sizeof host, _this->startupEdits);
         SmGui::SameLine();
         SmGui::FillWidth();
-        SmGui::ForceSync();
-        const bool portChanged = SmGui::InputInt(CONCAT("##_port_select_", _this->name), &port, 0, 0, endpointFlags);
-        if ((hostChanged || portChanged) && !playRequested && (std::strcmp(host, _this->ip) != 0 || port != _this->port)) {
+        const bool portChanged = SmGui::InputIntOnPlay(_this->portId().c_str(), &port, 0, 0, _this->startupEdits);
+        if ((hostChanged || portChanged) && !playRequested && (!hostChanged || validHost(host)) && (!portChanged || validPort(port)) &&
+            (std::strcmp(host, _this->ip) != 0 || port != _this->port)) {
             std::snprintf(_this->ip, sizeof _this->ip, "%s", host);
             _this->port = port;
             _this->saveEndpoint();
         }
-        if (headless && !playRequested) { SmGui::Text("Press Enter to apply host or port."); }
         bool rawIq = _this->rawIq;
-        if (SmGui::Checkbox(CONCAT("Raw IQ (no greeting)##_rtltcp_", _this->name), &rawIq)) {
+        if (SmGui::CheckboxOnPlay(_this->rawIqId().c_str(), &rawIq, _this->startupEdits)) {
             _this->setRawIq(rawIq);
+        }
+        if (!headless && !playRequested) {
+            if (const char* error = _this->applyStartupEdits(true)) {
+                _this->clearPlaybackError();
+                _this->playbackError = error;
+            }
         }
 
         SmGui::FillWidth();
@@ -403,6 +456,7 @@ private:
     char ip[1024] = "localhost";
     int port = 1234;
     bool rawIq = false;
+    SmGui::StartupEdits startupEdits;
     int srId = 0;
     int directSamplingId = 0;
     int ppm = 0;

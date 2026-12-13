@@ -64,11 +64,22 @@ namespace server {
         m_changed.notify_one();
     }
 
-    uint64_t Session::play(double frequency) {
+    static constexpr size_t maxPendingMenuActions = 16;
+
+    uint64_t Session::play(double frequency, std::vector<Client::MenuAction> startupEdits) {
         uint64_t generation;
         {
             std::lock_guard lock(m_mutex);
+            if (m_retired || m_menuActions.size() + startupEdits.size() > maxPendingMenuActions) { return 0; }
             generation = m_playback.generation + 1;
+            // Publish the edits and the Play request together. The worker
+            // must see the whole batch before it can consider sending START.
+            for (auto& action : startupEdits) {
+                action.startupRun = generation;
+                action.syncRequired = true;
+                m_menuActions.push_back(std::move(action));
+                ++m_syncMenuActions;
+            }
             m_playback = {generation, frequency, true};
             ++m_revision;
         }
@@ -110,12 +121,12 @@ namespace server {
     bool Session::queueMenuAction(Client::MenuAction action) {
         {
             std::lock_guard lock(m_mutex);
-            constexpr size_t maxPending = 16;
-            if (m_retired) { return false; }
+            if (m_retired || (m_playback.requested && action.id == SERVER_SOURCE_SELECTOR_ID)) { return false; }
             // Repeated changes to one control collapse into the latest value
             // when nothing else was queued in between. Presses are events and
             // always keep their own entry.
-            if (!m_menuActions.empty() && !action.event && !m_menuActions.back().event
+            if (!m_menuActions.empty() && !action.startupSource && !m_menuActions.back().startupSource &&
+                !action.event && !m_menuActions.back().event
                 && m_menuActions.back().id == action.id) {
                 auto& queued = m_menuActions.back();
                 if (action.syncRequired && !queued.syncRequired) { ++m_syncMenuActions; }
@@ -123,7 +134,7 @@ namespace server {
                 queued.value = std::move(action.value);
             }
             else {
-                if (m_menuActions.size() >= maxPending) { return false; }
+                if (m_menuActions.size() >= maxPendingMenuActions) { return false; }
                 const bool sync = action.syncRequired;
                 m_menuActions.push_back(std::move(action));
                 if (sync) { ++m_syncMenuActions; }
@@ -178,6 +189,7 @@ namespace server {
         int startedSourceId = -1;
         bool refreshMenu = false;
         bool menuActionInFlight = false;
+        std::optional<Client::MenuAction> startupInFlight;
         uint64_t firstIqBaseline = 0;
         Clock::time_point firstIqDeadline{};
         Clock::time_point nextStats{};
@@ -186,6 +198,7 @@ namespace server {
         // A failed run ends playback and keeps the connection, so the
         // operator can press Play again without reconnecting.
         const auto failRun = [&](std::string reason) {
+            const int sourceId = streamStarted ? startedSourceId : peer.remoteSourceId();
             streamStarted = false;
             acknowledged.reset();
             m_startedRun = 0;
@@ -195,7 +208,7 @@ namespace server {
             if (!m_retired && m_playback.requested && m_playback.generation == activeRun) {
                 m_playback.requested = false;
                 ++m_revision;
-                m_playbackFailure.publish({activeRun, startedSourceId, std::move(reason)});
+                m_playbackFailure.publish({activeRun, sourceId, std::move(reason)});
             }
         };
 
@@ -245,9 +258,19 @@ namespace server {
             // before the TUNE and START meant for whatever it selects.
             if (peer.takeMenuInvalidation()) { refreshMenu = true; }
             if (auto reply = menuAck.take()) {
-                if (!peer.applyMenu(reply->data())) { throw std::runtime_error("Invalid remote menu from the SDRIAK server"); }
+                bool accepted = false;
+                if (!peer.applyMenu(reply->data(), startupInFlight ? &*startupInFlight : nullptr, &accepted)) {
+                    throw std::runtime_error("Invalid remote menu from the SDRIAK server");
+                }
                 if (menuActionInFlight) { --m_syncMenuActions; }
                 menuActionInFlight = false;
+                if (auto startup = std::exchange(startupInFlight, std::nullopt); startup && !accepted) {
+                    if (!startup->startupRun) { m_droppedMenuAction.publish(std::move(startup->id)); }
+                    else if (startup->startupRun == activeRun && request.requested) {
+                        failRun("The server did not accept a startup setting. Review the source settings before pressing Play again");
+                        continue;
+                    }
+                }
             }
             bool menuIdle = !menuAck.waiter;
             if (menuIdle) {
@@ -255,6 +278,9 @@ namespace server {
                 bool queueEmpty;
                 {
                     std::lock_guard lock(m_mutex);
+                    // This pass must use the same Play or Stop request as the
+                    // queue, including startup edits added since the snapshot.
+                    if (m_playback.generation != activeRun) { continue; }
                     if (!m_menuActions.empty()) {
                         action = std::move(m_menuActions.front());
                         m_menuActions.pop_front();
@@ -262,10 +288,19 @@ namespace server {
                     queueEmpty = m_menuActions.empty();
                 }
                 menuIdle = !action && queueEmpty;
+                if (action && action->startupRun && (!request.requested || action->startupRun != activeRun)) {
+                    --m_syncMenuActions;
+                    continue;
+                }
                 // A change queued against an older menu is dropped when the
                 // menu received since no longer has its control.
-                if (action && !peer.menuHasControl(action->id)) {
+                if (action && (!peer.menuHasControl(action->id) ||
+                    (action->startupSource && action->startupSource != peer.remoteSourceId()))) {
                     if (action->syncRequired) { --m_syncMenuActions; }
+                    if (action->startupRun) {
+                        failRun("The remote source changed before its startup settings could be applied");
+                        continue;
+                    }
                     m_droppedMenuAction.publish(std::move(action->id));
                     action.reset();
                     menuIdle = queueEmpty;
@@ -278,7 +313,16 @@ namespace server {
                         acknowledged.reset();
                     }
                     menuActionInFlight = action->syncRequired;
+                    if (action->startupSource) { startupInFlight = *action; }
                     auto waiter = peer.sendMenuAction(std::move(*action));
+                    if (!waiter && startupInFlight) {
+                        auto startup = std::exchange(startupInFlight, std::nullopt);
+                        --m_syncMenuActions;
+                        menuActionInFlight = false;
+                        if (startup->startupRun) { failRun("Could not send startup settings to the SDRIAK server"); }
+                        else { m_droppedMenuAction.publish(std::move(startup->id)); }
+                        continue;
+                    }
                     if (menuActionInFlight) { menuAck.set(std::move(waiter)); }
                     menuIdle = queueEmpty && !menuActionInFlight;
                 }

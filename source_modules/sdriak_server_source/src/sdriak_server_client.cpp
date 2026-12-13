@@ -125,12 +125,36 @@ namespace server {
         close();
     }
 
-    std::optional<Client::MenuAction> Client::drawMenu(bool waitingForSync) {
+    std::optional<Client::MenuAction> Client::drawMenu(bool waitingForSync, bool sourceSelectionLocked, bool startupLocked) {
         MenuAction action{};
         if (!waitingForSync) { pendingMenu.tryTake(displayedMenu); }
-        displayedMenu.draw(action.id, action.value, action.syncRequired, waitingForSync, &action.event);
+        displayedMenu.draw(action.id, action.value, action.syncRequired, waitingForSync, &action.event,
+                           sourceSelectionLocked ? SERVER_SOURCE_SELECTOR_ID : nullptr, startupEdits, startupLocked);
         if (action.id.empty()) { return std::nullopt; }
         return action;
+    }
+
+    static int menuSource(const SmGui::DrawList& menu) {
+        const auto& elements = menu.elements;
+        for (size_t i = 0; i + 2 < elements.size(); ++i) {
+            if (elements[i].type == SmGui::DRAW_LIST_ELEM_TYPE_DRAW_STEP && elements[i].step == SmGui::DRAW_STEP_COMBO &&
+                elements[i + 1].str == SERVER_SOURCE_SELECTOR_ID) {
+                return elements[i + 2].i;
+            }
+        }
+        return -1;
+    }
+
+    std::string Client::collectStartupEdits(std::vector<MenuAction>& actions, bool readyOnly) {
+        if (startupEdits.empty()) { return {}; }
+        pendingMenu.tryTake(displayedMenu);
+        std::vector<SmGui::StartupChange> changes;
+        if (auto error = startupEdits.collect(displayedMenu, changes, readyOnly); !error.empty()) { return error; }
+        const int source = menuSource(displayedMenu);
+        for (auto& change : changes) {
+            actions.push_back({std::move(change.id), std::move(change.value), true, false, source});
+        }
+        return {};
     }
 
     std::shared_ptr<PacketWaiter> Client::sendMenuAction(MenuAction action) {
@@ -157,7 +181,7 @@ namespace server {
         return nullptr;
     }
 
-    bool Client::applyMenu(const std::vector<uint8_t>& payload) {
+    bool Client::applyMenu(const std::vector<uint8_t>& payload, const MenuAction* startup, bool* accepted) {
         SmGui::DrawList updated;
         if (updated.load(const_cast<uint8_t*>(payload.data()), static_cast<int>(payload.size())) < 0) { return false; }
         const auto& elements = updated.elements;
@@ -182,11 +206,18 @@ namespace server {
                 break;
             }
         }
-        for (size_t i = 0; i + 2 < elements.size(); ++i) {
-            if (elements[i].type == SmGui::DRAW_LIST_ELEM_TYPE_DRAW_STEP && elements[i].step == SmGui::DRAW_STEP_COMBO &&
-                elements[i + 1].str == SERVER_SOURCE_SELECTOR_ID) {
-                selectedRemoteSource = elements[i + 2].i;
-                break;
+        const int source = menuSource(updated);
+        if (source >= 0) { selectedRemoteSource = source; }
+        if (startup && accepted) {
+            const auto* value = updated.startupValue(startup->id);
+            *accepted = false;
+            if (startup->startupSource == source && value && value->type == startup->value.type) {
+                switch (value->type) {
+                case SmGui::DRAW_LIST_ELEM_TYPE_INT: *accepted = value->i == startup->value.i; break;
+                case SmGui::DRAW_LIST_ELEM_TYPE_BOOL: *accepted = value->b == startup->value.b; break;
+                case SmGui::DRAW_LIST_ELEM_TYPE_STRING: *accepted = value->str == startup->value.str; break;
+                default: break;
+                }
             }
         }
         pendingMenu.publish(std::move(updated));

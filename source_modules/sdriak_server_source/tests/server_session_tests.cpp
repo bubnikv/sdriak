@@ -1,6 +1,8 @@
 #include "sdriak_server_session.h"
 #include "test_support.h"
 
+#include <imgui/imgui_internal.h>
+
 #include <algorithm>
 #include <cstring>
 #include <optional>
@@ -92,9 +94,21 @@ namespace {
             }
         }
 
-        void menuReply(Command cmd, std::optional<int> sourceId = std::nullopt) {
+        void menuReply(Command cmd, std::optional<int> sourceId = std::nullopt,
+                       const char* host = "old.example", int port = 1234) {
             SmGui::DrawList menu;
             pushFixtureControls(menu);
+            menu.pushStep(SmGui::DRAW_STEP_INPUT_TEXT, true, true);
+            menu.pushString("Startup host");
+            menu.pushString(host);
+            menu.pushInt(128);
+            menu.pushInt(0);
+            menu.pushStep(SmGui::DRAW_STEP_INPUT_INT, true, true);
+            menu.pushString("Startup port");
+            menu.pushInt(port);
+            menu.pushInt(0);
+            menu.pushInt(0);
+            menu.pushInt(0);
             if (sourceId) {
                 menu.pushStep(SmGui::DRAW_STEP_COMBO, true);
                 menu.pushString(SERVER_SOURCE_SELECTOR_ID);
@@ -540,16 +554,18 @@ namespace {
         };
         expect(session.queueMenuAction(action("##held", 1)), "the first menu action was rejected");
         peer.expectCommand(COMMAND_UI_ACTION);
-        expect(session.queueMenuAction(action("##sdrpp_server_src_sel", 2)), "the source selection was rejected");
+        expect(session.queueMenuAction(action(SERVER_SOURCE_SELECTOR_ID, 1)), "the source selection was rejected");
 
         const auto run = session.play(7100000.0);
+        expect(!session.queueMenuAction(action(SERVER_SOURCE_SELECTOR_ID, 0)),
+               "the source selector accepted a change during startup");
         peer.expectTune(7100000.0);
         peer.ack(COMMAND_SET_FREQUENCY);
         peer.expectQuiet();
 
         peer.ack(COMMAND_UI_ACTION);
         const auto selection = peer.expectCommand(COMMAND_UI_ACTION);
-        const std::string id = "##sdrpp_server_src_sel";
+        const std::string id = SERVER_SOURCE_SELECTOR_ID;
         expect(std::search(selection.begin(), selection.end(), id.begin(), id.end()) != selection.end(),
                "the queued source selection was not sent next");
         peer.expectTune(7100000.0);
@@ -560,6 +576,14 @@ namespace {
         peer.ack(COMMAND_UI_ACTION);
         peer.expectCommand(COMMAND_START);
         peer.expectCommand(COMMAND_GET_UI);
+        expect(!session.queueMenuAction(action(SERVER_SOURCE_SELECTOR_ID, 0)),
+               "the source selector accepted a change after START");
+
+        session.stop();
+        expect(session.queueMenuAction(action(SERVER_SOURCE_SELECTOR_ID, 0)), "Stop did not unlock the source selector");
+        peer.expectCommand(COMMAND_STOP);
+        peer.ack(COMMAND_GET_UI);
+        peer.expectCommand(COMMAND_UI_ACTION);
     }
 
     // Changes made while a resync is pending wait in order. Consecutive
@@ -692,9 +716,238 @@ namespace {
         expect(action.id == "##host" && action.value.str == "loopback.example" && action.syncRequired,
                "typing during a pending resync lost the committed endpoint");
     }
+
+    void testStartupDraftWhileFocused(int step) {
+        std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+        auto& io = ImGui::GetIO();
+        io.DisplaySize = {640, 480};
+        io.IniFilename = nullptr;
+        io.Fonts->Build();
+        SmGui::init(false);
+
+        SmGui::DrawList original;
+        original.pushStep(SmGui::DRAW_STEP_INPUT_TEXT, true, true);
+        original.pushString("Host");
+        original.pushString("");
+        original.pushInt(128);
+        original.pushInt(0);
+        original.pushStep(SmGui::DRAW_STEP_INPUT_INT, true, true);
+        original.pushString("Port");
+        original.pushInt(1234);
+        original.pushInt(step);
+        original.pushInt(10 * step);
+        original.pushInt(0);
+        const int size = original.getSize();
+        std::vector<uint8_t> bytes(size);
+        expect(original.store(bytes.data(), size) == size, "could not encode the startup fields");
+        SmGui::DrawList menu;
+        expect(menu.load(bytes.data(), size) == size, "could not decode the startup fields");
+
+        SmGui::StartupEdits drafts;
+        const auto frame = [&](std::optional<int> focus = {}, bool locked = false) {
+            std::string id;
+            SmGui::DrawListElem value{};
+            bool sync = false;
+            ImGui::NewFrame();
+            ImGui::Begin("Startup settings");
+            if (locked) { ImGui::ClearActiveID(); }
+            if (focus) { ImGui::SetKeyboardFocusHere(*focus); }
+            menu.draw(id, value, sync, true, nullptr, nullptr, drafts, locked);
+            ImGui::End();
+            ImGui::Render();
+            expect(id.empty(), "editing a startup field sent an immediate action");
+        };
+
+        frame(0);
+        frame();
+        io.AddInputCharactersUTF8("new.example");
+        frame();
+        frame(1);
+        frame();
+        io.AddInputCharactersUTF8("-23.4+5*/abc");
+        frame();
+        expect(ImGui::IsAnyItemActive(), "the port field lost focus before Play");
+
+        std::vector<SmGui::StartupChange> changes;
+        expect(drafts.collect(menu, changes).empty() && changes.size() == 2,
+               "Play did not collect both startup drafts");
+        expect(changes[0].id == "Host" && changes[0].value.str == "new.example" &&
+               changes[1].id == "Port" && changes[1].value.i == 2345,
+               "Play did not collect the startup values in menu order with digits only in the numeric field");
+
+        expect(drafts.collect(menu, changes, true).empty() && changes.size() == 1 && changes[0].id == "Host",
+               "focus loss did not make just the host ready to send");
+        drafts.markSubmitted("Host");
+        expect(drafts.collect(menu, changes, true).empty() && changes.empty(),
+               "the host was ready to resend while its reply was pending");
+        menu.elements[2].str = "new.example";
+
+        io.AddKeyEvent(ImGuiKey_Escape, true);
+        frame();
+        expect(drafts.collect(menu, changes).empty() && changes.empty(),
+               "Escape submitted the reverted port or replayed the acknowledged host");
+        io.AddKeyEvent(ImGuiKey_Escape, false);
+        frame();
+
+        frame(0);
+        frame();
+        io.AddInputCharactersUTF8(".extra");
+        frame();
+        io.AddKeyEvent(ImGuiKey_Escape, true);
+        frame();
+        expect(drafts.collect(menu, changes).empty() && changes.empty(),
+               "Escape submitted the reverted host");
+        io.AddKeyEvent(ImGuiKey_Escape, false);
+        frame();
+
+        frame(1);
+        frame();
+        io.AddInputCharactersUTF8("3456");
+        frame();
+        frame(0);
+        frame();
+        expect(drafts.collect(menu, changes, true).empty() && changes.size() == 1 &&
+               changes[0].id == "Port" && changes[0].value.i == 3456,
+               "focus loss did not make the changed whole number ready to send");
+
+        drafts.markSubmitted();
+        frame(1);
+        frame();
+        io.AddInputCharactersUTF8("4567");
+        frame();
+        frame({}, true);
+        expect(drafts.collect(menu, changes, true).empty() && changes.empty(),
+               "locking the startup menu made the focused field ready to resend");
+        expect(drafts.collect(menu, changes).empty() && changes.size() == 1 && changes[0].value.i == 4567,
+               "locking the startup menu lost the last value for Play");
+    }
+
+    void testStartupEditsBeforeStart(bool accept) {
+        Fixture fixture;
+        auto output = std::make_shared<Session::Stream>(8192);
+        Owner owner{Session::open("127.0.0.1", fixture.port, false, std::nullopt, output)};
+        auto peer = fixture.accept();
+        peer.greet();
+        auto& session = *owner.session;
+        expect(waitFor([&] { return session.client() != nullptr; }), "startup test handshake was not published");
+
+        Client::MenuAction host{};
+        host.id = "Startup host";
+        host.value.type = SmGui::DRAW_LIST_ELEM_TYPE_STRING;
+        host.value.str = "new.example";
+        host.startupSource = 0;
+        Client::MenuAction port{};
+        port.id = "Startup port";
+        port.value.type = SmGui::DRAW_LIST_ELEM_TYPE_INT;
+        port.value.i = 2345;
+        port.startupSource = 0;
+        const auto run = session.play(7100000.0, {host, port});
+        expect(run != 0, "the startup batch could not be queued");
+
+        const auto expectActionAndTune = [&](const std::string& id) {
+            const auto payload = peer.expectCommand(COMMAND_UI_ACTION);
+            expect(!payload.empty() && payload.front() && std::search(payload.begin(), payload.end(), id.begin(), id.end()) != payload.end(),
+                   "Play sent the wrong startup field or failed to request a reply");
+            peer.expectTune(7100000.0);
+            peer.ack(COMMAND_SET_FREQUENCY);
+            peer.expectQuiet();
+        };
+        expectActionAndTune(host.id);
+        peer.menuReply(COMMAND_UI_ACTION, 0, "new.example");
+        expectActionAndTune(port.id);
+        peer.menuReply(COMMAND_UI_ACTION, 0, "new.example", accept ? 2345 : 1234);
+        if (accept) {
+            peer.expectCommand(COMMAND_START);
+            peer.expectCommand(COMMAND_GET_UI);
+        }
+        else {
+            peer.expectCommand(COMMAND_GET_UI);
+            peer.menuReply(COMMAND_GET_UI, 0, "new.example");
+            Session::PlaybackFailure failure;
+            expect(waitFor([&] { return session.takePlaybackFailure(failure); }) && failure.playbackId == run,
+                   "the server rejected a startup field without failing Play");
+            peer.expectQuiet();
+        }
+    }
+
+    void testRejectedStartupBlurEdit() {
+        Fixture fixture;
+        auto output = std::make_shared<Session::Stream>(8192);
+        Owner owner{Session::open("127.0.0.1", fixture.port, false, std::nullopt, output)};
+        auto peer = fixture.accept();
+        peer.greet();
+        auto& session = *owner.session;
+        expect(waitFor([&] { return session.client() != nullptr; }), "startup test handshake was not published");
+
+        Client::MenuAction action{};
+        action.id = "Startup port";
+        action.value.type = SmGui::DRAW_LIST_ELEM_TYPE_INT;
+        action.value.i = 70000;
+        action.startupSource = 0;
+        action.syncRequired = true;
+        expect(session.queueMenuAction(std::move(action)), "could not queue the blur edit");
+        peer.expectCommand(COMMAND_UI_ACTION);
+        peer.menuReply(COMMAND_UI_ACTION, 0);
+        std::string rejected;
+        expect(waitFor([&] { return session.takeDroppedMenuAction(rejected); }) && rejected == "Startup port",
+               "the session did not report the rejected blur edit");
+        peer.expectQuiet();
+    }
+
+    void testRemoteSourceComboClosesOnPlay() {
+        Fixture fixture;
+        auto output = std::make_shared<Session::Stream>(8192);
+        Owner owner{Session::open("127.0.0.1", fixture.port, false, std::nullopt, output)};
+        auto peer = fixture.accept();
+        peer.greet();
+        expect(waitFor([&] { return owner.session->client() != nullptr; }), "no client for the remote selector test");
+        auto& client = *owner.session->client();
+
+        std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+        auto& io = ImGui::GetIO();
+        io.DisplaySize = {640, 480};
+        io.IniFilename = nullptr;
+        unsigned char* pixels;
+        int width, height;
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+        SmGui::init(false);
+
+        const auto frame = [&](bool locked, bool open) {
+            io.DeltaTime = 1.0f / 60;
+            ImGui::NewFrame();
+            ImGui::SetNextWindowSize({300, 240});
+            ImGui::Begin("Remote");
+            const ImGuiID popup = ImHashStr("##ComboPopup", 0, ImGui::GetID(SERVER_SOURCE_SELECTOR_ID));
+            if (open) { ImGui::OpenPopupEx(popup); }
+            const auto action = client.drawMenu(false, locked);
+            const bool isOpen = ImGui::IsPopupOpen(popup, ImGuiPopupFlags_None);
+            ImGui::End();
+            ImGui::Render();
+            expect(!action, "drawing the source selector emitted a selection");
+            return isOpen;
+        };
+
+        frame(false, false);
+        expect(frame(false, true), "could not open the remote source combo while stopped");
+        expect(!frame(true, false), "locking the source selector left the popup open");
+        expect(frame(false, true), "unlocking the source selector did not restore the popup");
+    }
 }
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--startup-draft") {
+        return test_support::run("Startup draft", [] {
+            testStartupDraftWhileFocused(0);
+            testStartupDraftWhileFocused(1000);
+        });
+    }
+    if (argc == 2 && std::string(argv[1]) == "--startup-ordering") {
+        return test_support::run("Startup ordering", [] {
+            testStartupEditsBeforeStart(true);
+            testStartupEditsBeforeStart(false);
+            testRejectedStartupBlurEdit();
+        });
+    }
     return test_support::run("SDRIAK Server session", [] {
         testPlayback();
         testRecoverableSourceFailure();
@@ -707,5 +960,11 @@ int main() {
         testDisabledWidgetIgnoresDiff();
         testDisabledDiffIsReported();
         testEndpointDraftWhileSyncing();
+        testStartupDraftWhileFocused(0);
+        testStartupDraftWhileFocused(1000);
+        testStartupEditsBeforeStart(true);
+        testStartupEditsBeforeStart(false);
+        testRejectedStartupBlurEdit();
+        testRemoteSourceComboClosesOnPlay();
     });
 }

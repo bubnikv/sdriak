@@ -29,6 +29,7 @@ private:
 	struct LogOutput {
 		bool enabled = false;
 		char filename[2048]{};
+		std::string committedFilename;
 		uint64_t request = 0;
 	};
 	LogOutput gpxOutput, ptuOutput;

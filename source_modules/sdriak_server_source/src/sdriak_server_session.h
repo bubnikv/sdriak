@@ -39,7 +39,7 @@ namespace server {
         // False while a command reply is overdue on a link that is still up.
         bool serverResponding() const { return m_serverResponding.load(); }
 
-        uint64_t play(double frequency);
+        uint64_t play(double frequency, std::vector<Client::MenuAction> startupEdits = {});
         void stop();
         void tune(double frequency);
         bool receivedFirstIq(uint64_t generation) const { return generation && m_startedRun == generation; }
@@ -48,7 +48,7 @@ namespace server {
         int bufferPercent() const { return m_bufferPercent.load(); }
         bool remoteMenuBusy() const { return m_syncMenuActions.load() > 0; }
         // Queues a menu change behind any pending one. False when the queue
-        // is full or the session has retired.
+        // is full, the session has retired, or Play has locked the source selector.
         bool queueMenuAction(Client::MenuAction action);
         // The ID of the latest change dropped because its control left the menu.
         bool takeDroppedMenuAction(std::string& id) { return m_droppedMenuAction.tryTake(id); }

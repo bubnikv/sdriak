@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <optional>
 
 // printf-style format checking for the *F formatting functions.
 // MSVC has no equivalent attribute for plain variadics; expands to nothing there.
@@ -66,6 +67,7 @@ namespace SmGui {
         DrawListElemType type;
         DrawStep step;
         bool forceSync;
+        bool applyOnPlay = false;
         // Exactly one scalar payload is live per element, selected by `type`.
         // They are mutually exclusive, so overlay them in a union to avoid
         // carrying all four in every element. `str` stays a separate member:
@@ -99,9 +101,48 @@ namespace SmGui {
 
     std::string ImStrToString(const char* imstr);
 
+    class DrawList;
+
+    struct StartupChange {
+        std::string id;
+        DrawListElem value;
+    };
+
+    // Text drafts survive keyboard focus and incoming menu snapshots. A draft
+    // can be submitted when editing ends, and Play flushes any still pending.
+    class StartupEdits {
+    public:
+        void inputText(const char* label, const char* current, size_t capacity);
+        void inputInt(const char* label, int current, int step, int stepFast);
+        void checkbox(const char* label, bool current);
+        std::string text(const char* label, const char* current) const;
+        std::optional<int> integer(const char* label, int current) const;
+        bool checked(const char* label, bool current) const;
+        bool has(const char* label) const { return drafts.find(label) != drafts.end(); }
+        bool empty() const { return drafts.empty(); }
+        bool ready(const char* label) const;
+        void markSubmitted(const std::string& label);
+        void markSubmitted();
+        void discard(const char* label) { drafts.erase(label); }
+        std::string collect(const DrawList& menu, std::vector<StartupChange>& changes, bool readyOnly = false);
+        void clear() { drafts.clear(); editStarts.clear(); }
+
+    private:
+        struct Draft {
+            std::string value;
+            bool ready = false;
+        };
+        void record(const char* label, const std::string& value, const std::string& current, bool ready = false);
+        void observeTextEdit(const char* label, const std::string& before, const char* after,
+                             const std::string& current, bool changed);
+        std::map<std::string, Draft, std::less<>> drafts;
+        std::map<std::string, std::string, std::less<>> editStarts;
+    };
+
     class DrawList {
     public:
         void pushStep(DrawStep step, bool forceSync);
+        void pushStep(DrawStep step, bool forceSync, bool applyOnPlay);
         void pushBool(bool b);
         void pushInt(int i);
         void pushFloat(float f);
@@ -112,6 +153,12 @@ namespace SmGui {
         // with no value of its own that must not be merged with another.
         void draw(std::string& diffId, DrawListElem& diffValue, bool& syncRequired, bool waitingForSync = false,
                   bool* diffIsEvent = nullptr);
+        // The client may lock a combo before receiving the server's next menu.
+        void draw(std::string& diffId, DrawListElem& diffValue, bool& syncRequired, bool waitingForSync,
+                  bool* diffIsEvent, const char* disabledCombo);
+        void draw(std::string& diffId, DrawListElem& diffValue, bool& syncRequired, bool waitingForSync,
+                  bool* diffIsEvent, const char* disabledCombo, StartupEdits& edits, bool startupLocked);
+        const DrawListElem* startupValue(const std::string& id) const;
         
         static int loadItem(DrawListElem& elem, uint8_t* data, int len);
         int load(void* data, int len);
@@ -123,6 +170,10 @@ namespace SmGui {
         bool validate();
 
         std::vector<DrawListElem> elements;
+
+    private:
+        void drawImpl(std::string& diffId, DrawListElem& diffValue, bool& syncRequired, bool waitingForSync,
+                      bool* diffIsEvent, const char* disabledCombo, StartupEdits* edits, bool startupLocked);
     };
 
     // Rec/Play functions
@@ -162,6 +213,9 @@ namespace SmGui {
     bool Checkbox(const char *label, bool *v);
     bool SliderFloat(const char *label, float *v, float v_min, float v_max, FormatString format = FMT_STR_FLOAT_THREE_DECIMAL, ImGuiSliderFlags flags = 0);
     bool InputText(const char *label, char *buf, size_t buf_size, ImGuiInputTextFlags flags = 0);
+    bool InputTextOnPlay(const char* label, char* value, size_t capacity, StartupEdits& edits);
+    bool InputIntOnPlay(const char* label, int* value, int step, int stepFast, StartupEdits& edits);
+    bool CheckboxOnPlay(const char* label, bool* value, StartupEdits& edits);
     // Plain forms: the string is displayed verbatim. Dynamic / untrusted
     // strings (device labels, network-sourced names, error text) go here,
     // so a '%' in them is never interpreted.

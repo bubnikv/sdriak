@@ -380,6 +380,7 @@ private:
     }
 
     void loadSettings() {
+        startupEdits.clear();
         settings = {};
         knownCaps = false;
         if (receivers.empty()) { return; }
@@ -423,6 +424,19 @@ private:
     void start() {
         ensureListed();
         if (!enabled || !playback.request()) { return; }
+        startupError.clear();
+        const auto rateId = customRateId();
+        if (startupEdits.has(rateId.c_str())) {
+            const auto rate = startupEdits.integer(rateId.c_str(), settings.sampleRate);
+            if (!rate || !validCustomRate(*rate)) {
+                startupError = "Enter a valid custom sample rate before pressing Play";
+                return;
+            }
+            settings.sampleRate = *rate;
+            saveSettings();
+            core::setInputSampleRate(outputRate(settings));
+            startupEdits.clear();
+        }
 #ifdef __ANDROID__
         openDeadline = sources::PlaybackRequest::Clock::now() + std::chrono::seconds(30);
         openGeneration = -1;
@@ -686,6 +700,11 @@ private:
         return mirisdr_source::rateRange(ifHz, oneConverter(), settings.transfer, settings.format, settings.bypass);
     }
 
+    bool validCustomRate(int rate) const {
+        const auto limits = customRateRange();
+        return rate > 0 && rate <= maxRate && (limits.empty() || (rate >= limits.lo && rate <= limits.hi));
+    }
+
     bool switchTuner(int tuner) {
         mirisdr_stream_config_t previous{};
         if (mirisdr_get_stream(device, &previous, nullptr) < 0) { return false; }
@@ -859,7 +878,7 @@ private:
         std::string error;
         if (playback.starting()) {
             status.clear();
-            error = startReceiver();
+            error = startupError.empty() ? startReceiver() : std::exchange(startupError, {});
         }
         else if (streamFault) { error = "Could not restore the MiriSDR stream after switching tuner"; }
         else if (finished.load()) {
@@ -888,6 +907,13 @@ private:
     }
 
     std::string label(const char* item) const { return std::string(item) + "##mirisdr_" + name; }
+
+    std::string customRateId() const {
+        auto id = label("Custom sample rate (S/s)");
+        // A remote draft belongs to the receiver whose rate was edited.
+        if (!receivers.empty()) { id += '_' + receivers[deviceId].key(); }
+        return id;
+    }
 
     bool toggleBit(const char* item, int& mask, int bit) {
         bool selected = (mask & bit) != 0;
@@ -1038,6 +1064,7 @@ private:
             int preset = customRate ? 0 : settings.sampleRate;
             SmGui::ForceSync();
             if (choose(label("Sample rate"), preset, sdrplayRateChoices)) {
+                startupEdits.clear();
                 customRate = preset == 0;
                 if (preset) { settings.sampleRate = preset; }
                 changed = true;
@@ -1046,12 +1073,9 @@ private:
             if (customRate) {
                 const auto limits = customRateRange();
                 int rate = settings.sampleRate;
-                if (SmGui::InputInt(label("Custom sample rate (S/s)").c_str(), &rate, 1000, 100000,
-                        ImGuiInputTextFlags_EnterReturnsTrue)) {
-                    // An empty range leaves the rate as typed; the library takes it
-                    // to the nearest it can do, and the status says so.
-                    settings.sampleRate = limits.empty()
-                        ? rate : std::clamp(rate, static_cast<int>(limits.lo), static_cast<int>(limits.hi));
+                if (SmGui::InputIntOnPlay(customRateId().c_str(), &rate, 1000, 100000, startupEdits)
+                    && validCustomRate(rate)) {
+                    settings.sampleRate = rate;
                     changed = true;
                 }
                 if (limits.empty()) {
@@ -1072,6 +1096,7 @@ private:
         }
         else {
             SmGui::Text(("Sample rate " + std::to_string(outputRate(settings)) + " S/s").c_str());
+            startupEdits.clear();
         }
         if (settings.ifMode == CustomIf) {
             changed |= choose(label("IF"), settings.ifHz, ifChoices);
@@ -1083,6 +1108,18 @@ private:
         changed |= SmGui::Checkbox(label("Swap I/Q").c_str(), &settings.swapIq);
         changed |= SmGui::Checkbox(label("Restore receiver ROM on stop").c_str(), &settings.romOnClose);
         if (busy) { SmGui::EndDisabled(); }
+        if (!busy && customRate && settings.ifMode <= SdrplayZeroIf && !startupEdits.empty()) {
+            const auto rateId = customRateId();
+            if (startupEdits.ready(rateId.c_str())) {
+                const auto rate = startupEdits.integer(rateId.c_str(), settings.sampleRate);
+                if (rate && validCustomRate(*rate)) {
+                    changed |= settings.sampleRate != *rate;
+                    settings.sampleRate = *rate;
+                    startupEdits.discard(rateId.c_str());
+                }
+                else { startupEdits.markSubmitted(rateId); }
+            }
+        }
 
         if (settings.ifMode == SdrplayZeroIf) {
             // The library fits sub-1.536 MHz requests to its narrowest zero-IF filter.
@@ -1127,6 +1164,8 @@ private:
     bool enabled = true;
     bool menuChanged = false;
     bool customRate = true;
+    SmGui::StartupEdits startupEdits;
+    std::string startupError;
     bool streamFault = false;
     SourceManager::SourceHandler handler{};
     sources::PlaybackRequest playback;

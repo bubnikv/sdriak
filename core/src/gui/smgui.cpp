@@ -3,9 +3,11 @@
 #include <gui/widgets/stepped_slider.h>
 #include <gui/gui.h>
 #include <algorithm>
+#include <charconv>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <utility>
 
 namespace SmGui {
@@ -86,7 +88,205 @@ namespace SmGui {
     #define SET_DIFF_DOUBLE(id, db) diffId = id; diffValue.type = DRAW_LIST_ELEM_TYPE_DOUBLE; diffValue.d = db; syncRequired = elem.forceSync;
     #define SET_DIFF_STRING(id, st) diffId = id; diffValue.type = DRAW_LIST_ELEM_TYPE_STRING; diffValue.str = st; syncRequired = elem.forceSync;
 
+    std::string StartupEdits::text(const char* label, const char* current) const {
+        const auto draft = drafts.find(label);
+        return draft == drafts.end() ? std::string(current) : draft->second.value;
+    }
+
+    std::optional<int> StartupEdits::integer(const char* label, int current) const {
+        const auto draft = drafts.find(label);
+        if (draft == drafts.end()) { return current; }
+        const auto& text = draft->second.value;
+        int value = 0;
+        const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
+        if (result.ec != std::errc{} || result.ptr != text.data() + text.size() || value < 0) { return std::nullopt; }
+        return value;
+    }
+
+    bool StartupEdits::checked(const char* label, bool current) const {
+        const auto draft = drafts.find(label);
+        return draft == drafts.end() ? current : draft->second.value == "1";
+    }
+
+    bool StartupEdits::ready(const char* label) const {
+        const auto draft = drafts.find(label);
+        return draft != drafts.end() && draft->second.ready;
+    }
+
+    void StartupEdits::markSubmitted(const std::string& label) {
+        const auto draft = drafts.find(label);
+        if (draft != drafts.end()) { draft->second.ready = false; }
+    }
+
+    void StartupEdits::markSubmitted() {
+        for (auto& entry : drafts) { entry.second.ready = false; }
+    }
+
+    void StartupEdits::record(const char* label, const std::string& value, const std::string& current, bool ready) {
+        if (value == current) { drafts.erase(label); }
+        else { drafts.insert_or_assign(label, Draft{value, ready}); }
+    }
+
+    void StartupEdits::observeTextEdit(const char* label, const std::string& before, const char* after,
+                                      const std::string& current, bool changed) {
+        if (ImGui::IsItemActivated()) {
+            editStarts.insert_or_assign(label, before);
+            // The operator can reopen a field before its blur edit was sent.
+            const auto draft = drafts.find(label);
+            if (draft != drafts.end()) { draft->second.ready = false; }
+        }
+        if (changed) { record(label, after, current); }
+        if (ImGui::IsItemDeactivated()) {
+            const auto start = editStarts.find(label);
+            // Escape can report deactivation after edit, even when it
+            // restores the value that was visible at the start of this edit.
+            const bool enabled = !(ImGui::GetItemFlags() & ImGuiItemFlags_Disabled);
+            if (enabled && ImGui::IsItemDeactivatedAfterEdit() && (start == editStarts.end() || start->second != after)) {
+                record(label, after, current, true);
+            }
+            if (start != editStarts.end()) { editStarts.erase(start); }
+        }
+    }
+
+    void StartupEdits::inputText(const char* label, const char* current, size_t capacity) {
+        char buffer[4096];
+        capacity = std::clamp<size_t>(capacity, 1, sizeof(buffer));
+        const auto draft = text(label, current);
+        std::snprintf(buffer, capacity, "%s", draft.c_str());
+        const bool changed = ImGui::InputText(label, buffer, capacity);
+        observeTextEdit(label, draft, buffer, current, changed);
+    }
+
+    void StartupEdits::inputInt(const char* label, int current, int step, int stepFast) {
+        const std::string original = std::to_string(current);
+        const auto draft = text(label, original.c_str());
+        char buffer[32];
+        std::snprintf(buffer, sizeof(buffer), "%s", draft.c_str());
+        // Keep ImGui's normalization of full-width digits and reject the
+        // punctuation that CharsDecimal also allows.
+        constexpr auto flags = ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_AutoSelectAll |
+                               ImGuiInputTextFlags_CallbackCharFilter;
+        const auto digitsOnly = [](ImGuiInputTextCallbackData* data) -> int {
+            return data->EventChar < '0' || data->EventChar > '9';
+        };
+        if (!step) {
+            const bool changed = ImGui::InputText(label, buffer, sizeof(buffer), flags, digitsOnly);
+            observeTextEdit(label, draft, buffer, original, changed);
+            return;
+        }
+
+        ImGui::BeginGroup();
+        ImGui::PushID(label);
+        const float button = ImGui::GetFrameHeight();
+        const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
+        ImGui::SetNextItemWidth(std::max(1.0f, ImGui::CalcItemWidth() - 2 * (button + gap)));
+        const bool changed = ImGui::InputText("##value", buffer, sizeof(buffer), flags, digitsOnly);
+        observeTextEdit(label, draft, buffer, original, changed);
+        ImGui::PushItemFlag(ImGuiItemFlags_ButtonRepeat, true);
+        ImGui::SameLine(0, gap);
+        const bool decrease = ImGui::Button("-", ImVec2(button, button));
+        ImGui::SameLine(0, gap);
+        const bool increase = ImGui::Button("+", ImVec2(button, button));
+        ImGui::PopItemFlag();
+        if (decrease || increase) {
+            const int amount = ImGui::GetIO().KeyCtrl && stepFast ? stepFast : step;
+            const int64_t value = integer(label, current).value_or(current);
+            const auto next = std::clamp<int64_t>(value + (increase ? int64_t(amount) : -int64_t(amount)),
+                                                 0, std::numeric_limits<int>::max());
+            record(label, std::to_string(next), original, true);
+        }
+        ImGui::PopID();
+        const char* end = ImGui::FindRenderedTextEnd(label);
+        if (end != label) {
+            ImGui::SameLine(0, gap);
+            ImGui::TextUnformatted(label, end);
+        }
+        ImGui::EndGroup();
+    }
+
+    void StartupEdits::checkbox(const char* label, bool current) {
+        bool value = checked(label, current);
+        if (ImGui::Checkbox(label, &value)) { record(label, value ? "1" : "0", current ? "1" : "0", true); }
+    }
+
+    static bool isStartupStep(const DrawListElem& elem) {
+        return elem.type == DRAW_LIST_ELEM_TYPE_DRAW_STEP && elem.applyOnPlay &&
+               (elem.step == DRAW_STEP_INPUT_TEXT || elem.step == DRAW_STEP_INPUT_INT || elem.step == DRAW_STEP_CHECKBOX);
+    }
+
+    const DrawListElem* DrawList::startupValue(const std::string& id) const {
+        for (size_t i = 0; i + 2 < elements.size(); ++i) {
+            if (isStartupStep(elements[i]) && elements[i + 1].str == id) { return &elements[i + 2]; }
+        }
+        return nullptr;
+    }
+
+    std::string StartupEdits::collect(const DrawList& menu, std::vector<StartupChange>& changes, bool readyOnly) {
+        changes.clear();
+        if (drafts.empty()) { return {}; }
+        if (!readyOnly) {
+            bool removed = false;
+            for (auto draft = drafts.begin(); draft != drafts.end();) {
+                if (menu.startupValue(draft->first)) { ++draft; }
+                else { draft = drafts.erase(draft); removed = true; }
+            }
+            if (removed) { return "A startup field changed on the server. Review the source settings before pressing Play again"; }
+        }
+
+        // The menu order matters for settings tied to an earlier control,
+        // such as Raw IQ for the endpoint entered above it.
+        for (size_t i = 0; i + 2 < menu.elements.size(); ++i) {
+            if (!isStartupStep(menu.elements[i])) { continue; }
+            const std::string& id = menu.elements[i + 1].str;
+            const auto draft = drafts.find(id);
+            if (draft == drafts.end()) { continue; }
+            const auto& current = menu.elements[i + 2];
+            DrawListElem value{};
+            value.type = current.type;
+            bool unchanged;
+            if (current.type == DRAW_LIST_ELEM_TYPE_INT) {
+                const auto parsed = integer(id.c_str(), current.i);
+                if (!parsed) {
+                    if (readyOnly) { break; }
+                    return "Enter a whole number in the startup field before pressing Play";
+                }
+                value.i = *parsed;
+                unchanged = value.i == current.i;
+            }
+            else if (current.type == DRAW_LIST_ELEM_TYPE_BOOL) {
+                value.b = checked(id.c_str(), current.b);
+                unchanged = value.b == current.b;
+            }
+            else {
+                value.str = draft->second.value;
+                unchanged = value.str == current.str;
+            }
+            if (unchanged) { drafts.erase(draft); continue; }
+            // A dependent setting must wait for earlier drafts, including
+            // ones still being edited or awaiting acknowledgement.
+            if (readyOnly && !draft->second.ready) { break; }
+            changes.push_back({id, std::move(value)});
+            if (readyOnly) { break; }
+        }
+        return {};
+    }
+
     void DrawList::draw(std::string& diffId, DrawListElem& diffValue, bool& syncRequired, bool waitingForSync, bool* diffIsEvent) {
+        draw(diffId, diffValue, syncRequired, waitingForSync, diffIsEvent, nullptr);
+    }
+
+    void DrawList::draw(std::string& diffId, DrawListElem& diffValue, bool& syncRequired, bool waitingForSync,
+                        bool* diffIsEvent, const char* disabledCombo) {
+        drawImpl(diffId, diffValue, syncRequired, waitingForSync, diffIsEvent, disabledCombo, nullptr, false);
+    }
+
+    void DrawList::draw(std::string& diffId, DrawListElem& diffValue, bool& syncRequired, bool waitingForSync,
+                        bool* diffIsEvent, const char* disabledCombo, StartupEdits& edits, bool startupLocked) {
+        drawImpl(diffId, diffValue, syncRequired, waitingForSync, diffIsEvent, disabledCombo, &edits, startupLocked);
+    }
+
+    void DrawList::drawImpl(std::string& diffId, DrawListElem& diffValue, bool& syncRequired, bool waitingForSync,
+                            bool* diffIsEvent, const char* disabledCombo, StartupEdits* edits, bool startupLocked) {
         int elemCount = elements.size();
         nextItemFillWidth = false;
 
@@ -96,7 +296,9 @@ namespace SmGui {
             if (elem.type != DRAW_LIST_ELEM_TYPE_DRAW_STEP) { continue; }
 
             bool disable = false;
-            if (waitingForSync) {
+            const bool draft = edits && isStartupStep(elem);
+            if (draft) { disable = startupLocked; }
+            else if (waitingForSync) {
                 switch (elem.step) {
                 case DRAW_STEP_INPUT_TEXT:
                     disable = !(elements[i+3].i & ImGuiInputTextFlags_EnterReturnsTrue);
@@ -117,6 +319,15 @@ namespace SmGui {
                     break;
                 default:
                     break;
+                }
+            }
+            if (disabledCombo && elem.step == DRAW_STEP_COMBO && elements[i].str == disabledCombo) {
+                disable = true;
+                // Match BeginCombo's popup ID so a combo already open when
+                // Play was pressed closes along with the local lock.
+                const ImGuiID popup = ImHashStr("##ComboPopup", 0, ImGui::GetID(disabledCombo));
+                if (ImGui::IsPopupOpen(popup, ImGuiPopupFlags_None)) {
+                    ImGui::ClosePopupToLevel(ImGui::GetCurrentContext()->BeginPopupStack.Size, true);
                 }
             }
             if (disable) { ImGui::BeginDisabled(); }
@@ -171,7 +382,8 @@ namespace SmGui {
                 i += 6;
             }
             else if (elem.step == DRAW_STEP_INPUT_INT) {
-                if (InputInt(elements[i].str.c_str(), &elements[i+1].i, elements[i+2].i, elements[i+3].i, elements[i+4].i)) {
+                if (draft) { edits->inputInt(elements[i].str.c_str(), elements[i+1].i, elements[i+2].i, elements[i+3].i); }
+                else if (InputInt(elements[i].str.c_str(), &elements[i+1].i, elements[i+2].i, elements[i+3].i, elements[i+4].i)) {
                     SET_DIFF_INT(elements[i].str, elements[i+1].i);
                 }
                 i += 5;
@@ -189,7 +401,8 @@ namespace SmGui {
                 i += 6;
             }
             else if (elem.step == DRAW_STEP_CHECKBOX) {
-                if (Checkbox(elements[i].str.c_str(), &elements[i+1].b)) {
+                if (draft) { edits->checkbox(elements[i].str.c_str(), elements[i+1].b); }
+                else if (Checkbox(elements[i].str.c_str(), &elements[i+1].b)) {
                     SET_DIFF_BOOL(elements[i].str, elements[i+1].b);
                 }
                 i += 2;
@@ -208,10 +421,13 @@ namespace SmGui {
                 // buf_size, not just within the backing buffer.
                 char tmpBuf[4096];
                 int bufSize = std::clamp<int>(elements[i+2].i, 1, (int)sizeof(tmpBuf));
-                snprintf(tmpBuf, bufSize, "%s", elements[i+1].str.c_str());
-                if (InputText(elements[i].str.c_str(), tmpBuf, bufSize, elements[i+3].i)) {
-                    elements[i+1].str = tmpBuf;
-                    SET_DIFF_STRING(elements[i].str, tmpBuf);
+                if (draft) { edits->inputText(elements[i].str.c_str(), elements[i+1].str.c_str(), bufSize); }
+                else {
+                    snprintf(tmpBuf, bufSize, "%s", elements[i+1].str.c_str());
+                    if (InputText(elements[i].str.c_str(), tmpBuf, bufSize, elements[i+3].i)) {
+                        elements[i+1].str = tmpBuf;
+                        SET_DIFF_STRING(elements[i].str, tmpBuf);
+                    }
                 }
                 i += 4;
             }
@@ -277,10 +493,15 @@ namespace SmGui {
 
     // Drawlist stuff
     void DrawList::pushStep(DrawStep step, bool forceSync) {
+        pushStep(step, forceSync, false);
+    }
+
+    void DrawList::pushStep(DrawStep step, bool forceSync, bool applyOnPlay) {
         DrawListElem elem;
         elem.type = DRAW_LIST_ELEM_TYPE_DRAW_STEP;
         elem.step = step;
         elem.forceSync = forceSync;
+        elem.applyOnPlay = applyOnPlay;
         elements.push_back(elem);
     }
 
@@ -332,7 +553,9 @@ namespace SmGui {
         // let a truncated, network-supplied drawlist read past the buffer.
         if (elem.type == DRAW_LIST_ELEM_TYPE_DRAW_STEP && len >= 3) {
             elem.step = (DrawStep)data[i++];
-            elem.forceSync = data[i++];
+            const uint8_t flags = data[i++];
+            elem.forceSync = (flags & 1) != 0;
+            elem.applyOnPlay = (flags & 2) != 0;
         }
         else if (elem.type == DRAW_LIST_ELEM_TYPE_BOOL && len >= 2) {
             elem.b = data[i++];
@@ -403,7 +626,8 @@ namespace SmGui {
         // Check type and save data accordingly            
         if (elem.type == DRAW_LIST_ELEM_TYPE_DRAW_STEP && len >= 2) {
             buf[i++] = elem.step;
-            buf[i++] = elem.forceSync;
+            // Legacy readers see a nonzero byte and request a normal sync.
+            buf[i++] = (elem.forceSync ? 1 : 0) | (elem.applyOnPlay ? 2 : 0);
         }
         else if (elem.type == DRAW_LIST_ELEM_TYPE_BOOL && len >= 1) {
             buf[i++] = elem.b;
@@ -715,11 +939,11 @@ namespace SmGui {
         return false;
     }
 
-    bool InputInt(const char *label, int *v, int step, int step_fast, ImGuiInputTextFlags flags) {
+    static bool inputInt(const char *label, int *v, int step, int step_fast, ImGuiInputTextFlags flags, bool applyOnPlay) {
         nextItemFillWidth = false;
         if (!serverMode) { return ImGui::InputInt(label, v, step, step_fast, flags); }
         if (rdl) {
-            rdl->pushStep(DRAW_STEP_INPUT_INT, forceSyncForNext);
+            rdl->pushStep(DRAW_STEP_INPUT_INT, forceSyncForNext || applyOnPlay, applyOnPlay);
             rdl->pushString(label);
             rdl->pushInt(*v);
             rdl->pushInt(step);
@@ -731,6 +955,17 @@ namespace SmGui {
             *v = diffValue.i;
             return true;
         }
+        return false;
+    }
+
+    bool InputInt(const char* label, int* value, int step, int stepFast, ImGuiInputTextFlags flags) {
+        return inputInt(label, value, step, stepFast, flags, false);
+    }
+
+    bool InputIntOnPlay(const char* label, int* value, int step, int stepFast, StartupEdits& edits) {
+        if (serverMode) { return inputInt(label, value, step, stepFast, 0, true); }
+        nextItemFillWidth = false;
+        edits.inputInt(label, *value, step, stepFast);
         return false;
     }
 
@@ -774,10 +1009,10 @@ namespace SmGui {
         return false;
     }
     
-    bool Checkbox(const char *label, bool *v) {
+    static bool checkbox(const char *label, bool *v, bool applyOnPlay) {
         if (!serverMode) { return ImGui::Checkbox(label, v); }
         if (rdl) {
-            rdl->pushStep(DRAW_STEP_CHECKBOX, forceSyncForNext);
+            rdl->pushStep(DRAW_STEP_CHECKBOX, forceSyncForNext || applyOnPlay, applyOnPlay);
             rdl->pushString(label);
             rdl->pushBool(*v);
             forceSyncForNext = false;
@@ -786,6 +1021,17 @@ namespace SmGui {
             *v = diffValue.b;
             return true;
         }
+        return false;
+    }
+
+    bool Checkbox(const char* label, bool* value) {
+        return checkbox(label, value, false);
+    }
+
+    bool CheckboxOnPlay(const char* label, bool* value, StartupEdits& edits) {
+        if (serverMode) { return checkbox(label, value, true); }
+        nextItemFillWidth = false;
+        edits.checkbox(label, *value);
         return false;
     }
 
@@ -809,11 +1055,11 @@ namespace SmGui {
         return false;
     }
 
-    bool InputText(const char *label, char *buf, size_t buf_size, ImGuiInputTextFlags flags) {
+    static bool inputText(const char *label, char *buf, size_t buf_size, ImGuiInputTextFlags flags, bool applyOnPlay) {
         nextItemFillWidth = false;
         if (!serverMode) { return ImGui::InputText(label, buf, buf_size, flags); }
         if (rdl) {
-            rdl->pushStep(DRAW_STEP_INPUT_TEXT, forceSyncForNext);
+            rdl->pushStep(DRAW_STEP_INPUT_TEXT, forceSyncForNext || applyOnPlay, applyOnPlay);
             rdl->pushString(label);
             rdl->pushString(buf);
             rdl->pushInt(buf_size);
@@ -826,6 +1072,17 @@ namespace SmGui {
             strcpy(buf, diffValue.str.c_str());
             return true;
         }
+        return false;
+    }
+
+    bool InputText(const char* label, char* buffer, size_t capacity, ImGuiInputTextFlags flags) {
+        return inputText(label, buffer, capacity, flags, false);
+    }
+
+    bool InputTextOnPlay(const char* label, char* value, size_t capacity, StartupEdits& edits) {
+        if (serverMode) { return inputText(label, value, capacity, 0, true); }
+        nextItemFillWidth = false;
+        edits.inputText(label, value, capacity);
         return false;
     }
 

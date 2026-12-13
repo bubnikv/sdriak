@@ -171,11 +171,40 @@ private:
 
         // A pending rate must reach the local graph before new playback.
         if (!applyRemoteState()) { return; }
-        if (!running) { return; }
+        // A blur commit gets an authoritative menu reply. Use that reply as
+        // the baseline for the next edit, including when Play is pressed.
+        if (!playRequest && session->remoteMenuBusy()) { return; }
+        if (!running) {
+            std::vector<server::Client::MenuAction> edits;
+            client->collectStartupEdits(edits, true);
+            if (!edits.empty()) {
+                const std::string id = edits.front().id;
+                menuQueueFull = !session->queueMenuAction(std::move(edits.front()));
+                if (!menuQueueFull) {
+                    droppedMenuAction.clear();
+                    client->markStartupEditSubmitted(id);
+                }
+            }
+            return;
+        }
         const double frequency = freq.load();
-        if (!playRequest) { playRequest = session->play(frequency); }
+        if (!playRequest) {
+            std::vector<server::Client::MenuAction> edits;
+            if (auto error = client->collectStartupEdits(edits); !error.empty()) {
+                gui::mainWindow.reportPlaybackFailure(std::move(error));
+                return;
+            }
+            playRequest = session->play(frequency, std::move(edits));
+            if (!playRequest) {
+                gui::mainWindow.reportPlaybackFailure("The remote menu is busy. Press Play again after its settings have synced");
+                return;
+            }
+            client->markStartupEditsSubmitted();
+            droppedMenuAction.clear();
+        }
         else { session->tune(frequency); }
         if (session->receivedFirstIq(playRequest)) {
+            client->clearStartupEdits();
             playbackFailure.reset();
             gui::mainWindow.confirmPlaybackStarted();
         }
@@ -316,7 +345,7 @@ private:
                 ImGui::PopStyleColor();
             }
             const bool busy = _this->session->remoteMenuBusy();
-            auto action = _this->client->drawMenu(busy);
+            auto action = _this->client->drawMenu(busy, _this->running, _this->playRequest != 0);
             if (action) {
                 _this->droppedMenuAction.clear();
                 _this->menuQueueFull = !_this->session->queueMenuAction(std::move(*action));
