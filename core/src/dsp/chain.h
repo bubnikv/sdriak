@@ -159,6 +159,13 @@ namespace dsp {
             running = false;
         }
 
+        template<typename Func>
+        void forEachEnabledBlock(Func handle) const {
+            for (auto* link : links) {
+                if (states.at(link)) { handle(*link); }
+            }
+        }
+
         stream<T>* out;
 
     private:

@@ -30,6 +30,8 @@ public:
 
     void setInput(dsp::stream<dsp::complex_t>* in);
     void setSampleRate(double sampleRate);
+    // The source is holding new-rate IQ while this call discards old IQ.
+    void setSampleRate(double sampleRate, bool discardQueuedIq);
     inline double getSampleRate() { return _sampleRate / _decimRatio; }
 
     void setBuffering(bool enabled);

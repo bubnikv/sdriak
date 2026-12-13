@@ -12,6 +12,7 @@ namespace core {
     SDRPP_EXPORT CommandArgsParser args;
 
     void setInputSampleRate(double samplerate);
+    void setInputSampleRate(double samplerate, bool discardQueuedIq);
     // The waterfall span a source's server shows, independent of the IQ
     // rate: resets zoom, clears the waterfall history on a change and keeps
     // the VFOs inside. clearDisplaySpan() returns to the effective sample

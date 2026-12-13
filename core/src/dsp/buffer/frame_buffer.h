@@ -57,6 +57,12 @@ namespace dsp::buffer {
             readCur = writeCur;
         }
 
+        // The input worker and upstream writer must be quiescent.
+        void discardUnreadInput() {
+            _in->flush();
+            flush();
+        }
+
         int run() {
             // Wait for data
             int count = _in->read();

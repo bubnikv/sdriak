@@ -119,6 +119,10 @@ void IQFrontEnd::setInput(dsp::stream<dsp::complex_t>* in) {
 }
 
 void IQFrontEnd::setSampleRate(double sampleRate) {
+    setSampleRate(sampleRate, false);
+}
+
+void IQFrontEnd::setSampleRate(double sampleRate, bool discardQueuedIq) {
     // Temp stop the necessary blocks. Everything below this point allocates --
     // the VFOs rebuild resampler banks and filter delay lines, updateFFTPath()
     // rebuilds the window, the FFT buffers and the plan -- so the restart has
@@ -127,9 +131,27 @@ void IQFrontEnd::setSampleRate(double sampleRate) {
     // for the life of the process.
     std::vector<dsp::block*> blocks;
     blocks.reserve(vfos.size() + 1);
-    blocks.push_back(&dcBlock);
+    if (discardQueuedIq) {
+        blocks.push_back(&inBuf);
+        preproc.forEachEnabledBlock([&](auto& block) { blocks.push_back(&block); });
+        blocks.push_back(&split);
+        blocks.push_back(&fftSink);
+    }
+    else {
+        blocks.push_back(&dcBlock);
+    }
     for (auto& [name, vfo] : vfos) { blocks.push_back(vfo); }
     TempStopGroup guard(std::move(blocks));
+
+    if (discardQueuedIq) {
+        inBuf.discardUnreadInput();
+        inBuf.out.flush();
+        preproc.forEachEnabledBlock([](auto& block) { block.out.flush(); });
+        fftIn.flush();
+        for (const auto& [name, input] : vfoStreams) {
+            if (!isVFORouted(name)) { input->flush(); }
+        }
+    }
 
     // Update the samplerate
     _sampleRate = sampleRate;

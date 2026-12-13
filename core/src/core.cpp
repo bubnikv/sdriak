@@ -62,11 +62,15 @@ namespace core {
     }
 
     void setInputSampleRate(double samplerate) {
+        setInputSampleRate(samplerate, false);
+    }
+
+    void setInputSampleRate(double samplerate, bool discardQueuedIq) {
         // Forward this to the server
         if (args["server"].b()) { server::setInputSampleRate(samplerate); return; }
         
         // Update IQ frontend input samplerate and get effective samplerate
-        sigpath::iqFrontEnd.setSampleRate(samplerate);
+        sigpath::iqFrontEnd.setSampleRate(samplerate, discardQueuedIq);
         double effectiveSr  = sigpath::iqFrontEnd.getEffectiveSamplerate();
         
         // Reset zoom. A span set by the source replaces the rate as the
