@@ -11,6 +11,18 @@
 #include <utils/opengl_include_code.h>
 
 namespace backend::common {
+    void configureImGuiIO() {
+        ImGuiIO& io = ImGui::GetIO();
+        io.ConfigWindowsMoveFromTitleBarOnly = true;
+        // No imgui.ini: window layout is not persisted.
+        io.IniFilename = NULL;
+#ifndef SDRPP_ENABLE_DEBUG_MENU
+        // The duplicate-ID error popup is for developers: kept where the debug
+        // menu is compiled in (Debug configurations, CI nightlies), off in releases.
+        io.ConfigDebugHighlightIdConflicts = false;
+#endif
+    }
+
     static float effectiveScale(float detectedContentScale, float userScaleFactor) {
         return std::clamp(detectedContentScale * userScaleFactor, 1.0f, 4.0f);
     }

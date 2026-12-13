@@ -59,7 +59,7 @@ namespace ImGui {
             const float bottom = min.y + static_cast<float>(rowHeight * (start + count));
             const ImVec2 uv0(0, 0.5f / textureRows);
             const ImVec2 uv1(1, (count - 0.5f) / textureRows);
-            window->DrawList->AddImage((void*)(intptr_t)textures[tile], ImVec2(min.x, top),
+            window->DrawList->AddImage((ImTextureID)(intptr_t)textures[tile], ImVec2(min.x, top),
                                        ImVec2(bounds.Max.x, bottom), uv0, uv1);
         }
     }

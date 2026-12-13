@@ -180,10 +180,7 @@ namespace backend {
         // Setup Dear ImGui context
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
-        ImGuiIO& io = ImGui::GetIO();
-        (void)io;
-        io.ConfigWindowsMoveFromTitleBarOnly = true;
-        io.IniFilename = NULL;
+        common::configureImGuiIO();
 
         // Setup Platform/Renderer bindings
         ImGui_ImplGlfw_InitForOpenGL(window, true);
@@ -276,7 +273,7 @@ namespace backend {
 
             glfwGetWindowSize(window, &_winWidth, &_winHeight);
 
-            if (ImGui::IsKeyPressed(GLFW_KEY_F11)) {
+            if (ImGui::IsKeyPressed(ImGuiKey_F11)) {
                 fullScreen = !fullScreen;
                 if (fullScreen) {
                     flog::info("Fullscreen: ON");

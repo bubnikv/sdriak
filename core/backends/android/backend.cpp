@@ -771,13 +771,7 @@ namespace backend {
         // Setup Dear ImGui context
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
-        ImGuiIO& io = ImGui::GetIO();
-        (void)io;
-        io.ConfigWindowsMoveFromTitleBarOnly = true;
-
-        // Disable loading/saving of .ini file from disk.
-        // FIXME: Consider using LoadIniSettingsFromMemory() / SaveIniSettingsToMemory() to save in appropriate location for Android.
-        io.IniFilename = NULL;
+        common::configureImGuiIO();
 
         // Setup Platform/Renderer backends
         ImGui_ImplAndroid_Init(app->window);

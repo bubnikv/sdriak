@@ -13,6 +13,9 @@ namespace backend::common {
         std::string resDir;
     };
 
+    // io settings shared by all backends, applied right after ImGui::CreateContext().
+    void configureImGuiIO();
+
     float configUserScaleFactor();
     void initScaleState(ScaleState& state, const std::string& resDir, float detectedContentScale, float userScaleFactor);
     float setScaleFromConfig(ScaleState& state, float detectedContentScale);

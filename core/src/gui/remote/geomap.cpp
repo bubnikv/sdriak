@@ -18,7 +18,6 @@
  * along with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#define IMGUI_DEFINE_MATH_OPERATORS
 #include <gui/remote/geomap.h>
 #include <gui/remote/earcut.hpp>
 #include <cmath>

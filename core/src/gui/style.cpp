@@ -251,6 +251,14 @@ namespace ImGui {
         FillWidth();
     }
 
+    bool ImageButtonPadded(const char* strId, ImTextureID texture, const ImVec2& size, float padding,
+                           const ImVec4& bgCol, const ImVec4& tintCol) {
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(padding, padding));
+        bool pressed = ImGui::ImageButton(strId, texture, size, ImVec2(0, 0), ImVec2(1, 1), bgCol, tintCol);
+        ImGui::PopStyleVar();
+        return pressed;
+    }
+
     float BeginActionRow() {
         float inset = style::menuButtonInset();
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + inset);

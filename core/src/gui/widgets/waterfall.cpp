@@ -258,7 +258,7 @@ namespace ImGui {
                     // still waiting for reprojection.
                     const ImVec2 uvMin((start - row.left) / row.width, (float(slot) + 0.5f) / textureHeight);
                     const ImVec2 uvMax((end - row.left) / row.width, (float(slot + count) - 0.5f) / textureHeight);
-                    window->DrawList->AddImage((void*)(intptr_t)textureId, min, max, uvMin, uvMax);
+                    window->DrawList->AddImage((ImTextureID)(intptr_t)textureId, min, max, uvMin, uvMax);
                 }
             }
             age += count;

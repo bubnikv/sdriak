@@ -566,7 +566,7 @@ void MainWindow::draw() {
     // whole row reads the same way.
     centerInRow(btnSize.y + 2.0f * toolbarButtonPadding);
     ImGui::PushID(ImGui::GetID("sdrpp_menu_btn"));
-    bool menuClicked = ImGui::ImageButton(icons::MENU, btnSize, ImVec2(0, 0), ImVec2(1, 1), toolbarButtonPadding, ImVec4(0, 0, 0, 0), textCol) || ImGui::IsKeyPressed(ImGuiKey_Menu, false);
+    bool menuClicked = ImGui::ImageButtonPadded("##btn", icons::MENU, btnSize, toolbarButtonPadding, ImVec4(0, 0, 0, 0), textCol) || ImGui::IsKeyPressed(ImGuiKey_Menu, false);
 #ifdef __ANDROID__
     // Hold the hamburger button to ask about exiting the app; a tap keeps
     // toggling the menu. The release after a long press must not toggle.
@@ -597,14 +597,14 @@ void MainWindow::draw() {
     if (playDisabled) { style::beginDisabled(); }
     if (canStop) {
         ImGui::PushID(ImGui::GetID("sdrpp_stop_btn"));
-        if (ImGui::ImageButton(icons::STOP, btnSize, ImVec2(0, 0), ImVec2(1, 1), toolbarButtonPadding, ImVec4(0, 0, 0, 0), textCol) || ImGui::IsKeyPressed(ImGuiKey_End, false)) {
+        if (ImGui::ImageButtonPadded("##btn", icons::STOP, btnSize, toolbarButtonPadding, ImVec4(0, 0, 0, 0), textCol) || ImGui::IsKeyPressed(ImGuiKey_End, false)) {
             setPlayState(false);
         }
         ImGui::PopID();
     }
     else { // TODO: Might need to check if there even is a device
         ImGui::PushID(ImGui::GetID("sdrpp_play_btn"));
-        if (ImGui::ImageButton(icons::PLAY, btnSize, ImVec2(0, 0), ImVec2(1, 1), toolbarButtonPadding, ImVec4(0, 0, 0, 0), textCol) || ImGui::IsKeyPressed(ImGuiKey_End, false)) {
+        if (ImGui::ImageButtonPadded("##btn", icons::PLAY, btnSize, toolbarButtonPadding, ImVec4(0, 0, 0, 0), textCol) || ImGui::IsKeyPressed(ImGuiKey_End, false)) {
             setPlayState(true);
         }
         ImGui::PopID();
@@ -682,7 +682,7 @@ void MainWindow::draw() {
     if (showKeypadButton) {
         ImGui::SetCursorPosY(rowTop);
         ImGui::PushID(ImGui::GetID("sdrpp_freq_keypad_btn"));
-        if (ImGui::ImageButton(icons::KEYPAD, btnSize, ImVec2(0, 0), ImVec2(1, 1), toolbarButtonPadding, ImVec4(0, 0, 0, 0), textCol)) {
+        if (ImGui::ImageButtonPadded("##btn", icons::KEYPAD, btnSize, toolbarButtonPadding, ImVec4(0, 0, 0, 0), textCol)) {
             gui::freqSelect.openKeypad();
         }
         ImGui::PopID();
@@ -692,7 +692,7 @@ void MainWindow::draw() {
     ImGui::SetCursorPosY(rowTop);
     if (tuningMode == tuner::TUNER_MODE_CENTER) {
         ImGui::PushID(ImGui::GetID("sdrpp_ena_st_btn"));
-        if (ImGui::ImageButton(icons::CENTER_TUNING, btnSize, ImVec2(0, 0), ImVec2(1, 1), toolbarButtonPadding, ImVec4(0, 0, 0, 0), textCol)) {
+        if (ImGui::ImageButtonPadded("##btn", icons::CENTER_TUNING, btnSize, toolbarButtonPadding, ImVec4(0, 0, 0, 0), textCol)) {
             tuningMode = tuner::TUNER_MODE_NORMAL;
             gui::waterfall.VFOMoveSingleClick = false;
             core::configManager.edit().set("centerTuning", false);
@@ -701,7 +701,7 @@ void MainWindow::draw() {
     }
     else { // TODO: Might need to check if there even is a device
         ImGui::PushID(ImGui::GetID("sdrpp_dis_st_btn"));
-        if (ImGui::ImageButton(icons::NORMAL_TUNING, btnSize, ImVec2(0, 0), ImVec2(1, 1), toolbarButtonPadding, ImVec4(0, 0, 0, 0), textCol)) {
+        if (ImGui::ImageButtonPadded("##btn", icons::NORMAL_TUNING, btnSize, toolbarButtonPadding, ImVec4(0, 0, 0, 0), textCol)) {
             tuningMode = tuner::TUNER_MODE_CENTER;
             gui::waterfall.VFOMoveSingleClick = true;
             tuner::tune(tuner::TUNER_MODE_CENTER, gui::waterfall.selectedVFO, gui::freqSelect.frequency);
@@ -740,7 +740,7 @@ void MainWindow::draw() {
     // only happened to look centred at uiScale 1.
     ImGui::SetCursorPosX(ImGui::GetWindowSize().x - logoRightInset - logoSize);
     centerInRow(logoSize);
-    if (ImGui::ImageButton(icons::LOGO, ImVec2(logoSize, logoSize), ImVec2(0, 0), ImVec2(1, 1), 0)) {
+    if (ImGui::ImageButtonPadded("##sdrpp_logo_btn", icons::LOGO, ImVec2(logoSize, logoSize), 0.0f)) {
         showCredits = true;
     }
 
@@ -1211,7 +1211,7 @@ void MainWindow::drawWaterfallControls(ImGui::WaterfallVFO* vfo, const ImVec4& t
     bool zoomSliderChanged = ImGui::VSliderFloat("##_7_", wfSliderSize, &bw, 1.0, 0.0, "");
     // Applies to the last submitted item: keeps wheel events over the slider
     // from scrolling the child window under it.
-    ImGui::SetItemUsingMouseWheel();
+    ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
     if (zoomSliderChanged && serverZoomActive) {
         double span = serverZoom.slider(bw);
         SpectrumProvider* provider = sigpath::iqFrontEnd.spectrumProvider();
@@ -1241,7 +1241,7 @@ void MainWindow::drawWaterfallControls(ImGui::WaterfallVFO* vfo, const ImVec4& t
     ImGui::TextUnformatted("Range");
     centerFor(sliderW);
     bool rangeSliderChanged = ImGui::VSliderFloat("##_8_", wfSliderSize, &wfRange, WaterfallAutoRange::RANGE_MIN, WaterfallAutoRange::RANGE_MAX, "");
-    ImGui::SetItemUsingMouseWheel();
+    ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
     if (rangeSliderChanged) {
         fftMax = fftMin + wfRange;
         persistLevels();
@@ -1260,7 +1260,7 @@ void MainWindow::drawWaterfallControls(ImGui::WaterfallVFO* vfo, const ImVec4& t
         ImGui::TextUnformatted("Ref");
         centerFor(sliderW);
         bool refSliderChanged = ImGui::VSliderFloat("##_9_", wfSliderSize, &wfRef, WaterfallAutoRange::REF_MIN, WaterfallAutoRange::REF_MAX, "");
-        ImGui::SetItemUsingMouseWheel();
+        ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
         if (refSliderChanged) {
             float range = fftMax - fftMin; // keep the user's Range, slide the window
             fftMin = wfRef;

@@ -119,4 +119,8 @@ namespace ImGui {
     // Shift the cursor for an inset action-button row and return the row
     // width, e.g. for a BeginTable holding a split button group.
     float BeginActionRow();
+    // ImageButton framed by `padding` pixels on every side instead of
+    // style.FramePadding.
+    bool ImageButtonPadded(const char* strId, ImTextureID texture, const ImVec2& size, float padding,
+                           const ImVec4& bgCol = ImVec4(0, 0, 0, 0), const ImVec4& tintCol = ImVec4(1, 1, 1, 1));
 }

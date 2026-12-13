@@ -265,7 +265,7 @@ void SinkManager::showVolumeSlider(std::string name, std::string prefix, float w
         float dummy = 0.0f;
         style::beginDisabled();
         ImGui::PushID(ImGui::GetID(("sdrpp_unmute_btn_" + name).c_str()));
-        ImGui::ImageButton(icons::MUTED, ImVec2(height, height), ImVec2(0, 0), ImVec2(1, 1), btnBorder, ImVec4(0, 0, 0, 0), ImGui::GetStyleColorVec4(ImGuiCol_Text));
+        ImGui::ImageButtonPadded("##btn", icons::MUTED, ImVec2(height, height), btnBorder, ImVec4(0, 0, 0, 0), ImGui::GetStyleColorVec4(ImGuiCol_Text));
         ImGui::PopID();
         ImGui::SameLine();
         ImGui::SetNextItemWidth(std::max(width - btnFootprint - sliderOffset, minSliderWidth));
@@ -280,7 +280,7 @@ void SinkManager::showVolumeSlider(std::string name, std::string prefix, float w
 
     if (stream->volumeAjust.getMuted()) {
         ImGui::PushID(ImGui::GetID(("sdrpp_unmute_btn_" + name).c_str()));
-        if (ImGui::ImageButton(icons::MUTED, ImVec2(height, height), ImVec2(0, 0), ImVec2(1, 1), btnBorder, ImVec4(0, 0, 0, 0), ImGui::GetStyleColorVec4(ImGuiCol_Text))) {
+        if (ImGui::ImageButtonPadded("##btn", icons::MUTED, ImVec2(height, height), btnBorder, ImVec4(0, 0, 0, 0), ImGui::GetStyleColorVec4(ImGuiCol_Text))) {
             stream->volumeAjust.setMuted(false);
             saveStreamConfig(name);
         }
@@ -288,7 +288,7 @@ void SinkManager::showVolumeSlider(std::string name, std::string prefix, float w
     }
     else {
         ImGui::PushID(ImGui::GetID(("sdrpp_mute_btn_" + name).c_str()));
-        if (ImGui::ImageButton(icons::UNMUTED, ImVec2(height, height), ImVec2(0, 0), ImVec2(1, 1), btnBorder, ImVec4(0, 0, 0, 0), ImGui::GetStyleColorVec4(ImGuiCol_Text))) {
+        if (ImGui::ImageButtonPadded("##btn", icons::UNMUTED, ImVec2(height, height), btnBorder, ImVec4(0, 0, 0, 0), ImGui::GetStyleColorVec4(ImGuiCol_Text))) {
             stream->volumeAjust.setMuted(true);
             saveStreamConfig(name);
         }

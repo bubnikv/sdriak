@@ -11,9 +11,6 @@
 #include <android_backend.h>
 #endif
 
-#ifndef IMGUI_DEFINE_MATH_OPERATORS
-#define IMGUI_DEFINE_MATH_OPERATORS
-#endif
 #include <imgui/imgui_internal.h>
 
 static bool isInArea(ImVec2 val, ImVec2 min, ImVec2 max) {
@@ -326,11 +323,11 @@ void FrequencySelect::draw() {
         }
 
         if (isInArea(mousePos, digitTopMins[firstDigit], digitBottomMaxs[11])) {
-            bool shortcutKey = io.ConfigMacOSXBehaviors ? (io.KeyMods == ImGuiKeyModFlags_Super) : (io.KeyMods == ImGuiKeyModFlags_Ctrl);
-            bool ctrlOnly = (io.KeyMods == ImGuiKeyModFlags_Ctrl);
-            bool shiftOnly = (io.KeyMods == ImGuiKeyModFlags_Shift);
-            bool copy  = ((shortcutKey && ImGui::IsKeyPressed(ImGuiKey_C)) || (ctrlOnly  && ImGui::IsKeyPressed(ImGuiKey_Insert)));
-            bool paste = ((shortcutKey && ImGui::IsKeyPressed(ImGuiKey_V)) || (shiftOnly && ImGui::IsKeyPressed(ImGuiKey_Insert)));
+            // ImGuiMod_Ctrl is Cmd on macOS: io.AddKeyEvent() swaps the two there.
+            bool ctrlOnly = (io.KeyMods == ImGuiMod_Ctrl);
+            bool shiftOnly = (io.KeyMods == ImGuiMod_Shift);
+            bool copy  = ((ctrlOnly && ImGui::IsKeyPressed(ImGuiKey_C)) || (ctrlOnly  && ImGui::IsKeyPressed(ImGuiKey_Insert)));
+            bool paste = ((ctrlOnly && ImGui::IsKeyPressed(ImGuiKey_V)) || (shiftOnly && ImGui::IsKeyPressed(ImGuiKey_Insert)));
             if (copy) {
                 // Convert the freqency to a string
                 std::string freqStr = hrfreq::toString(frequency);
