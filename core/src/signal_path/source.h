@@ -37,6 +37,10 @@ public:
     void registerSource(std::string name, SourceHandler* handler);
     struct ServerUpdate {
         std::string playbackError;
+        // Sends capable clients a menu invalidation, and each one costs a
+        // full menu round trip. The tick runs every 100 ms, so report only
+        // discrete state changes, never values that change while streaming
+        // such as rates, counters or buffer levels.
         bool menuChanged = false;
     };
 
@@ -52,7 +56,7 @@ public:
     // False means pending GUI input needs to be processed before applying it.
     bool reportCenterFrequency(double hardwareFrequency);
     void setTuningOffset(double offset);
-    // Converter offset: display frequency = hardware frequency + offset.
+    // Converter offset: hardware frequency = display frequency + offset.
     double getTuningOffset() const { return tuneOffset; }
     double getRadioFrequency() const { return currentFreq.load() + tuneOffset; }
     void setTuningMode(TuningMode mode);
