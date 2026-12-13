@@ -20,7 +20,11 @@ namespace server {
     inline constexpr uint32_t SERVER_PROTOCOL_CAP_AUTH = 1u << 1;
     inline constexpr uint32_t SERVER_PROTOCOL_CAP_SOURCE_ERROR = 1u << 2;
     inline constexpr uint32_t SERVER_PROTOCOL_CAP_MENU_INVALIDATION = 1u << 3;
+    // Both peers must advertise this bit. START carries a nonzero uint64_t
+    // playback ID, echoed in source errors that leave the connection open.
+    inline constexpr uint32_t SERVER_PROTOCOL_CAP_RECOVERABLE_SOURCE_ERROR = 1u << 4;
     inline constexpr int SERVER_SOURCE_ERROR_MAX_BYTES = 512;
+    inline constexpr char SERVER_SOURCE_SELECTOR_ID[] = "##sdrpp_server_src_sel";
     inline constexpr int SERVER_PROTOCOL_FORK_ID_SIZE = 32;
     inline constexpr char SERVER_PROTOCOL_FORK_ID[] = "sdriak";
     inline constexpr int SERVER_AUTH_CHALLENGE_SIZE = 32;
@@ -79,7 +83,9 @@ namespace server {
         ERROR_PROTOCOL_MISMATCH,
         ERROR_AUTH_REQUIRED,
         ERROR_AUTH_FAILED,
-        // Optional diagnostic bytes follow the code for peers with CAP_SOURCE_ERROR.
+        // A recoverable error carries the START playback ID after the code,
+        // followed by the diagnostic. Legacy errors carry only the optional
+        // diagnostic for peers with CAP_SOURCE_ERROR and end the connection.
         ERROR_UPSTREAM_SOURCE_FAILED
     };
     

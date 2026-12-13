@@ -22,8 +22,55 @@
 #include <chrono>
 
 namespace server {
+    // The generation prefix is internal to the server DSP pipeline. The
+    // network sender removes it before encoding a baseband packet.
+    class ServerSampleCompressor : public dsp::compression::SampleStreamCompressor {
+    public:
+        static constexpr int PREFIX_SIZE = sizeof(uint64_t);
+
+        ~ServerSampleCompressor() override {
+            if (_block_init) { stop(); }
+        }
+
+        void init(dsp::stream<dsp::complex_t>* input, dsp::compression::PCMType type) {
+            _pcmType = type;
+            out.setBufferSize(STREAM_BUFFER_SIZE * sizeof(dsp::complex_t) + 8 + PREFIX_SIZE);
+            dsp::Processor<dsp::complex_t, uint8_t>::init(input);
+        }
+
+        void setInputRevision(uint64_t revision) {
+            std::lock_guard lock(ctrlMtx);
+            if (revision <= inputRevision) { return; }
+            TempStop guard(this);
+            _in->flush();
+            inputRevision = revision;
+        }
+
+        void selectInput(dsp::stream<dsp::complex_t>* input, uint64_t revision) {
+            std::lock_guard lock(ctrlMtx);
+            TempStop guard(this);
+            setInput(input);
+            _in->flush();
+            inputRevision = std::max(inputRevision, revision);
+        }
+
+        int run() override {
+            const int count = _in->read();
+            if (count < 0) { return -1; }
+            if (!count) { _in->flush(); return 0; }
+            memcpy(out.writeBuf, &inputRevision, PREFIX_SIZE);
+            const int bytes = process(count, _pcmType, _in->readBuf, out.writeBuf + PREFIX_SIZE);
+            _in->flush();
+            if (bytes && !out.swap(PREFIX_SIZE + bytes)) { return -1; }
+            return count;
+        }
+
+    private:
+        uint64_t inputRevision = 1;
+    };
+
     dsp::stream<dsp::complex_t> dummyInput;
-    dsp::compression::SampleStreamCompressor comp;
+    ServerSampleCompressor comp;
     dsp::sink::Handler<uint8_t> hnd;
 
     // Baseband TX buffer. Only ever touched by the single DSP/baseband thread,
@@ -45,15 +92,23 @@ namespace server {
     std::atomic<bool> compression{false};
 
     // Cached server-side state pushed to the client, guarded by its own leaf
-    // mutex (never held while taking another lock). setInputSampleRate() and
-    // setTuningLimits() only record here — they are called from source-module
-    // code both while the render path already holds controlMtx and from
-    // module worker threads, so they must not touch controlMtx themselves.
+    // mutex (never held while taking another lock). Source modules can update
+    // it on their workers or while controlMtx is already held.
     // flushPushedStateLocked() sends dirty state to the client, and the
     // greeting re-sends it all, so a later client still gets current values.
     std::mutex pushedStateMtx;
     double sampleRate = 1000000.0;
     std::atomic<uint64_t> sampleRateRevision{1};
+    struct SampleRateState {
+        double rate;
+        uint64_t revision;
+    };
+
+    static SampleRateState currentSampleRate() {
+        std::lock_guard lock(pushedStateMtx);
+        return {sampleRate, sampleRateRevision.load()};
+    }
+
     bool tuningLimitEnabled = false;
     double tuningLimitMin = 0.0;
     double tuningLimitMax = 0.0;
@@ -101,6 +156,7 @@ namespace server {
         std::atomic<bool> sendingIq{false};
         std::mutex streamSendMtx;
         std::atomic<uint64_t> sentRateRevision{0};
+        uint64_t playbackId = 0; // Guarded by controlMtx.
         SteadyClock::time_point connectedAt = SteadyClock::now();
         uint32_t heartbeatSeq = 0;
         bool heartbeatAwaitingAck = false;
@@ -150,50 +206,50 @@ namespace server {
             return sendPacket(PACKET_TYPE_ERROR, 1);
         }
 
-        void sendSourceError(const std::string& reason) {
+        bool sendSourceError(const std::string& reason) {
+            // Finish any IQ packet already being sent before reporting the
+            // failure. The caller has cleared sendingIq.
+            std::lock_guard lock(streamSendMtx);
             s_pkt_data[0] = ERROR_UPSTREAM_SOURCE_FAILED;
-            const auto size = (peerCapabilities.load() & SERVER_PROTOCOL_CAP_SOURCE_ERROR)
+            int offset = 1;
+            if (playbackId) {
+                memcpy(s_pkt_data + offset, &playbackId, sizeof(playbackId));
+                offset += sizeof(playbackId);
+            }
+            const auto size = (playbackId || (peerCapabilities.load() & SERVER_PROTOCOL_CAP_SOURCE_ERROR))
                 ? std::min(reason.size(), size_t(SERVER_SOURCE_ERROR_MAX_BYTES)) : 0;
-            memcpy(s_pkt_data + 1, reason.data(), size);
-            sendPacket(PACKET_TYPE_ERROR, 1 + static_cast<int>(size));
+            memcpy(s_pkt_data + offset, reason.data(), size);
+            return sendPacket(PACKET_TYPE_ERROR, offset + static_cast<int>(size));
         }
 
-        // The rate packet has its own buffer because both the control path
-        // and the DSP sender can announce it. streamSendMtx keeps a rate
-        // packet from interleaving with an IQ packet on the wire. The
-        // announcement follows the latest recorded rate at send time, not the
-        // rate the IQ was produced at, so IQ still in the DSP pipeline at the
-        // old rate can follow a new announcement.
-        bool sendSampleRateLocked() {
-            if (sentRateRevision.load() == sampleRateRevision.load()) { return true; }
-            uint64_t revision;
-            double rate;
-            {
-                std::lock_guard lock(pushedStateMtx);
-                revision = sampleRateRevision;
-                rate = sampleRate;
-            }
+        bool sendSampleRateLocked(SampleRateState state) {
+            if (sentRateRevision.load() == state.revision) { return true; }
             std::array<uint8_t, sizeof(PacketHeader) + sizeof(CommandHeader) + sizeof(double)> packet;
             const PacketHeader header{PACKET_TYPE_COMMAND, static_cast<uint32_t>(packet.size())};
             const CommandHeader command{COMMAND_SET_SAMPLERATE};
             memcpy(packet.data(), &header, sizeof(header));
             memcpy(packet.data() + sizeof(header), &command, sizeof(command));
-            memcpy(packet.data() + sizeof(header) + sizeof(command), &rate, sizeof(rate));
+            memcpy(packet.data() + sizeof(header) + sizeof(command), &state.rate, sizeof(state.rate));
             if (!conn->write(static_cast<int>(packet.size()), packet.data())) { return false; }
-            sentRateRevision = revision;
+            sentRateRevision = state.revision;
             return true;
         }
 
         void pushSampleRate() {
             if (sentRateRevision.load() == sampleRateRevision.load()) { return; }
             std::lock_guard lock(streamSendMtx);
-            if (!sendSampleRateLocked()) { protocolRejected = true; }
+            if (!sendSampleRateLocked(currentSampleRate())) { protocolRejected = true; }
         }
 
-        void sendBaseband(int size, uint8_t* data) {
+        void sendBaseband(int size, uint8_t* data, uint64_t revision) {
             std::lock_guard lock(streamSendMtx);
-            if (!sendingIq || protocolRejected) { return; }
-            if (!sendSampleRateLocked() || !conn->write(size, data)) { protocolRejected = true; }
+            if (!sendingIq || protocolRejected || revision != sampleRateRevision.load()) { return; }
+            if (sentRateRevision.load() != revision) {
+                const auto state = currentSampleRate();
+                if (state.revision != revision) { return; }
+                if (!sendSampleRateLocked(state)) { protocolRejected = true; return; }
+            }
+            if (!conn->write(size, data)) { protocolRejected = true; }
         }
 
         bool sendTuningLimits(bool enabled, double minFreq, double maxFreq) {
@@ -211,7 +267,7 @@ namespace server {
 
         bool sendHelloAck() {
             HelloPayload hello = makeHelloPayload(SERVER_PROTOCOL_CAP_HEARTBEAT | SERVER_PROTOCOL_CAP_SOURCE_ERROR |
-                                                   SERVER_PROTOCOL_CAP_MENU_INVALIDATION |
+                                                   SERVER_PROTOCOL_CAP_MENU_INVALIDATION | SERVER_PROTOCOL_CAP_RECOVERABLE_SOURCE_ERROR |
                                                    (authRequired ? SERVER_PROTOCOL_CAP_AUTH : 0));
             memcpy(s_cmd_data, &hello, sizeof(hello));
             return sendCommandAck(COMMAND_HELLO, sizeof(hello));
@@ -528,6 +584,12 @@ namespace server {
     }
 
     static void _testServerHandler(uint8_t* data, int count, void* ctx) {
+        uint64_t revision;
+        memcpy(&revision, data, ServerSampleCompressor::PREFIX_SIZE);
+        if (revision != sampleRateRevision.load()) { return; }
+        data += ServerSampleCompressor::PREFIX_SIZE;
+        count -= ServerSampleCompressor::PREFIX_SIZE;
+
         // Compress data if needed and fill out header fields
         if (compression) {
             bb_pkt_hdr->type = PACKET_TYPE_BASEBAND_COMPRESSED;
@@ -545,11 +607,16 @@ namespace server {
         // gate), so only liveness needs checking here.
         auto s = getSession();
         if (!s) { return; }
-        s->sendBaseband(bb_pkt_hdr->size, bbuf);
+        s->sendBaseband(bb_pkt_hdr->size, bbuf, revision);
     }
 
     void setInput(dsp::stream<dsp::complex_t>* stream) {
-        comp.setInput(stream);
+        uint64_t revision;
+        {
+            std::lock_guard lock(pushedStateMtx);
+            revision = ++sampleRateRevision;
+        }
+        comp.selectInput(stream, revision);
     }
 
     static bool handleHello(ClientSession* s, Command cmd, uint8_t* data, int len) {
@@ -738,15 +805,32 @@ namespace server {
             }
             else {
                 renderUI(NULL, diffId.str, diffValue);
+                // The client still shows its own edit of a control the
+                // server had disabled. Ask it to reload the menu.
+                if (SmGui::takeDiffRejected() && (s->peerCapabilities & SERVER_PROTOCOL_CAP_MENU_INVALIDATION)) {
+                    s->sendCommand(COMMAND_UI_INVALIDATED, 0);
+                }
             }
+            SmGui::takeDiffRejected();
         }
         else if (cmd == COMMAND_START) {
+            uint64_t playbackId = 0;
+            const bool recoverable = (s->peerCapabilities & SERVER_PROTOCOL_CAP_RECOVERABLE_SOURCE_ERROR) != 0;
+            if (recoverable && len == sizeof(playbackId)) {
+                memcpy(&playbackId, data, sizeof(playbackId));
+            }
+            if ((recoverable && !playbackId) || (!recoverable && len != 0)) {
+                s->sendError(ERROR_INVALID_ARGUMENT);
+                return;
+            }
+            s->playbackId = playbackId;
             s->sendingIq = true;
             sigpath::sourceManager.start();
             running = true;
         }
         else if (cmd == COMMAND_STOP) {
             s->sendingIq = false;
+            s->playbackId = 0;
             sigpath::sourceManager.stop();
             running = false;
         }
@@ -795,7 +879,7 @@ namespace server {
         if (running) { SmGui::BeginDisabled(); }
         SmGui::FillWidth();
         SmGui::ForceSync();
-        if (SmGui::Combo("##sdrpp_server_src_sel", &sourceId, sourceList.txt)) {
+        if (SmGui::Combo(SERVER_SOURCE_SELECTOR_ID, &sourceId, sourceList.txt)) {
             sigpath::sourceManager.selectSource(sourceList[sourceId]);
             core::configManager.edit().set("source", sourceList.key(sourceId));
         }
@@ -892,12 +976,17 @@ namespace server {
         tuningLimitsDirty = true;
     }
 
-    // Record-only; see setTuningLimits.
     void setInputSampleRate(double samplerate) {
-        std::lock_guard lck(pushedStateMtx);
-        if (sampleRate == samplerate) { return; }
-        sampleRate = samplerate;
-        ++sampleRateRevision;
+        uint64_t revision;
+        {
+            std::lock_guard lock(pushedStateMtx);
+            if (sampleRate == samplerate) { return; }
+            sampleRate = samplerate;
+            revision = ++sampleRateRevision;
+        }
+        // Quiesce only the compressor. A source may be calling from its
+        // producer thread, which must stay independent of socket writes.
+        comp.setInputRevision(revision);
     }
 
     static void heartbeatTick() {
@@ -938,13 +1027,17 @@ namespace server {
             s = getSession();
             if (!s) { return; }
             const auto update = sigpath::sourceManager.serverTick();
-            const bool upstreamOk = update.playbackError.empty();
-            // Push state changes recorded by module worker threads (command
-            // dispatch flushes its own; this covers everything else).
-            if (upstreamOk) { flushPushedStateLocked(); }
+            const bool sourceFailed = !update.playbackError.empty();
+            const bool recoverable = s->playbackId != 0;
+            if (sourceFailed) {
+                s->sendingIq = false;
+                stopRunningSourceLocked("upstream source failed");
+                if (s->isOpen() && !s->sendSourceError(update.playbackError)) { s->protocolRejected = true; }
+                s->playbackId = 0;
+            }
             const auto now = SteadyClock::now();
             const bool timedOut = s->heartbeatAwaitingAck && (now - s->heartbeatLastSend) >= HEARTBEAT_TIMEOUT;
-            if (!upstreamOk || s->protocolRejected.load() || !s->isOpen() || timedOut) {
+            if ((sourceFailed && !recoverable) || s->protocolRejected.load() || !s->isOpen() || timedOut) {
                 if (timedOut) {
                     flog::warn("SDRIAK server client heartbeat timed out; closing orphaned session");
                 }
@@ -952,11 +1045,11 @@ namespace server {
                 // releasing the control lock and closing its socket.
                 s->protocolRejected = true;
                 s->sendingIq = false;
-                if (!upstreamOk && s->isOpen()) { s->sendSourceError(update.playbackError); }
-                stopRunningSourceLocked(!upstreamOk ? "upstream source failed" :
-                                        timedOut ? "client heartbeat timed out" : "client disconnected");
+                stopRunningSourceLocked(timedOut ? "client heartbeat timed out" : "client disconnected");
             }
             else {
+                // Push state changes recorded by module worker threads.
+                flushPushedStateLocked();
                 if (update.menuChanged && (s->peerCapabilities & SERVER_PROTOCOL_CAP_MENU_INVALIDATION)) {
                     s->sendCommand(COMMAND_UI_INVALIDATED, 0);
                 }
