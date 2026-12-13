@@ -6,6 +6,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 namespace SmGui {
     std::map<FormatString, const char*> fmtStr = {
@@ -33,9 +34,16 @@ namespace SmGui {
     // the operator, so a diff that reaches it is stale (sent before the
     // server disabled it) and must not be applied.
     int disabledDepth = 0;
+    // Set when the current diff named a widget drawn disabled.
+    bool diffRejected = false;
 
     bool diffMatches(const char* label) {
-        return disabledDepth == 0 && diffId == label;
+        if (diffId != label) { return false; }
+        if (disabledDepth > 0) {
+            diffRejected = true;
+            return false;
+        }
+        return true;
     }
 
     std::string ImStrToString(const char* imstr) {
@@ -54,6 +62,11 @@ namespace SmGui {
         diffId = id;
         diffValue = value;
         disabledDepth = 0;
+        diffRejected = false;
+    }
+
+    bool takeDiffRejected() {
+        return std::exchange(diffRejected, false);
     }
 
     // TODO: Add getDiff function for client
@@ -66,14 +79,14 @@ namespace SmGui {
         rdl = NULL;
     }
 
-    #define SET_DIFF_VOID(id)       diffId = id; diffValue.type = DRAW_LIST_ELEM_TYPE_BOOL; syncRequired = elem.forceSync;
+    #define SET_DIFF_VOID(id)       diffId = id; diffValue.type = DRAW_LIST_ELEM_TYPE_BOOL; syncRequired = elem.forceSync; if (diffIsEvent) { *diffIsEvent = true; }
     #define SET_DIFF_BOOL(id, bo)   diffId = id; diffValue.type = DRAW_LIST_ELEM_TYPE_BOOL; diffValue.b = bo; syncRequired = elem.forceSync;
     #define SET_DIFF_INT(id, in)    diffId = id; diffValue.type = DRAW_LIST_ELEM_TYPE_INT; diffValue.i = in; syncRequired = elem.forceSync;
     #define SET_DIFF_FLOAT(id, fl)  diffId = id; diffValue.type = DRAW_LIST_ELEM_TYPE_FLOAT; diffValue.f = fl; syncRequired = elem.forceSync;
     #define SET_DIFF_DOUBLE(id, db) diffId = id; diffValue.type = DRAW_LIST_ELEM_TYPE_DOUBLE; diffValue.d = db; syncRequired = elem.forceSync;
     #define SET_DIFF_STRING(id, st) diffId = id; diffValue.type = DRAW_LIST_ELEM_TYPE_STRING; diffValue.str = st; syncRequired = elem.forceSync;
 
-    void DrawList::draw(std::string& diffId, DrawListElem& diffValue, bool& syncRequired, bool waitingForSync) {
+    void DrawList::draw(std::string& diffId, DrawListElem& diffValue, bool& syncRequired, bool waitingForSync, bool* diffIsEvent) {
         int elemCount = elements.size();
         nextItemFillWidth = false;
 

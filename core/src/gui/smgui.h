@@ -108,7 +108,10 @@ namespace SmGui {
         void pushDouble(double d);
         void pushString(std::string str);
 
-        void draw(std::string& diffId, DrawListElem& diffValue, bool& syncRequired, bool waitingForSync = false);
+        // diffIsEvent is set for a button or radio button press, a change
+        // with no value of its own that must not be merged with another.
+        void draw(std::string& diffId, DrawListElem& diffValue, bool& syncRequired, bool waitingForSync = false,
+                  bool* diffIsEvent = nullptr);
         
         static int loadItem(DrawListElem& elem, uint8_t* data, int len);
         int load(void* data, int len);
@@ -126,6 +129,9 @@ namespace SmGui {
     // TODO: Maybe move verification to the load function instead of checking in drawFrame
     void init(bool server);
     void setDiff(std::string id, SmGui::DrawListElem value);
+    // Server mode: whether the last diff was dropped because it named a
+    // widget drawn disabled. Clears the flag.
+    bool takeDiffRejected();
     void startRecord(DrawList* dl);
     void stopRecord();
 
