@@ -244,8 +244,13 @@ namespace ImGui {
                     // Pending rows still use their last uploaded frequency interval.
                     const ImVec2 min(wfMin.x + dataWidth * ((start - left) / width), wfMin.y + age);
                     const ImVec2 max(wfMin.x + dataWidth * ((end - left) / width), min.y + count);
-                    const ImVec2 uvMin((start - row.left) / row.width, float(slot) / textureHeight);
-                    const ImVec2 uvMax((end - row.left) / row.width, float(slot + count) / textureHeight);
+                    // Span the run's first to last texel centres. With a
+                    // framebuffer scale above 1 a row covers several device
+                    // pixels, and linear filtering would otherwise blend in
+                    // the neighbouring slots, which may be other runs or rows
+                    // still waiting for reprojection.
+                    const ImVec2 uvMin((start - row.left) / row.width, (float(slot) + 0.5f) / textureHeight);
+                    const ImVec2 uvMax((end - row.left) / row.width, (float(slot + count) - 0.5f) / textureHeight);
                     window->DrawList->AddImage((void*)(intptr_t)textureId, min, max, uvMin, uvMax);
                 }
             }
@@ -892,9 +897,9 @@ namespace ImGui {
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         if (textureWidth != dataWidth || textureHeight != waterfallHeight) {
             // Linear filtering smooths rows stretched or squeezed across
-            // the view. Each row maps to one screen pixel, so vertical
-            // samples land on texel centres. Clamping keeps the ring's first
-            // and last rows from blending into each other.
+            // the view. drawWaterfall() keeps each run's vertical samples
+            // between its first and last texel centres, so runs do not blend
+            // into each other. Clamping does the same horizontally.
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
