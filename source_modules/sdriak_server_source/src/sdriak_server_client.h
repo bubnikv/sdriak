@@ -14,6 +14,7 @@
 #include <optional>
 #include <condition_variable>
 #include <string>
+#include <unordered_set>
 #include <vector>
 #include <dsp/buffer/prebuffer.h>
 #include <dsp/compression/sample_stream_decompressor.h>
@@ -113,6 +114,8 @@ namespace server {
             std::string id;
             SmGui::DrawListElem value;
             bool syncRequired = false;
+            // A button or radio button press. Presses are never merged.
+            bool event = false;
         };
         std::optional<MenuAction> drawMenu(bool waitingForSync);
         bool takeMenuInvalidation() { return menuInvalidated.exchange(false); }
@@ -123,6 +126,10 @@ namespace server {
         std::shared_ptr<PacketWaiter> sendMenuAction(MenuAction action);
         std::shared_ptr<PacketWaiter> requestMenu();
         bool applyMenu(const std::vector<uint8_t>& payload);
+        // Control worker only: whether the last received menu has a control
+        // with this ID.
+        bool menuHasControl(const std::string& id) const { return menuControls.count(id) != 0; }
+        int remoteSourceId() const { return selectedRemoteSource.load(); }
 
         void setSampleType(dsp::compression::PCMType type);
         void setCompression(bool enabled);
@@ -130,10 +137,16 @@ namespace server {
         int getRxPrebufferPercent();
 
         void prepareStream();
-        void startStream();
+        bool startStream(uint64_t playbackId);
         void stopStream();
         uint64_t iqBlocks() const { return receivedIq.load(); }
         const std::string* upstreamError() const { return hasUpstreamError ? &upstreamErrorMessage : nullptr; }
+
+        struct SourceFailure {
+            uint64_t playbackId = 0;
+            std::string reason;
+        };
+        bool takeSourceFailure(SourceFailure& failure) { return pendingSourceFailure.tryTake(failure); }
 
         struct TuningLimits {
             double minimum;
@@ -147,11 +160,13 @@ namespace server {
         struct RemoteState {
             double sampleRate = 1000000.0;
             std::optional<TuningLimits> limits;
+            uint64_t rateRevision = 0;
         };
         using StateRead = LatestValue<RemoteState>::Read;
 
         // The source owner consumes snapshots and applies them to its graph.
         StateRead pollRemoteState(RemoteState& state) { return pendingState.poll(state); }
+        void acknowledgeSampleRate(uint64_t revision);
 
         void close();
         bool isOpen();
@@ -168,7 +183,9 @@ namespace server {
     private:
         void init(std::shared_ptr<net::Socket> sock, dsp::stream<dsp::complex_t>* out, const AuthKey* authKey, const std::atomic<bool>* cancellation);
         void worker();
-        bool publishIq(size_t size);
+        bool publishIq(size_t size, uint64_t playbackId);
+        void setReceiveSampleRate(double rate);
+        void stopAcceptingIq();
         void applyRxPrebufferModeLocked(bool resetBuffer);
 
         int hello(const AuthKey* authKey, const std::atomic<bool>* cancellation);
@@ -224,13 +241,17 @@ namespace server {
 
         SmGui::DrawList displayedMenu;
         LatestValue<SmGui::DrawList> pendingMenu;
+        std::unordered_set<std::string> menuControls; // Control worker only.
         std::atomic<bool> menuInvalidated{false};
+        std::atomic<int> selectedRemoteSource{-1};
 
         std::unique_ptr<ZSTD_DCtx, ZstdDCtxDeleter> dctx;
 
         std::thread workerThread;
-        std::atomic<bool> acceptIq{false};
+        std::atomic<bool> recoverableSourceErrors{false};
+        std::atomic<uint64_t> acceptingIqFor{0};
         std::atomic<uint64_t> receivedIq{0};
+        LatestValue<SourceFailure> pendingSourceFailure;
         std::atomic<bool> hasUpstreamError{false};
         std::string upstreamErrorMessage;
 
@@ -240,6 +261,8 @@ namespace server {
         // Rate changes from the receive worker and playback changes from
         // the control worker share the link; neither holds the mailbox lock.
         std::mutex bufferMtx;
+        std::condition_variable sampleRateApplied;
+        std::atomic<uint64_t> appliedRateRevision{0};
         // Upper bounds on server-pushed rate and user prebuffer duration.
         // Their product bounds the prebuffer ring (about 1.1 x 64 M complex
         // samples, ~560 MB, at both limits). 64 MS/s at 8-bit IQ already

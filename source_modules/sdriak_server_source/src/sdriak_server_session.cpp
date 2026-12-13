@@ -10,10 +10,10 @@ namespace server {
     namespace {
         using Clock = std::chrono::steady_clock;
         using namespace std::chrono_literals;
-        // The server can still be connecting to its own upstream receiver
-        // after START. Include its connection, admission, and first-IQ waits.
-        constexpr auto kFirstIqTimeout = 25s;
-
+        // A reply past its deadline is still awaited. The wire protocol has no
+        // request IDs, so dropping the waiter would let a late reply answer
+        // the next request of the same kind. The client's link watchdog
+        // closes a connection that carries no traffic, including heartbeats.
         struct PendingAck {
             std::shared_ptr<PacketWaiter> waiter;
             Clock::time_point deadline;
@@ -24,24 +24,28 @@ namespace server {
                 deadline = Clock::now() + std::chrono::milliseconds(PROTOCOL_TIMEOUT_MS);
             }
 
-            std::shared_ptr<PacketWaiter> take(Clock::time_point now, const char* timeout) {
-                if (!waiter) { return nullptr; }
-                if (waiter->await(0)) { return std::exchange(waiter, nullptr); }
-                if (now >= deadline) { throw std::runtime_error(timeout); }
-                return nullptr;
+            std::shared_ptr<PacketWaiter> take() {
+                if (!waiter || !waiter->await(0)) { return nullptr; }
+                return std::exchange(waiter, nullptr);
             }
+
+            bool overdue(Clock::time_point now) const { return waiter && now >= deadline; }
         };
     }
 
-    Session::Session(std::string host, uint16_t port, bool viaProxy, std::optional<AuthKey> auth, std::shared_ptr<Stream> output)
-        : m_host(std::move(host)), m_port(port), m_viaProxy(viaProxy), m_auth(std::move(auth)), m_output(std::move(output)) {}
+    Session::Session(std::string host, uint16_t port, bool viaProxy, std::optional<AuthKey> auth, std::shared_ptr<Stream> output,
+                     std::chrono::milliseconds firstIqTimeout)
+        : m_host(std::move(host)), m_port(port), m_viaProxy(viaProxy), m_auth(std::move(auth)), m_output(std::move(output)),
+          m_firstIqTimeout(firstIqTimeout) {}
 
     Session::~Session() { clearAuth(); }
 
     std::shared_ptr<Session> Session::open(std::string host, uint16_t port, bool viaProxy,
-                                           std::optional<AuthKey> auth, std::shared_ptr<Stream> output) {
+                                           std::optional<AuthKey> auth, std::shared_ptr<Stream> output,
+                                           std::chrono::milliseconds firstIqTimeout) {
         static auto* const worker = new SessionWorker;
-        auto session = std::shared_ptr<Session>(new Session(std::move(host), port, viaProxy, std::move(auth), std::move(output)));
+        auto session = std::shared_ptr<Session>(new Session(std::move(host), port, viaProxy, std::move(auth), std::move(output),
+                                                            firstIqTimeout));
         worker->submit([session] { session->run(); });
         return session;
     }
@@ -107,10 +111,23 @@ namespace server {
         {
             std::lock_guard lock(m_mutex);
             constexpr size_t maxPending = 16;
-            if (m_retired || (remoteMenuBusy() && !action.syncRequired) || m_menuActions.size() >= maxPending) { return false; }
-            const bool sync = action.syncRequired;
-            m_menuActions.push_back(std::move(action));
-            if (sync) { ++m_syncMenuActions; }
+            if (m_retired) { return false; }
+            // Repeated changes to one control collapse into the latest value
+            // when nothing else was queued in between. Presses are events and
+            // always keep their own entry.
+            if (!m_menuActions.empty() && !action.event && !m_menuActions.back().event
+                && m_menuActions.back().id == action.id) {
+                auto& queued = m_menuActions.back();
+                if (action.syncRequired && !queued.syncRequired) { ++m_syncMenuActions; }
+                queued.syncRequired = queued.syncRequired || action.syncRequired;
+                queued.value = std::move(action.value);
+            }
+            else {
+                if (m_menuActions.size() >= maxPending) { return false; }
+                const bool sync = action.syncRequired;
+                m_menuActions.push_back(std::move(action));
+                if (sync) { ++m_syncMenuActions; }
+            }
             ++m_revision;
         }
         m_changed.notify_one();
@@ -158,6 +175,7 @@ namespace server {
         double sentFrequency = 0.0;
         std::optional<double> acknowledged;
         bool streamStarted = false;
+        int startedSourceId = -1;
         bool refreshMenu = false;
         bool menuActionInFlight = false;
         uint64_t firstIqBaseline = 0;
@@ -165,12 +183,34 @@ namespace server {
         Clock::time_point nextStats{};
         std::optional<Options> appliedOptions;
 
+        // A failed run ends playback and keeps the connection, so the
+        // operator can press Play again without reconnecting.
+        const auto failRun = [&](std::string reason) {
+            streamStarted = false;
+            acknowledged.reset();
+            m_startedRun = 0;
+            refreshMenu = true;
+            peer.prepareStream(); // Reset the prebuffer after the failed run.
+            std::lock_guard lock(m_mutex);
+            if (!m_retired && m_playback.requested && m_playback.generation == activeRun) {
+                m_playback.requested = false;
+                ++m_revision;
+                m_playbackFailure.publish({activeRun, startedSourceId, std::move(reason)});
+            }
+        };
+
         while (!m_retired) {
             if (peer.serverBusy) { throw std::runtime_error("Server busy"); }
             if (!peer.isOpen()) {
                 const auto* upstreamError = peer.upstreamError();
                 throw std::runtime_error(upstreamError ? *upstreamError : "Disconnected from the SDRIAK server");
             }
+
+            Client::SourceFailure failure;
+            if (peer.takeSourceFailure(failure) && streamStarted && failure.playbackId == activeRun) {
+                failRun(std::move(failure.reason));
+            }
+
             Playback request;
             std::optional<Options> options;
             uint64_t revision;
@@ -204,7 +244,7 @@ namespace server {
             // may select another remote source, so it must reach the server
             // before the TUNE and START meant for whatever it selects.
             if (peer.takeMenuInvalidation()) { refreshMenu = true; }
-            if (auto reply = menuAck.take(now, "Timed out refreshing the remote menu")) {
+            if (auto reply = menuAck.take()) {
                 if (!peer.applyMenu(reply->data())) { throw std::runtime_error("Invalid remote menu from the SDRIAK server"); }
                 if (menuActionInFlight) { --m_syncMenuActions; }
                 menuActionInFlight = false;
@@ -222,6 +262,14 @@ namespace server {
                     queueEmpty = m_menuActions.empty();
                 }
                 menuIdle = !action && queueEmpty;
+                // A change queued against an older menu is dropped when the
+                // menu received since no longer has its control.
+                if (action && !peer.menuHasControl(action->id)) {
+                    if (action->syncRequired) { --m_syncMenuActions; }
+                    m_droppedMenuAction.publish(std::move(action->id));
+                    action.reset();
+                    menuIdle = queueEmpty;
+                }
                 if (action) {
                     // Before START, a frequency acknowledged earlier may
                     // belong to a source this action replaces. Tune again.
@@ -244,7 +292,7 @@ namespace server {
             // STOP can pass a pending frequency ACK. Keep that waiter until
             // it completes. An untagged late ACK must never satisfy a new
             // tune, and one sent before a menu action is not trusted.
-            if (auto reply = frequencyAck.take(now, "Timed out waiting for the frequency acknowledgement")) {
+            if (auto reply = frequencyAck.take()) {
                 if (!reply->data().empty()) { throw std::runtime_error("Invalid frequency acknowledgement"); }
                 if (sentRun == activeRun && sentMenuEpoch == menuEpoch) { acknowledged = sentFrequency; }
             }
@@ -256,8 +304,9 @@ namespace server {
                 peer.prepareStream();
                 if (!isCurrentTune(request)) { continue; }
                 firstIqBaseline = peer.iqBlocks();
-                peer.startStream();
-                firstIqDeadline = Clock::now() + kFirstIqTimeout;
+                if (!peer.startStream(activeRun)) { throw std::runtime_error("Could not start the SDRIAK server stream"); }
+                startedSourceId = peer.remoteSourceId();
+                firstIqDeadline = Clock::now() + m_firstIqTimeout;
                 streamStarted = true;
                 refreshMenu = true;
             }
@@ -270,8 +319,12 @@ namespace server {
             }
             if (streamStarted && m_startedRun != activeRun) {
                 if (peer.iqBlocks() != firstIqBaseline) { m_startedRun = activeRun; }
-                else if (now >= firstIqDeadline) { throw std::runtime_error("The SDRIAK server did not send IQ after Start"); }
+                else if (now >= firstIqDeadline) {
+                    peer.stopStream();
+                    failRun("The SDRIAK server did not send IQ after Start");
+                }
             }
+            m_serverResponding = !frequencyAck.overdue(now) && !menuAck.overdue(now);
 
             if (now >= nextStats) {
                 m_bufferPercent = peer.getRxPrebufferPercent();

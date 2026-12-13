@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <optional>
 #include <thread>
 
 namespace {
@@ -14,7 +15,10 @@ namespace {
     template<class Predicate>
     bool waitFor(Predicate ready, std::chrono::milliseconds limit = 2s) {
         const auto deadline = Clock::now() + limit;
-        while (!ready() && Clock::now() < deadline) { std::this_thread::sleep_for(2ms); }
+        while (Clock::now() < deadline) {
+            if (ready()) { return true; }
+            std::this_thread::sleep_for(2ms);
+        }
         return ready();
     }
 
@@ -78,7 +82,38 @@ namespace {
             send(payload, size);
         }
 
-        void ack(Command cmd) { command(PACKET_TYPE_COMMAND_ACK, cmd); }
+        // Menu replies carry the controls the tests change, so the session
+        // does not drop their queued changes as stale.
+        static void pushFixtureControls(SmGui::DrawList& menu) {
+            for (const char* id : {"test checkbox", "port", "##held", "##slider", "##press"}) {
+                menu.pushStep(SmGui::DRAW_STEP_CHECKBOX, false);
+                menu.pushString(id);
+                menu.pushBool(false);
+            }
+        }
+
+        void menuReply(Command cmd, std::optional<int> sourceId = std::nullopt) {
+            SmGui::DrawList menu;
+            pushFixtureControls(menu);
+            if (sourceId) {
+                menu.pushStep(SmGui::DRAW_STEP_COMBO, true);
+                menu.pushString(SERVER_SOURCE_SELECTOR_ID);
+                menu.pushInt(*sourceId);
+                menu.pushString(SmGui::ImStrToString("First\0Second\0"));
+                menu.pushInt(-1);
+            }
+            std::vector<uint8_t> payload(menu.getSize());
+            const auto size = static_cast<int>(payload.size());
+            expect(menu.store(payload.data(), size) == size, "could not encode the fixture menu");
+            command(PACKET_TYPE_COMMAND_ACK, cmd, payload.data(), static_cast<uint32_t>(payload.size()));
+        }
+
+        void ack(Command cmd) {
+            if (cmd == COMMAND_GET_UI || cmd == COMMAND_UI_ACTION) { menuReply(cmd, 0); }
+            else { command(PACKET_TYPE_COMMAND_ACK, cmd); }
+        }
+
+        void sourceMenu(Command cmd, int sourceId) { menuReply(cmd, sourceId); }
 
         void greet(bool sendRate = true, uint32_t capabilities = 0) {
             const auto payload = expectCommand(COMMAND_HELLO);
@@ -114,21 +149,26 @@ namespace {
                    "the receiver did not reach the barrier");
         }
 
-        void sendIq() {
+        void sendIq(float sample = 0.0f) {
             constexpr int count = 64;
             std::array<uint8_t, 8 + count * sizeof(dsp::complex_t)> bytes{};
             const uint16_t pcm = dsp::compression::PCM_TYPE_F32;
             std::memcpy(bytes.data() + 2, &pcm, sizeof pcm);
+            for (int i = 0; i < count; ++i) {
+                std::memcpy(bytes.data() + 8 + i * sizeof(dsp::complex_t), &sample, sizeof sample);
+            }
             const PacketHeader header{PACKET_TYPE_BASEBAND, sizeof(PacketHeader) + bytes.size()};
             send(&header, sizeof header);
             send(bytes.data(), bytes.size());
         }
 
-        void sourceError(std::string reason) {
-            const PacketHeader header{PACKET_TYPE_ERROR, static_cast<uint32_t>(sizeof(PacketHeader) + 1 + reason.size())};
+        void sourceError(std::string reason, uint64_t playbackId = 0) {
+            const auto idSize = playbackId ? sizeof(playbackId) : 0;
+            const PacketHeader header{PACKET_TYPE_ERROR, static_cast<uint32_t>(sizeof(PacketHeader) + 1 + idSize + reason.size())};
             const uint8_t error = ERROR_UPSTREAM_SOURCE_FAILED;
             send(&header, sizeof header);
             send(&error, sizeof error);
+            send(&playbackId, idSize);
             send(reason.data(), reason.size());
         }
     };
@@ -157,6 +197,15 @@ namespace {
         ~Owner() { if (session) { session->retire(); } }
     };
 
+    Client::RemoteState waitForRate(Client& client, double rate) {
+        Client::RemoteState state;
+        expect(waitFor([&] {
+            client.pollRemoteState(state);
+            return state.sampleRate == rate;
+        }), "the sample-rate update did not reach the owner");
+        return state;
+    }
+
     void testPlayback() {
         Fixture fixture;
         auto output = std::make_shared<Session::Stream>(8192);
@@ -165,6 +214,8 @@ namespace {
         peer.greet(true, SERVER_PROTOCOL_CAP_SOURCE_ERROR | SERVER_PROTOCOL_CAP_MENU_INVALIDATION);
         auto& session = *owner.session;
         expect(waitFor([&] { return session.client() != nullptr; }), "the handshake was not published");
+        auto& client = *session.client();
+        client.acknowledgeSampleRate(waitForRate(client, 48000.0).rateRevision);
         session.setOptions({dsp::compression::PCM_TYPE_F32, false, 0});
         peer.expectCommand(COMMAND_SET_SAMPLE_TYPE);
         peer.expectCommand(COMMAND_SET_COMPRESSION);
@@ -181,7 +232,7 @@ namespace {
         peer.expectQuiet();
         expect(!session.receivedFirstIq(first), "the previous tune admitted playback");
         peer.ack(COMMAND_SET_FREQUENCY);
-        peer.expectCommand(COMMAND_START);
+        expect(peer.expectCommand(COMMAND_START).empty(), "an older server received a tagged START");
         peer.expectCommand(COMMAND_GET_UI);
         // The upstream source may still be negotiating at the old six-second cutoff.
         std::this_thread::sleep_for(6200ms);
@@ -255,6 +306,125 @@ namespace {
         expect(waitFor([&] { return lifetime.expired(); }), "the retired session retained its client");
     }
 
+    void testRecoverableSourceFailure() {
+        Fixture fixture;
+        auto output = std::make_shared<Session::Stream>(8192);
+        Owner owner{Session::open("127.0.0.1", fixture.port, false, std::nullopt, output)};
+        auto peer = fixture.accept();
+        peer.greet(true, SERVER_PROTOCOL_CAP_SOURCE_ERROR | SERVER_PROTOCOL_CAP_MENU_INVALIDATION |
+                         SERVER_PROTOCOL_CAP_RECOVERABLE_SOURCE_ERROR);
+        auto& session = *owner.session;
+        expect(waitFor([&] { return session.client() != nullptr; }), "the handshake was not published");
+        auto* const client = session.client();
+        client->acknowledgeSampleRate(waitForRate(*client, 48000.0).rateRevision);
+        session.setOptions({dsp::compression::PCM_TYPE_F32, false, 0});
+        peer.expectCommand(COMMAND_SET_SAMPLE_TYPE);
+        peer.expectCommand(COMMAND_SET_COMPRESSION);
+
+        peer.command(PACKET_TYPE_COMMAND, COMMAND_UI_INVALIDATED);
+        peer.expectCommand(COMMAND_GET_UI);
+        peer.sourceMenu(COMMAND_GET_UI, 0);
+        expect(waitFor([&] { return client->remoteSourceId() == 0; }), "the initial source was not applied");
+
+        const auto start = [&](double frequency, int sourceId) {
+            const auto run = session.play(frequency);
+            peer.expectTune(frequency);
+            peer.ack(COMMAND_SET_FREQUENCY);
+            const auto payload = peer.expectCommand(COMMAND_START);
+            expect(payload.size() == sizeof(run) && std::memcmp(payload.data(), &run, sizeof(run)) == 0,
+                   "START did not carry its playback ID");
+            peer.expectCommand(COMMAND_GET_UI);
+            peer.sourceMenu(COMMAND_GET_UI, sourceId);
+            return run;
+        };
+        const auto first = start(7100000.0, 0);
+        peer.sourceError("Upstream timed out", first);
+        peer.sendIq();
+        peer.expectCommand(COMMAND_GET_UI);
+        peer.sourceMenu(COMMAND_GET_UI, 0);
+        Session::PlaybackFailure failure;
+        expect(waitFor([&] { return session.takePlaybackFailure(failure); }) &&
+               failure.playbackId == first && failure.sourceId == 0 &&
+               failure.reason.find("Upstream timed out") != std::string::npos,
+               "the failed startup did not reach the playback owner");
+        expect(!session.error() && session.client() == client && client->isOpen(),
+               "a recoverable failure ended the connection");
+        expect(!session.receivedFirstIq(first) && output->read_for(80ms) == 0,
+               "IQ after the error admitted the failed run");
+
+        Client::MenuAction action{};
+        action.id = SERVER_SOURCE_SELECTOR_ID;
+        action.value.type = SmGui::DRAW_LIST_ELEM_TYPE_INT;
+        action.value.i = 1;
+        action.syncRequired = true;
+        expect(session.queueMenuAction(std::move(action)), "the remote menu was locked after failure");
+        peer.expectCommand(COMMAND_UI_ACTION);
+        peer.sourceMenu(COMMAND_UI_ACTION, 1);
+        expect(waitFor([&] { return client->remoteSourceId() == 1; }), "the remote source could not change after failure");
+
+        const auto retry = start(7200000.0, 1);
+        peer.sourceError("Late error from the first run", first);
+        peer.sendIq();
+        expect(waitFor([&] { return session.receivedFirstIq(retry); }) && !session.takePlaybackFailure(failure),
+               "an earlier failure affected the retry");
+        expect(output->read_for(1s) == 64, "retry IQ did not reach the source stream");
+        output->flush();
+
+        peer.sourceError("Upstream disconnected", retry);
+        peer.expectCommand(COMMAND_GET_UI);
+        peer.sourceMenu(COMMAND_GET_UI, 1);
+        expect(waitFor([&] { return session.takePlaybackFailure(failure); }) &&
+               failure.playbackId == retry && failure.sourceId == 1 && client->isOpen() && !session.error(),
+               "an upstream failure during playback ended the connection or lost the diagnostic");
+        peer.receiverBarrier();
+    }
+
+    void testSampleRateBoundary() {
+        Fixture fixture;
+        auto output = std::make_shared<Session::Stream>(8192);
+        Owner owner{Session::open("127.0.0.1", fixture.port, false, std::nullopt, output)};
+        auto peer = fixture.accept();
+        peer.greet();
+        auto& session = *owner.session;
+        expect(waitFor([&] { return session.client() != nullptr; }), "no client for the sample-rate boundary test");
+        auto& client = *session.client();
+        const auto initial = waitForRate(client, 48000.0);
+        client.acknowledgeSampleRate(initial.rateRevision);
+        session.setOptions({dsp::compression::PCM_TYPE_F32, false, 0});
+        peer.expectCommand(COMMAND_SET_SAMPLE_TYPE);
+        peer.expectCommand(COMMAND_SET_COMPRESSION);
+
+        const auto run = session.play(7100000.0);
+        peer.expectTune(7100000.0);
+        peer.ack(COMMAND_SET_FREQUENCY);
+        peer.expectCommand(COMMAND_START);
+        peer.expectCommand(COMMAND_GET_UI);
+        peer.ack(COMMAND_GET_UI);
+        peer.sendIq(0.125f);
+        expect(output->read_for(1s) == 64 && output->readBuf[0].re == 0.125f, "initial-rate IQ did not arrive");
+        output->flush();
+        expect(waitFor([&] { return session.receivedFirstIq(run); }), "initial-rate IQ did not confirm Play");
+
+        peer.pushRate(96000.0);
+        peer.sendIq(0.75f);
+        const auto changed = waitForRate(client, 96000.0);
+        client.acknowledgeSampleRate(initial.rateRevision);
+        expect(output->read_for(80ms) == 0, "new-rate IQ passed before the owner applied its rate");
+        client.acknowledgeSampleRate(changed.rateRevision);
+        expect(output->read_for(1s) == 64 && output->readBuf[0].re == 0.75f, "the first new-rate block was not held");
+        output->flush();
+
+        peer.pushRate(192000.0);
+        peer.sendIq(0.5f);
+        waitForRate(client, 192000.0);
+        session.stop();
+        peer.expectCommand(COMMAND_STOP);
+        peer.expectCommand(COMMAND_GET_UI);
+        peer.ack(COMMAND_GET_UI);
+        peer.receiverBarrier();
+        expect(output->read_for(80ms) == 0 && !session.error(), "Stop did not discard IQ held for a rate change");
+    }
+
     void testRemoteState() {
         auto output = std::make_shared<Session::Stream>(8192);
         Fixture fixture;
@@ -293,18 +463,60 @@ namespace {
                fresh.sampleRate == 1000000.0 && !fresh.limits, "the replacement inherited the previous remote state");
     }
 
+    // An overdue reply on a live link is still awaited. The late reply
+    // answers its own request, and the connection stays usable.
     void testMissingTuneAck() {
         Fixture fixture;
         auto output = std::make_shared<Session::Stream>(8192);
         Owner owner{Session::open("127.0.0.1", fixture.port, false, std::nullopt, output)};
         auto peer = fixture.accept();
         peer.greet();
-        owner.session->play(7100000.0);
+        auto& session = *owner.session;
+        expect(waitFor([&] { return session.client() != nullptr; }), "the handshake was not published");
+        auto& client = *session.client();
+        client.acknowledgeSampleRate(waitForRate(client, 48000.0).rateRevision);
+
+        const uint64_t run = session.play(7100000.0);
         peer.expectTune(7100000.0);
-        peer.expectQuiet();
-        expect(waitFor([&] { return owner.session->error() != nullptr; }, 12s) &&
-               owner.session->error()->find("frequency acknowledgement") != std::string::npos,
-               "a missing frequency ACK did not fail the request");
+        session.tune(7110000.0);
+        expect(waitFor([&] { return !session.serverResponding(); }, 12s), "an overdue frequency ACK was not reported");
+        expect(!session.error() && session.client() && session.client()->isOpen(),
+               "an overdue frequency ACK closed a live connection");
+        peer.ack(COMMAND_SET_FREQUENCY);
+        peer.expectTune(7110000.0);
+        expect(waitFor([&] { return session.serverResponding(); }), "a late ACK did not clear the overdue state");
+        peer.ack(COMMAND_SET_FREQUENCY);
+        peer.expectCommand(COMMAND_START);
+        peer.expectCommand(COMMAND_GET_UI);
+        peer.sendIq();
+        expect(waitFor([&] { return session.receivedFirstIq(run); }), "playback did not start after the late ACK");
+    }
+
+    // Missing IQ after START fails that Play and keeps the connection.
+    void testFirstIqTimeoutKeepsConnection() {
+        Fixture fixture;
+        auto output = std::make_shared<Session::Stream>(8192);
+        Owner owner{Session::open("127.0.0.1", fixture.port, false, std::nullopt, output, 300ms)};
+        auto peer = fixture.accept();
+        peer.greet();
+        auto& session = *owner.session;
+        expect(waitFor([&] { return session.client() != nullptr; }), "the handshake was not published");
+        auto& client = *session.client();
+        client.acknowledgeSampleRate(waitForRate(client, 48000.0).rateRevision);
+
+        const uint64_t run = session.play(7100000.0);
+        peer.expectTune(7100000.0);
+        peer.ack(COMMAND_SET_FREQUENCY);
+        peer.expectCommand(COMMAND_START);
+        peer.expectCommand(COMMAND_GET_UI);
+        peer.expectCommand(COMMAND_STOP);
+        Session::PlaybackFailure failure;
+        expect(waitFor([&] { return session.takePlaybackFailure(failure); }) && failure.playbackId == run &&
+               failure.reason.find("did not send IQ") != std::string::npos,
+               "missing IQ did not fail the Play request");
+        expect(!session.error() && session.client() && session.client()->isOpen(),
+               "missing IQ closed the connection");
+        expect(!session.receivedFirstIq(run), "a failed run was reported as started");
     }
 
     // A source selection still queued behind a menu reply must reach the
@@ -350,6 +562,60 @@ namespace {
         peer.expectCommand(COMMAND_GET_UI);
     }
 
+    // Changes made while a resync is pending wait in order. Consecutive
+    // changes to one control merge, presses never do, and a change whose
+    // control left the newer menu is dropped and reported.
+    void testMenuQueueCoalescing() {
+        Fixture fixture;
+        auto output = std::make_shared<Session::Stream>(8192);
+        Owner owner{Session::open("127.0.0.1", fixture.port, false, std::nullopt, output)};
+        auto peer = fixture.accept();
+        peer.greet();
+        auto& session = *owner.session;
+        expect(waitFor([&] { return session.client() != nullptr; }), "the handshake was not published");
+
+        const auto action = [](const char* id, int value, bool sync, bool event = false) {
+            Client::MenuAction result{};
+            result.id = id;
+            result.value.type = SmGui::DRAW_LIST_ELEM_TYPE_INT;
+            result.value.i = value;
+            result.syncRequired = sync;
+            result.event = event;
+            return result;
+        };
+        const auto sent = [&] {
+            const auto payload = peer.expectCommand(COMMAND_UI_ACTION);
+            SmGui::DrawListElem id, value;
+            const int size = static_cast<int>(payload.size());
+            const int idSize = SmGui::DrawList::loadItem(id, const_cast<uint8_t*>(payload.data()) + 1, size - 1);
+            expect(idSize > 0 && SmGui::DrawList::loadItem(value, const_cast<uint8_t*>(payload.data()) + 1 + idSize,
+                                                           size - 1 - idSize) > 0, "could not decode a menu action");
+            return std::make_pair(id.str, value.i);
+        };
+
+        expect(session.queueMenuAction(action("##held", 1, true)), "the first change was rejected");
+        expect(sent().first == "##held", "the first change was not sent");
+        expect(session.queueMenuAction(action("##slider", 1, false)) &&
+               session.queueMenuAction(action("##slider", 2, false)) &&
+               session.queueMenuAction(action("##slider", 3, false)),
+               "a change was refused while a resync was pending");
+        expect(session.queueMenuAction(action("##press", 0, false, true)) &&
+               session.queueMenuAction(action("##press", 0, false, true)), "a press was refused");
+        expect(session.queueMenuAction(action("##gone", 1, true)), "a change to a control was refused");
+        peer.expectQuiet();
+        expect(session.remoteMenuBusy(), "queued changes were sent before the pending reply");
+
+        peer.ack(COMMAND_UI_ACTION);
+        const auto slider = sent();
+        expect(slider.first == "##slider" && slider.second == 3, "consecutive changes did not merge into the latest value");
+        expect(sent().first == "##press" && sent().first == "##press", "two presses were merged");
+        peer.expectQuiet();
+        std::string dropped;
+        expect(waitFor([&] { return session.takeDroppedMenuAction(dropped); }) && dropped == "##gone",
+               "a change to a control missing from the new menu was not reported");
+        expect(waitFor([&] { return !session.remoteMenuBusy(); }), "a dropped resync kept the menu busy");
+    }
+
     // The server must not apply a change to a widget it draws disabled.
     void testDisabledWidgetIgnoresDiff() {
         SmGui::init(true);
@@ -363,6 +629,25 @@ namespace {
         SmGui::EndDisabled();
         expect(!disabledChanged && selected == 0, "a disabled widget applied a stale remote change");
         expect(SmGui::Combo("##sel", &selected, "a\0b\0c\0") && selected == 2, "an enabled widget ignored its change");
+        SmGui::setDiff("", {});
+        SmGui::init(false);
+    }
+
+    // A change dropped for a disabled widget is reported once.
+    void testDisabledDiffIsReported() {
+        SmGui::init(true);
+        SmGui::DrawListElem value{};
+        value.type = SmGui::DRAW_LIST_ELEM_TYPE_INT;
+        value.i = 2;
+        SmGui::setDiff("##sel", value);
+        int selected = 0;
+        SmGui::BeginDisabled();
+        SmGui::Combo("##sel", &selected, "a b c ");
+        SmGui::EndDisabled();
+        expect(SmGui::takeDiffRejected() && !SmGui::takeDiffRejected(), "a dropped change was not reported once");
+        SmGui::setDiff("##sel", value);
+        SmGui::Combo("##sel", &selected, "a b c ");
+        expect(!SmGui::takeDiffRejected(), "an applied change was reported as dropped");
         SmGui::setDiff("", {});
         SmGui::init(false);
     }
@@ -412,10 +697,15 @@ namespace {
 int main() {
     return test_support::run("SDRIAK Server session", [] {
         testPlayback();
+        testRecoverableSourceFailure();
+        testSampleRateBoundary();
         testRemoteState();
         testMissingTuneAck();
+        testFirstIqTimeoutKeepsConnection();
         testMenuActionPrecedesStart();
+        testMenuQueueCoalescing();
         testDisabledWidgetIgnoresDiff();
+        testDisabledDiffIsReported();
         testEndpointDraftWhileSyncing();
     });
 }

@@ -119,8 +119,8 @@ private:
     static void menuSelected(void* ctx) {
         auto& source = *static_cast<SDRIAKServerSourceModule*>(ctx);
         if (source.connected()) {
+            // The source manager attaches our stream after this callback.
             source.remoteStateNeedsApply = true;
-            source.applyRemoteState();
         }
         gui::mainWindow.playButtonLocked = !source.connected();
     }
@@ -128,6 +128,7 @@ private:
     static void menuDeselected(void* ctx) {
         auto& source = *static_cast<SDRIAKServerSourceModule*>(ctx);
         if (source.connecting()) { source.retireSession(); }
+        source.playbackFailure.reset();
         gui::mainWindow.playButtonLocked = false;
         sigpath::sourceManager.clearTuningLimits();
     }
@@ -158,13 +159,26 @@ private:
             if (running && !session) { connectionFailed(connectionError); }
             return;
         }
+        server::Session::PlaybackFailure failure;
+        if (session->takePlaybackFailure(failure) && failure.playbackId == playRequest) {
+            gui::mainWindow.reportPlaybackFailure(failure.reason);
+            playbackFailure = std::move(failure);
+        }
+        if (playbackFailure && playbackFailure->sourceId != client->remoteSourceId()) {
+            playbackFailure.reset();
+            gui::mainWindow.clearPlaybackFailure();
+        }
+
         // A pending rate must reach the local graph before new playback.
         if (!applyRemoteState()) { return; }
         if (!running) { return; }
         const double frequency = freq.load();
         if (!playRequest) { playRequest = session->play(frequency); }
         else { session->tune(frequency); }
-        if (session->receivedFirstIq(playRequest)) { gui::mainWindow.confirmPlaybackStarted(); }
+        if (session->receivedFirstIq(playRequest)) {
+            playbackFailure.reset();
+            gui::mainWindow.confirmPlaybackStarted();
+        }
     }
 
     static void start(void* ctx) {
@@ -290,13 +304,33 @@ private:
                 // Prebuffer disabled: the stream is a live bypass.
                 ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "Connected (%.3f Mbit/s, live)", _this->datarate);
             }
+            if (!_this->session->serverResponding()) {
+                ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f), "Server not responding, waiting for its reply");
+            }
 
             ImGui::CollapsingHeader("Source [REMOTE]", ImGuiTreeNodeFlags_DefaultOpen);
 
+            if (_this->playbackFailure) {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.35f, 0.35f, 1.0f));
+                ImGui::TextWrapped("%s", _this->playbackFailure->reason.c_str());
+                ImGui::PopStyleColor();
+            }
             const bool busy = _this->session->remoteMenuBusy();
             auto action = _this->client->drawMenu(busy);
-            if (action) { _this->menuQueueFull = !_this->session->queueMenuAction(std::move(*action)); }
+            if (action) {
+                _this->droppedMenuAction.clear();
+                _this->menuQueueFull = !_this->session->queueMenuAction(std::move(*action));
+            }
             if (_this->menuQueueFull) { ImGui::TextUnformatted("Remote menu busy. Try the action again."); }
+            std::string dropped;
+            if (_this->session->takeDroppedMenuAction(dropped)) {
+                // Show the visible part of the control's label.
+                _this->droppedMenuAction = dropped.substr(0, dropped.find("##"));
+                if (_this->droppedMenuAction.empty()) { _this->droppedMenuAction = "a control"; }
+            }
+            if (!_this->droppedMenuAction.empty()) {
+                ImGui::TextWrapped("The server menu changed. Discarded the change to %s.", _this->droppedMenuAction.c_str());
+            }
         }
         else {
             ImGui::TextUnformatted("Status:");
@@ -317,8 +351,9 @@ private:
         if (read == server::Client::StateRead::Busy) { return false; }
         if (read == server::Client::StateRead::Empty && !remoteStateNeedsApply) { return true; }
 
-        if (remoteStateNeedsApply || latest.sampleRate != remoteState.sampleRate) {
-            core::setInputSampleRate(latest.sampleRate);
+        const bool rateChanged = latest.rateRevision != remoteState.rateRevision;
+        if (remoteStateNeedsApply || rateChanged) {
+            core::setInputSampleRate(latest.sampleRate, rateChanged);
         }
         if (remoteStateNeedsApply || !(latest.limits == remoteState.limits)) {
             if (latest.limits) {
@@ -330,6 +365,7 @@ private:
         }
         remoteState = latest;
         remoteStateNeedsApply = false;
+        client->acknowledgeSampleRate(latest.rateRevision);
         return true;
     }
 
@@ -339,7 +375,9 @@ private:
         remoteStateNeedsApply = false;
         if (session) { session->retire(); session.reset(); }
         playRequest = 0;
+        playbackFailure.reset();
         menuQueueFull = false;
+        droppedMenuAction.clear();
     }
 
     void connectionFailed(std::string error) {
@@ -537,8 +575,10 @@ private:
     server::Client::RemoteState remoteState;
     bool remoteStateNeedsApply = false;
     uint64_t playRequest = 0;
+    std::optional<server::Session::PlaybackFailure> playbackFailure;
     std::string connectionError;
     bool menuQueueFull = false;
+    std::string droppedMenuAction;
     bool serverBusy = false;
     bool authFailed = false;
 

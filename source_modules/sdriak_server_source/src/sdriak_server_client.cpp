@@ -128,7 +128,7 @@ namespace server {
     std::optional<Client::MenuAction> Client::drawMenu(bool waitingForSync) {
         MenuAction action{};
         if (!waitingForSync) { pendingMenu.tryTake(displayedMenu); }
-        displayedMenu.draw(action.id, action.value, action.syncRequired, waitingForSync);
+        displayedMenu.draw(action.id, action.value, action.syncRequired, waitingForSync, &action.event);
         if (action.id.empty()) { return std::nullopt; }
         return action;
     }
@@ -160,6 +160,35 @@ namespace server {
     bool Client::applyMenu(const std::vector<uint8_t>& payload) {
         SmGui::DrawList updated;
         if (updated.load(const_cast<uint8_t*>(payload.data()), static_cast<int>(payload.size())) < 0) { return false; }
+        const auto& elements = updated.elements;
+        menuControls.clear();
+        for (size_t i = 0; i + 1 < elements.size(); ++i) {
+            if (elements[i].type != SmGui::DRAW_LIST_ELEM_TYPE_DRAW_STEP) { continue; }
+            switch (elements[i].step) {
+            case SmGui::DRAW_STEP_COMBO:
+            case SmGui::DRAW_STEP_BUTTON:
+            case SmGui::DRAW_STEP_RADIO_BUTTON:
+            case SmGui::DRAW_STEP_SLIDER_INT:
+            case SmGui::DRAW_STEP_SLIDER_FLOAT_WITH_STEPS:
+            case SmGui::DRAW_STEP_INPUT_INT:
+            case SmGui::DRAW_STEP_CHECKBOX:
+            case SmGui::DRAW_STEP_SLIDER_FLOAT:
+            case SmGui::DRAW_STEP_INPUT_TEXT:
+            case SmGui::DRAW_STEP_INPUT_FLOAT:
+            case SmGui::DRAW_STEP_INPUT_DOUBLE:
+                menuControls.insert(elements[i + 1].str);
+                break;
+            default:
+                break;
+            }
+        }
+        for (size_t i = 0; i + 2 < elements.size(); ++i) {
+            if (elements[i].type == SmGui::DRAW_LIST_ELEM_TYPE_DRAW_STEP && elements[i].step == SmGui::DRAW_STEP_COMBO &&
+                elements[i + 1].str == SERVER_SOURCE_SELECTOR_ID) {
+                selectedRemoteSource = elements[i + 2].i;
+                break;
+            }
+        }
         pendingMenu.publish(std::move(updated));
         return true;
     }
@@ -210,18 +239,27 @@ namespace server {
         applyRxPrebufferModeLocked(true);
     }
 
-    void Client::startStream() {
-        acceptIq = true;
-        sendCommand(COMMAND_START, 0);
+    bool Client::startStream(uint64_t playbackId) {
+        std::lock_guard lock(sendMtx);
+        acceptingIqFor = playbackId;
+        int size = 0;
+        if (recoverableSourceErrors) {
+            memcpy(s_cmd_data, &playbackId, sizeof(playbackId));
+            size = sizeof(playbackId);
+        }
+        if (sendCommandLocked(COMMAND_START, size)) { return true; }
+        acceptingIqFor = 0;
+        return false;
     }
 
     void Client::stopStream() {
-        acceptIq = false;
+        stopAcceptingIq();
         sendCommand(COMMAND_STOP, 0);
     }
 
     void Client::close() {
         // Stop worker
+        stopAcceptingIq();
         decompIn.stopWriter();
         if (sock) { sock->close(); }
         if (workerThread.joinable()) { workerThread.join(); }
@@ -236,11 +274,56 @@ namespace server {
         return sock && sock->isOpen();
     }
 
-    bool Client::publishIq(size_t size) {
+    void Client::stopAcceptingIq() {
+        {
+            std::lock_guard lock(bufferMtx);
+            acceptingIqFor = 0;
+        }
+        sampleRateApplied.notify_all();
+    }
+
+    void Client::setReceiveSampleRate(double rate) {
+        {
+            std::lock_guard lock(bufferMtx);
+            // The socket reader owns this transition and cannot feed the
+            // decoder while we discard its old-rate input and prebuffer.
+            decomp.stop();
+            chain.stop();
+            decompIn.flush();
+            chain.discardUnreadInput();
+            chain.setSampleRate(rate);
+            decomp.start();
+            chain.start();
+        }
+        receivedState.sampleRate = rate;
+        ++receivedState.rateRevision;
+        pendingState.publish(receivedState);
+    }
+
+    void Client::acknowledgeSampleRate(uint64_t revision) {
+        if (appliedRateRevision.load() >= revision) { return; }
+        {
+            std::lock_guard lock(bufferMtx);
+            appliedRateRevision = std::max(appliedRateRevision.load(), revision);
+        }
+        sampleRateApplied.notify_all();
+    }
+
+    bool Client::publishIq(size_t size, uint64_t playbackId) {
         uint16_t sampleType;
         memcpy(&sampleType, decompIn.writeBuf + 2, sizeof(sampleType));
         const int width = dsp::compression::SampleStreamDecompressor::bytesPerSample(sampleType);
         if (!width || size - SAMPLE_STREAM_HEADER_SIZE < size_t(width)) { return true; }
+        const auto revision = receivedState.rateRevision;
+        if (appliedRateRevision.load() < revision) {
+            // Hold the first new-rate block in the decoder's write buffer.
+            // Stop and disconnect also release this wait.
+            std::unique_lock lock(bufferMtx);
+            sampleRateApplied.wait(lock, [&] {
+                return appliedRateRevision.load() >= revision || acceptingIqFor.load() != playbackId;
+            });
+        }
+        if (acceptingIqFor.load() != playbackId) { return true; }
         if (!decompIn.swap(static_cast<int>(size))) { return false; }
         ++receivedIq;
         return true;
@@ -308,15 +391,12 @@ namespace server {
                     }
                     else if (receivedState.sampleRate != samplerate) {
                         try {
-                            std::lock_guard bufferLock(bufferMtx);
-                            chain.setSampleRate(samplerate);
+                            setReceiveSampleRate(samplerate);
                         }
                         catch (const std::exception& e) {
                             flog::error("Could not apply SDRIAK server sample rate: {}", e.what());
                             break;
                         }
-                        receivedState.sampleRate = samplerate;
-                        pendingState.publish(receivedState);
                     }
                 }
                 else if (r_cmd_hdr->cmd == COMMAND_SET_TUNING_LIMITS && r_pkt_hdr->size == sizeof(PacketHeader) + sizeof(CommandHeader) + 1 + 2 * sizeof(double)) {
@@ -385,12 +465,14 @@ namespace server {
                     flog::error("Invalid baseband packet size from server: {0}", payloadSize);
                     break;
                 }
-                if (!acceptIq) { continue; }
+                const auto playbackId = acceptingIqFor.load();
+                if (!playbackId) { continue; }
                 memcpy(decompIn.writeBuf, r_pkt_data, payloadSize);
-                if (!publishIq(payloadSize)) { break; }
+                if (!publishIq(payloadSize, playbackId)) { break; }
             }
             else if (r_pkt_hdr->type == PACKET_TYPE_BASEBAND_COMPRESSED) {
-                if (!acceptIq) { continue; }
+                const auto playbackId = acceptingIqFor.load();
+                if (!playbackId) { continue; }
                 size_t outCount = ZSTD_decompressDCtx(dctx.get(), decompIn.writeBuf, (size_t)DECOMP_INPUT_BUFFER_SIZE, r_pkt_data, payloadSize);
                 if (ZSTD_isError(outCount)) {
                     flog::error("Failed to decompress server baseband packet: {0}", ZSTD_getErrorName(outCount));
@@ -400,16 +482,32 @@ namespace server {
                     flog::error("Invalid decompressed baseband size from server: {0}", outCount);
                     break;
                 }
-                if (outCount && !publishIq(outCount)) { break; }
+                if (outCount && !publishIq(outCount, playbackId)) { break; }
             }
             else if (r_pkt_hdr->type == PACKET_TYPE_ERROR) {
                 uint8_t err = (r_pkt_hdr->size > sizeof(PacketHeader)) ? r_pkt_data[0] : ERROR_INVALID_PACKET;
                 if (err == ERROR_UPSTREAM_SOURCE_FAILED && protocolReady) {
-                    upstreamErrorMessage = "The upstream SDR source failed";
-                    if (payloadSize > 1 && payloadSize <= 1 + SERVER_SOURCE_ERROR_MAX_BYTES) {
-                        upstreamErrorMessage += ": ";
-                        upstreamErrorMessage.append(reinterpret_cast<const char*>(r_pkt_data + 1), payloadSize - 1);
+                    uint64_t playbackId = 0;
+                    size_t offset = 1;
+                    if (recoverableSourceErrors) {
+                        offset += sizeof(playbackId);
+                        if (payloadSize < offset || payloadSize > offset + SERVER_SOURCE_ERROR_MAX_BYTES) { break; }
+                        memcpy(&playbackId, r_pkt_data + 1, sizeof(playbackId));
+                        if (!playbackId) { break; }
                     }
+                    std::string message = "The upstream SDR source failed";
+                    if (payloadSize > offset && payloadSize <= offset + SERVER_SOURCE_ERROR_MAX_BYTES) {
+                        message += ": ";
+                        message.append(reinterpret_cast<const char*>(r_pkt_data + offset), payloadSize - offset);
+                    }
+                    if (playbackId) {
+                        auto expected = playbackId;
+                        if (acceptingIqFor.compare_exchange_strong(expected, 0)) {
+                            pendingSourceFailure.publish({playbackId, std::move(message)});
+                        }
+                        continue;
+                    }
+                    upstreamErrorMessage = std::move(message);
                     hasUpstreamError = true;
                     break;
                 }
@@ -445,7 +543,8 @@ namespace server {
         {
             std::lock_guard lck(sendMtx);
             HelloPayload hello = makeHelloPayload(SERVER_PROTOCOL_CAP_HEARTBEAT | SERVER_PROTOCOL_CAP_AUTH |
-                                                   SERVER_PROTOCOL_CAP_SOURCE_ERROR | SERVER_PROTOCOL_CAP_MENU_INVALIDATION);
+                                                   SERVER_PROTOCOL_CAP_SOURCE_ERROR | SERVER_PROTOCOL_CAP_MENU_INVALIDATION |
+                                                   SERVER_PROTOCOL_CAP_RECOVERABLE_SOURCE_ERROR);
             memcpy(s_cmd_data, &hello, sizeof(hello));
             sendCommandLocked(COMMAND_HELLO, sizeof(hello));
         }
@@ -467,6 +566,7 @@ namespace server {
         // The worker's dead-link watchdog only arms once protocolReady is
         // also set: the server doesn't heartbeat during the handshake.
         serverHeartbeat = (hello.capabilities & SERVER_PROTOCOL_CAP_HEARTBEAT) != 0;
+        recoverableSourceErrors = (hello.capabilities & SERVER_PROTOCOL_CAP_RECOVERABLE_SOURCE_ERROR) != 0;
 
         if ((hello.capabilities & SERVER_PROTOCOL_CAP_AUTH) != 0) {
             if (!authKey) { return CONN_ERR_AUTH; }
