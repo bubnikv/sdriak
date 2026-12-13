@@ -62,7 +62,8 @@ private:
     static void selected(void* ctx) {
         auto& source = *static_cast<SpectranHTTPSourceModule*>(ctx);
         core::setInputSampleRate(source.appliedSampleRate);
-        source.updatePlayButton();
+        // Play opens the connection.
+        if (!headless()) { gui::mainWindow.playButtonLocked = false; }
     }
 
     static void deselected(void* ctx) {
@@ -75,20 +76,13 @@ private:
     static void start(void* ctx) {
         auto& source = *static_cast<SpectranHTTPSourceModule*>(ctx);
         if (!source.playback.request()) { return; }
-        if (!source.session) { source.connect(true); }
+        source.connect();
     }
 
     static void stop(void* ctx) {
         auto& source = *static_cast<SpectranHTTPSourceModule*>(ctx);
-        if (!source.playback.requested()) { return; }
-        if (!source.client) {
-            source.retireSession();
-            source.updatePlayButton();
-            return;
-        }
-        source.client->stop();
-        source.playback.stop();
-        source.run = 0;
+        // An open connection is a full-rate IQ stream, so Stop closes it.
+        static_cast<SpectranHTTPSourceModule*>(ctx)->retireSession();
     }
 
     static void tune(double frequency, void* ctx) {
@@ -115,15 +109,9 @@ private:
                     stage != source.playback.stage()};
     }
 
-    void updatePlayButton() {
-        if (!headless()) { gui::mainWindow.playButtonLocked = client == nullptr; }
-    }
-
-    // Play keeps its request while it connects. Connect starts over.
-    void connect(bool playAfterConnect = false) {
-        if (playAfterConnect) { retireConnection(); }
-        else { retireSession(); }
-        updatePlayButton();
+    // Called by Play, which keeps its request while the connection opens.
+    void connect() {
+        retireConnection();
         connectionError.clear();
         playback.clearFailure();
         try {
@@ -151,7 +139,6 @@ private:
     bool failSession(std::string reason) {
         const bool active = playback.stop();
         retireSession();
-        updatePlayButton();
         connectionError = std::move(reason);
         flog::warn("Spectran HTTP: {}", connectionError);
         if (active) { playback.reportFailure(connectionError); }
@@ -166,7 +153,6 @@ private:
         if (!client) {
             client = session->client();
             if (!client) { return true; }
-            updatePlayButton();
             if (headlessTuneBeforeConnect) {
                 client->setCenterFrequency(*headlessTuneBeforeConnect);
                 headlessTuneBeforeConnect.reset();
@@ -211,41 +197,24 @@ private:
 
     void drawMenu() {
         const bool active = playback.requested();
-        const bool targetLocked = session || active;
         // SmGui still delivers headless actions for items drawn disabled.
         char hostDraft[sizeof hostname];
         std::memcpy(hostDraft, hostname, sizeof hostname);
         int portDraft = port;
-        if (targetLocked) { SmGui::BeginDisabled(); }
-        if (SmGui::InputText(hostLabel.c_str(), hostDraft, sizeof hostDraft) && !targetLocked) {
+        if (active) { SmGui::BeginDisabled(); }
+        if (SmGui::InputText(hostLabel.c_str(), hostDraft, sizeof hostDraft) && !active) {
             std::memcpy(hostname, hostDraft, sizeof hostname);
             config.edit().set("hostname", std::string(hostname));
         }
         SmGui::SameLine();
         SmGui::FillWidth();
-        if (SmGui::InputInt(portLabel.c_str(), &portDraft, 0, 0) && !targetLocked) {
+        if (SmGui::InputInt(portLabel.c_str(), &portDraft, 0, 0) && !active) {
             port = portDraft;
             config.edit().set("port", port);
         }
-        if (targetLocked) { SmGui::EndDisabled(); }
-
-        if (active) { SmGui::BeginDisabled(); }
-        SmGui::FillWidth();
-        SmGui::ForceSync();
-        const char* action = client ? "Disconnect##spectran_http_source"
-            : (session ? "Cancel##spectran_http_source" : "Connect##spectran_http_source");
-        if (SmGui::Button(action) && !active) {
-            if (session) {
-                retireSession();
-                updatePlayButton();
-            }
-            else { connect(); }
-        }
         if (active) { SmGui::EndDisabled(); }
 
-        if (playback.started()) { SmGui::Text(playback.status()); }
-        else if (client) { SmGui::Text("Connected"); }
-        else if (session) { SmGui::Text("Connecting..."); }
+        if (active) { SmGui::Text(playback.status()); }
         else if (connectionError.empty()) { SmGui::Text("Not connected"); }
         else { SmGui::TextColoredF(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "%s", connectionError.c_str()); }
         if (!tuneError.empty()) { SmGui::TextColoredF(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "%s", tuneError.c_str()); }
