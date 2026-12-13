@@ -227,21 +227,28 @@ namespace ImGui {
             updateWaterfallTexture();
         }
         window->DrawList->AddRectFilled(wfMin, wfMax, IM_COL32(0, 0, 0, 255));
-        const double width = viewBandwidth / wholeBandwidth;
-        const double left = (viewOffset - viewBandwidth / 2.0) / wholeBandwidth;
+        const auto [left, width] = _fullUpdate
+            ? TextureRow{(viewOffset - viewBandwidth / 2.0) / wholeBandwidth, viewBandwidth / wholeBandwidth}
+            : TextureRow{0.0, 1.0};
+        // With full updates off, each uploaded row keeps its original
+        // screen positions even when later rows use a different view.
+        const auto displayRow = [this](int slot) {
+            const auto row = textureRows[slot];
+            return !_fullUpdate && row.width > 0.0 ? TextureRow{0.0, 1.0} : row;
+        };
         for (int age = 0; age < history.size() && width > 0.0;) {
             const int slot = history.slot(age);
-            const auto row = textureRows[slot];
+            const auto row = displayRow(slot);
             int count = 1;
-            while (age + count < history.size() && slot + count < waterfallHeight &&
-                   textureRows[slot + count].left == row.left && textureRows[slot + count].width == row.width) {
+            while (age + count < history.size() && slot + count < waterfallHeight) {
+                const auto next = displayRow(slot + count);
+                if (next.left != row.left || next.width != row.width) { break; }
                 ++count;
             }
             if (row.width > 0.0) {
                 const double start = std::max(left, row.left);
                 const double end = std::min(left + width, row.left + row.width);
                 if (start < end) {
-                    // Pending rows still use their last uploaded frequency interval.
                     const ImVec2 min(wfMin.x + dataWidth * ((start - left) / width), wfMin.y + age);
                     const ImVec2 max(wfMin.x + dataWidth * ((end - left) / width), min.y + count);
                     // Span the run's first to last texel centres. With a
@@ -1510,7 +1517,9 @@ namespace ImGui {
 
     void WaterFall::setFullWaterfallUpdate(bool fullUpdate) {
         std::lock_guard<std::recursive_mutex> lck(buf_mtx);
+        if (_fullUpdate == fullUpdate) { return; }
         _fullUpdate = fullUpdate;
+        if (_fullUpdate) { updateWaterfallFb(); }
     }
 
     void WaterFall::setWaterfallMin(float min) {
