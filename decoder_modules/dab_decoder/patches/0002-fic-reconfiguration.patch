@@ -1,48 +1,48 @@
-From 43f3f4445cf4abdc174a492aa9e258c053160ab6 Mon Sep 17 00:00:00 2001
-From: SDRIAK <sdriak@invalid>
-Date: Sat, 12 Dec 2026 18:17:22 +0100
-Subject: [PATCH 2/3] fic: signal multiplex reconfigurations, keep the next
- configuration out
+Subject: [PATCH 2/3] fic: expose the current multiplex reconfiguration state
 
-DAB_Database_Updater keeps the first value it sees for each field, so an
-application has to rebuild the database when a reconfiguration takes effect
-(EN 300 401 clause 6.5). This makes that moment visible and keeps the
-announcement from polluting the current configuration:
-- Accept FIG 0/0 with the occurrence change byte, present while the change
-  flags are set; it was dropped as malformed.
-- Publish the change flags in DAB_Misc_Info.
-- Skip MCI FIGs (0/1, 0/2, 0/3, 0/4, 0/8) with C/N = 1, which describe the
-  next configuration.
----
- src/dab/dab_misc_info.h       |  2 ++
- src/dab/fic/fig_processor.cpp | 11 ++++++++++-
- src/dab/radio_fig_handler.cpp |  1 +
- 3 files changed, 13 insertions(+), 1 deletion(-)
+DAB-Radio retains the first value it sees for each database field. The
+receiver needs the latest current FIG 0/7 configuration counter so it can
+rebuild after a reception gap that hides the FIG 0/0 announcement. Publish
+the ensemble ID, flags, and count separately from the database, and keep
+next-configuration MCI (including FIG 0/7) out of current state.
+
+Accept FIG 0/0 with its optional occurrence byte so the change flags
+remain available for ensembles that do not send a configuration counter.
 
 diff --git a/src/dab/dab_misc_info.h b/src/dab/dab_misc_info.h
-index 96515dc..4b0b4fe 100644
+index 96515dc..be047d8 100644
 --- a/src/dab/dab_misc_info.h
 +++ b/src/dab/dab_misc_info.h
-@@ -26,4 +26,6 @@ struct DAB_Datetime {
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include <stdint.h>
++#include <optional>
+ 
+ // NOTE: This extra information that is given that we dont' really have a need for
+ 
+@@ -26,4 +27,8 @@ struct DAB_Datetime {
  struct DAB_Misc_Info {
      DAB_Datetime datetime;
      DAB_CIF_Counter cif_counter;
-+    // FIG 0/0 change flags, non-zero while a reconfiguration is announced.
++    // FIG 0/0 and the latest current-configuration FIG 0/7.
++    std::optional<uint16_t> ensemble_id;
 +    uint8_t change_flags = 0;
++    std::optional<uint16_t> reconfiguration_count;
  };
 \ No newline at end of file
 diff --git a/src/dab/fic/fig_processor.cpp b/src/dab/fic/fig_processor.cpp
-index b83f438..8a6ea4c 100644
+index b83f438..a00e8e5 100644
 --- a/src/dab/fic/fig_processor.cpp
 +++ b/src/dab/fic/fig_processor.cpp
-@@ -172,6 +172,14 @@ void FIG_Processor::ProcessFIG_Type_0(tcb::span<const uint8_t> buf) {
+@@ -172,6 +172,15 @@ void FIG_Processor::ProcessFIG_Type_0(tcb::span<const uint8_t> buf) {
  
      auto field_buf = buf.subspan(1);
  
 +    // DOC: ETSI EN 300 401
 +    // Clause 5.2.2.1: for MCI, C/N = 1 signals the next configuration, which
 +    // must not be mixed into the current one.
-+    const bool is_mci = extension == 1 || extension == 2 || extension == 3 || extension == 4 || extension == 8;
++    const bool is_mci = extension == 1 || extension == 2 || extension == 3 ||
++                        extension == 4 || extension == 7 || extension == 8;
 +    if (header.cn && is_mci) {
 +        return;
 +    }
@@ -50,7 +50,7 @@ index b83f438..8a6ea4c 100644
      switch (extension) {
      case 0 : ProcessFIG_Type_0_Ext_0 (header, field_buf); break;
      case 1 : ProcessFIG_Type_0_Ext_1 (header, field_buf); break;
-@@ -265,7 +273,8 @@ void FIG_Processor::ProcessFIG_Type_0_Ext_0(
+@@ -265,7 +274,8 @@ void FIG_Processor::ProcessFIG_Type_0_Ext_0(
  {
      const int N = (int)buf.size();
      const int nb_field_bytes = 4;
@@ -61,17 +61,32 @@ index b83f438..8a6ea4c 100644
              nb_field_bytes, N);
          return;
 diff --git a/src/dab/radio_fig_handler.cpp b/src/dab/radio_fig_handler.cpp
-index 2b92fb2..4d2466b 100644
+index 2b92fb2..28cb4b6 100644
 --- a/src/dab/radio_fig_handler.cpp
 +++ b/src/dab/radio_fig_handler.cpp
-@@ -27,6 +27,7 @@ void Radio_FIG_Handler::OnEnsemble_1_ID(
+@@ -25,8 +25,14 @@ void Radio_FIG_Handler::OnEnsemble_1_ID(
+     }
+ 
      if (m_misc_info) {
++        const auto id = ensemble_id.get_unique_identifier();
++        if (m_misc_info->ensemble_id != id) {
++            m_misc_info->ensemble_id = id;
++            m_misc_info->reconfiguration_count.reset();
++        }
          m_misc_info->cif_counter.upper_count = cif_upper;
          m_misc_info->cif_counter.lower_count = cif_lower;
 +        m_misc_info->change_flags = change_flags;
      }
  }
  
--- 
-2.51.0.windows.2
-
+@@ -315,6 +321,10 @@ void Radio_FIG_Handler::OnServiceLinkage_1_DRM_ID(
+ void Radio_FIG_Handler::OnConfigurationInformation_1(
+     const uint8_t nb_services, const uint16_t reconfiguration_count)
+ {
++    // The database retains its first value. The receiver needs the latest count.
++    if (m_misc_info && m_misc_info->ensemble_id) {
++        m_misc_info->reconfiguration_count = reconfiguration_count;
++    }
+     if (!m_updater) return;
+     auto& u = m_updater->GetEnsembleUpdater();
+     u.SetNumberServices(nb_services);

@@ -2,24 +2,37 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
+#include "dab/dab_misc_info.h"
 #include "receiver.h"
 
 namespace dab {
-    // Follows the FIG 0/0 change flags. A multiplex reconfiguration is
-    // announced with non-zero flags for some seconds and takes effect when the
-    // flags return to zero (EN 300 401 clause 6.5).
     class ReconfigurationTracker {
     public:
-        // Returns true on the frame where an announced change takes effect.
-        bool update(uint8_t changeFlags) {
-            const bool effective = m_announced && changeFlags == 0;
-            m_announced = changeFlags != 0;
-            return effective;
+        bool update(const DAB_Misc_Info& info) {
+            if (!info.ensemble_id) { return false; }
+            if (info.ensemble_id != m_ensembleId) {
+                m_ensembleId = info.ensemble_id;
+                m_configurationCount.reset();
+                m_announced = false;
+            }
+
+            // FIG 0/7 identifies the current configuration even if reception
+            // missed the announcement. Use FIG 0/0 flags for ensembles that
+            // have yet to provide a configuration counter.
+            const bool changed = m_configurationCount
+                ? (info.reconfiguration_count && info.reconfiguration_count != m_configurationCount)
+                : (m_announced && info.change_flags == 0);
+            if (info.reconfiguration_count) { m_configurationCount = info.reconfiguration_count; }
+            m_announced = info.change_flags != 0;
+            return changed;
         }
 
     private:
+        std::optional<uint16_t> m_ensembleId;
+        std::optional<uint16_t> m_configurationCount;
         bool m_announced = false;
     };
 

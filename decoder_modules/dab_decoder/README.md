@@ -1,11 +1,12 @@
 # DAB/DAB+ decoder
 
-SDRIAK builds the module by default. Enable **DAB Decoder** in Module Manager,
-tune its VFO to a Band III DAB ensemble, and choose an audio service in the
-decoder panel. Select the output device in Sinks. The VFO is 1.712 MHz wide,
-the DAB channel raster, and feeds the receiver 2.048 MS/s IQ. Replay an IQ
-recording centred on the ensemble with File Source to use the same path
-offline.
+SDRIAK builds the module by default. Fresh installs and upgrades get an
+enabled **DAB Decoder** in Module Manager. Upgrades keep any existing DAB
+instance and its settings. Tune the decoder's VFO to a Band III DAB ensemble,
+choose an audio service in its panel, and select the output device in Sinks.
+The 1.712 MHz VFO matches the DAB channel raster and feeds the receiver
+2.048 MS/s IQ. Replay an IQ recording centred on the ensemble with File
+Source to use the same path offline.
 
 The receiver supports Mode I, classic DAB MP2 and DAB+ HE-AAC stereo or mono
 audio, dynamic labels and MOT slideshow images. Tuning the VFO or the source
@@ -14,12 +15,12 @@ chosen on each ensemble, by ensemble and service ID, in
 `dab_decoder_config.json`, and plays the first service of an ensemble it has
 not seen.
 
-When the broadcaster reconfigures the multiplex, the receiver reads the
-ensemble again at the moment the change takes effect: FIG 0/0 announces it
-with the change flags, and the announced next configuration is kept apart from
-the current one. The service that was playing resumes by service ID, also when
-it moved to another subchannel; the decoder waits up to six seconds for it to
-reappear before it plays another service.
+When the current FIG 0/7 configuration counter changes, the receiver reads
+the ensemble again. This also handles reception gaps that hide the
+announcement. For ensembles that provide only FIG 0/0, the receiver follows
+the change flags. The service that was playing resumes by service ID, even
+if it moved to another subchannel. The decoder waits up to six seconds for
+it to reappear before it plays another service.
 
 The panel shows the synchronisation state, frequency offset and signal level,
 the bit rate and protection of the service, and the error state of the audio

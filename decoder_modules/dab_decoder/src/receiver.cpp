@@ -304,8 +304,8 @@ namespace dab {
         // by ID and resumes once the new database lists it.
         void rebuildRadio() {
             flog::info("DAB decoder: the ensemble was reconfigured, reading it again");
+            // Keep the last observed configuration across the database reset.
             m_radio = makeRadio();
-            m_reconfiguration = {};
             m_keptService = m_selected;
             m_keptFrames = 0;
             m_playingSubchannel = -1;
@@ -324,7 +324,7 @@ namespace dab {
             // BasicRadio completes all channel callbacks before Process returns.
             // This thread owns the channel controls and the ensemble database.
             m_radio->Process(bits);
-            if (m_reconfiguration.update(m_radio->GetMiscInfo().change_flags)) {
+            if (m_reconfiguration.update(m_radio->GetMiscInfo())) {
                 rebuildRadio();
                 return;
             }

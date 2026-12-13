@@ -127,6 +127,29 @@ namespace core {
     }
 };
 
+#ifdef SDRIAK_HAS_DAB_DECODER
+static void addDefaultModuleInstance(ConfigManager::EditSection& instances,
+                                     const std::string& defaultName, const json& defaultInstance) {
+    const json* entries = instances.peek();
+    // Missing or invalid module lists are repaired from the defaults below.
+    if (!entries || !entries->is_object()) { return; }
+
+    const auto& module = defaultInstance.at("module");
+    const bool alreadyPresent = std::any_of(entries->begin(), entries->end(), [&](const json& entry) {
+        if (entry.is_string()) { return entry == module; }
+        const auto type = entry.find("module");
+        return type != entry.end() && *type == module;
+    });
+    if (alreadyPresent) { return; }
+
+    std::string name = defaultName;
+    for (int suffix = 2; instances.contains(name); ++suffix) {
+        name = defaultName + " (" + std::to_string(suffix) + ")";
+    }
+    instances.set(name, defaultInstance);
+}
+#endif
+
 // main
 int sdrpp_main(int argc, char* argv[]) {
 #ifdef _WIN32
@@ -178,11 +201,17 @@ int sdrpp_main(int argc, char* argv[]) {
     }
 
     // ======== DEFAULT CONFIG ========
-    constexpr int CURRENT_CONFIG_VERSION = 1;
-    json defConfig;
     // Increment when a released core config needs an explicit migration. Nested
     // subsystems may carry their own versions as frequencyMemory does below.
-    defConfig["configVersion"] = CURRENT_CONFIG_VERSION;
+    constexpr int CURRENT_CONFIG_VERSION = 2;
+#ifdef SDRIAK_HAS_DAB_DECODER
+    constexpr int DEFAULT_CONFIG_VERSION = CURRENT_CONFIG_VERSION;
+#else
+    // Defer the version 2 migration until a build with DAB opens this config.
+    constexpr int DEFAULT_CONFIG_VERSION = 1;
+#endif
+    json defConfig;
+    defConfig["configVersion"] = DEFAULT_CONFIG_VERSION;
     defConfig["bandColors"]["amateur"] = "#FF0000FF";
     defConfig["bandColors"]["aviation"] = "#00FF00FF";
     defConfig["bandColors"]["broadcast"] = "#0000FFFF";
@@ -310,7 +339,7 @@ int sdrpp_main(int argc, char* argv[]) {
 
     defConfig["moduleInstances"]["Radio"] = "radio";
 #ifdef SDRIAK_HAS_DAB_DECODER
-    defConfig["moduleInstances"]["DAB Decoder"] = {{"module", "dab_decoder"}, {"enabled", false}};
+    defConfig["moduleInstances"]["DAB Decoder"] = {{"module", "dab_decoder"}, {"enabled", true}};
 #endif
     defConfig["moduleInstances"]["Radiosonde Decoder"]["module"] = "radiosonde_decoder";
     defConfig["moduleInstances"]["Radiosonde Decoder"]["enabled"] = false;
@@ -465,13 +494,18 @@ int sdrpp_main(int argc, char* argv[]) {
         int storedConfigVersion = 0;
         const bool validConfigVersion =
             configAccess.tryGet("configVersion", storedConfigVersion);
-        if (!validConfigVersion || storedConfigVersion < CURRENT_CONFIG_VERSION) {
+        if (!validConfigVersion || storedConfigVersion < DEFAULT_CONFIG_VERSION) {
             flog::info("Migrating core config schema from version {0} to {1}",
                        storedConfigVersion,
-                       CURRENT_CONFIG_VERSION);
-            // Version 1 establishes the explicit schema marker. Future migrations
-            // run immediately before advancing this value.
-            configAccess.set("configVersion", CURRENT_CONFIG_VERSION);
+                       DEFAULT_CONFIG_VERSION);
+#ifdef SDRIAK_HAS_DAB_DECODER
+            if (storedConfigVersion < 2) {
+                auto instances = configAccess.section("moduleInstances");
+                addDefaultModuleInstance(instances, "DAB Decoder",
+                                         defConfig.at("moduleInstances").at("DAB Decoder"));
+            }
+#endif
+            configAccess.set("configVersion", DEFAULT_CONFIG_VERSION);
         }
         else if (storedConfigVersion > CURRENT_CONFIG_VERSION) {
             flog::warn("Core config schema version {0} is newer than supported version {1}; "

@@ -32,14 +32,13 @@ dab_fetch(dab_viterbi williamyang98/ViterbiDecoderCpp
 # pristine. Each patch's header explains it:
 #  0001 FFTW planning under the process-wide FFTW mutex, profiler off,
 #       silence guard in coarse frequency sync, atomic frequency offsets.
-#  0002 FIG 0/0 change flags in DAB_Misc_Info and next-configuration MCI
-#       skipped, so the receiver can rebuild at a multiplex reconfiguration.
+#  0002 Current FIG 0/7 configuration counter and FIG 0/0 change flags in
+#       DAB_Misc_Info, with next-configuration MCI kept out of the database.
 #  0003 Hooks for compiling the Viterbi decoder once per instruction set.
 #  0004 SSE4.1 gate on the 128-bit PLL kernel, which uses _mm_round_ps.
 #  0005 <fmt/format.h> in mp2_audio_decoder.cpp, which calls fmt::format.
-# The copy is refreshed when the revision or a patch changes. configure_file
-# rewrites only files whose content differs, so a refresh recompiles just the
-# files that changed.
+# The stamp tracks the pinned revision and patches, plus the source tree when
+# FETCHCONTENT_SOURCE_DIR_DAB_RADIO points to a local checkout.
 set(dab_patches
     "${CMAKE_CURRENT_SOURCE_DIR}/patches/0001-ofdm-fftw-lock-profiler-silence-atomics.patch"
     "${CMAKE_CURRENT_SOURCE_DIR}/patches/0002-fic-reconfiguration.patch"
@@ -53,15 +52,36 @@ foreach (patch IN LISTS dab_patches)
     file(SHA256 "${patch}" patch_hash)
     string(APPEND dab_patch_stamp " ${patch_hash}")
 endforeach ()
+
+if (FETCHCONTENT_SOURCE_DIR_DAB_RADIO)
+    # Watch the files for edits and the glob for additions and deletions, even
+    # when the existing patched copy matches the stamp.
+    file(GLOB_RECURSE dab_radio_files CONFIGURE_DEPENDS "${dab_radio_SOURCE_DIR}/src/*")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${dab_radio_files})
+    get_filename_component(dab_override_path "${dab_radio_SOURCE_DIR}" REALPATH)
+    set(dab_override_inputs "${dab_override_path}\n")
+    foreach (file IN LISTS dab_radio_files)
+        file(RELATIVE_PATH dab_relative_file "${dab_radio_SOURCE_DIR}" "${file}")
+        file(SHA256 "${file}" dab_source_hash)
+        string(APPEND dab_override_inputs "${dab_relative_file}:${dab_source_hash}\n")
+    endforeach ()
+    string(SHA256 dab_override_hash "${dab_override_inputs}")
+    string(APPEND dab_patch_stamp " ${dab_override_hash}")
+endif ()
+
 set(dab_applied_stamp "")
 if (EXISTS "${dab_patched_root}/patches.stamp")
     file(READ "${dab_patched_root}/patches.stamp" dab_applied_stamp)
 endif ()
 if (NOT dab_applied_stamp STREQUAL dab_patch_stamp)
-    file(REMOVE "${dab_patched_root}/patches.stamp")
-    file(GLOB_RECURSE dab_radio_files RELATIVE "${dab_radio_SOURCE_DIR}" "${dab_radio_SOURCE_DIR}/src/*")
+    # Recreate the tree so files removed from the source cannot survive here.
+    file(REMOVE_RECURSE "${dab_patched_root}")
+    if (NOT FETCHCONTENT_SOURCE_DIR_DAB_RADIO)
+        file(GLOB_RECURSE dab_radio_files "${dab_radio_SOURCE_DIR}/src/*")
+    endif ()
     foreach (file IN LISTS dab_radio_files)
-        configure_file("${dab_radio_SOURCE_DIR}/${file}" "${dab_patched_root}/${file}" COPYONLY)
+        file(RELATIVE_PATH dab_relative_file "${dab_radio_SOURCE_DIR}" "${file}")
+        configure_file("${file}" "${dab_patched_root}/${dab_relative_file}" COPYONLY)
     endforeach ()
     foreach (patch IN LISTS dab_patches)
         patch_apply_git_or_fail("${dab_patched_root}" "${patch}")

@@ -23,7 +23,9 @@ if (OPT_BUILD_TESTS AND NOT ANDROID AND TARGET dab_viterbi_scalar)
 endif ()
 
 if (OPT_BUILD_TESTS AND NOT ANDROID)
-    add_executable(dab_reconfiguration_tests tests/reconfiguration_tests.cpp)
+    add_executable(dab_reconfiguration_tests
+        tests/reconfiguration_tests.cpp
+        "${engine_dir}/ofdm/ofdm_modulator.cpp")
     target_include_directories(dab_reconfiguration_tests PRIVATE
         src "${engine_dir}" "${dab_viterbi_SOURCE_DIR}/include")
     target_link_libraries(dab_reconfiguration_tests PRIVATE dab_receiver sdrpp_core)
@@ -34,4 +36,10 @@ if (OPT_BUILD_TESTS AND NOT ANDROID)
     add_test(NAME dab_reconfiguration_tests COMMAND dab_reconfiguration_tests)
     set_tests_properties(dab_reconfiguration_tests PROPERTIES TIMEOUT 15)
     sdrpp_stage_runtime_dlls(dab_reconfiguration_tests)
+
+    add_executable(dab_fine_frequency_offset_tests tests/fine_frequency_offset_tests.cpp)
+    target_include_directories(dab_fine_frequency_offset_tests PRIVATE src)
+    target_link_libraries(dab_fine_frequency_offset_tests PRIVATE Threads::Threads)
+    add_test(NAME dab_fine_frequency_offset_tests COMMAND dab_fine_frequency_offset_tests)
+    set_tests_properties(dab_fine_frequency_offset_tests PROPERTIES TIMEOUT 15)
 endif ()
