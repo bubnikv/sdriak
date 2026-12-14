@@ -51,6 +51,8 @@ itself belongs in `design/` or `todo/`. Fork surveys live in
 - [libcurl-integration.md](design/libcurl-integration.md) — libcurl is core-owned; plugins must not link it
 - [config-access.md](design/config-access.md) — config access lifetimes and
   porting modules from upstream SDR++
+- [SmGui](design/smgui.md) — local and remote source menus, startup edits, and
+  the SDRIAK menu protocol
 
 **Research**
 - [band-stacking.md](research/band-stacking.md) — what a band-stack register contains, when it is written, what a band boundary is
