@@ -13,7 +13,7 @@ validates that list and draws it using its own ImGui context. [SmGui interface](
 | Operator intent | Module API | Apply behavior |
 | --- | --- | --- |
 | Adjust a setting that affects a running source | Ordinary SmGui input, checkbox, slider, or combo | Apply immediately. Use `ForceSync()` before a supported widget when the change needs an authoritative menu refresh. |
-| Edit a startup field, such as the Mirisdr custom sample rate | `SmGui::StartupEdits` with `InputIntOnPlay`, `InputTextOnPlay`, or `CheckboxOnPlay` | Apply eligible text and integer drafts when editing ends. A click makes a checkbox draft eligible immediately. Play applies any remaining changes before starting. On a headless server the edit uses the widget ID. |
+| Edit a startup field, such as the Mirisdr custom sample rate | `SmGui::StartupEdits` with `InputIntOnPlay`, `InputTextOnPlay`, or `CheckboxOnPlay` | Text and integer drafts become eligible when editing ends. Checkbox drafts become eligible on click. The local module applies them. In a remote menu the client submits them by widget ID. |
 | Edit a startup setting identified independently of its label | `RecordStartupControl` on the headless path and `SourceHandler::applyStartupControl` | Apply drafts on the same schedule. The server validates the setting by stable ID and replies with a result and the current menu. |
 | Run a source action that requires accepted settings, such as Connect | `RecordStartupAction` on the headless path and `SourceHandler::runStartupAction` | Submit changed prerequisites before running the action. The server replies with the outcome of the request. |
 
@@ -48,8 +48,8 @@ applies the incoming diff.
   it, and the client fetches a fresh menu in place of its optimistic display.
 - **The client locks inputs during a sync.** While a synchronized action is
   pending, the client draws ordinary inputs, combos, buttons, sliders, and
-  checkboxes disabled. Startup drafts and startup actions stay editable unless
-  Play or a pending Connect locks them.
+  checkboxes disabled. Startup fields and actions have a separate client lock
+  for Play and pending Connect requests. The server menu can also disable them.
 
 ```mermaid
 sequenceDiagram
@@ -87,8 +87,8 @@ sequenceDiagram
   to be accepted before taking action. Independent fields can apply on blur
   even when another field has a rejected draft.
 - Startup integers accept digits only. When the control supplies a range, the
-  step buttons stay within it and out-of-range typed values show a validation
-  message when editing ends.
+  step buttons stay within it and the client shows a validation message for
+  out-of-range typed values. The client checks the range before sending the edit.
 - A rejected edit leaves a draft for correction and interrupts the pending Play
   or Connect. Earlier accepted edits remain committed. A successful Connect
   reply means the source started a connection attempt. The usual source state
@@ -99,30 +99,33 @@ sequenceDiagram
 The session worker sends a batch one request at a time and waits for each
 acknowledgement before sending the next. Play has the same shape: its startup
 edits go out first, and `START` follows only after all of them are accepted.
+When a Connect batch finishes, the client releases its batch lock. SpyServer
+and RFSpace keep the endpoint fields disabled while the connection attempt
+is pending or the receiver is connected.
 
 ```mermaid
 sequenceDiagram
     participant UI as Client menu (UI thread)
     participant W as Session worker
     participant S as Server
-    Note over UI: Host edited, field loses focus
-    UI->>W: SET_STARTUP_CONTROL host (blur, ready draft)
+    Note over UI: Port edited, field loses focus
+    UI->>W: SET_STARTUP_CONTROL port (blur, ready draft)
     W->>S: SET_STARTUP_CONTROL
     S-->>W: result "" + draw list
-    Note over UI: Port edited, Connect pressed while Port has focus
+    Note over UI: Host edited, Connect pressed while Host has focus
     UI->>W: batch: prerequisites with drafts, then the action
     Note over UI: selector and startup fields locked
-    W->>S: SET_STARTUP_CONTROL port
-    alt port accepted
+    W->>S: SET_STARTUP_CONTROL host
+    alt host accepted
         S-->>W: result "" + draw list
         W->>S: RUN_STARTUP_ACTION connect
         S-->>W: result "" (attempt started) or reason + draw list
-    else port rejected
-        S-->>W: result "Port must be between 1 and 65535" + draw list
+    else host contains a space
+        S-->>W: result "Enter a host name or IP address" + draw list
         Note over W: rest of the batch dropped
-        W-->>UI: reason shown under Port, draft kept for correction
+        W-->>UI: reason shown under Host, draft kept for correction
     end
-    Note over UI: selector and startup fields unlocked
+    Note over UI: Client releases its batch lock
 ```
 
 [Draft handling](../../core/src/gui/smgui.cpp) · [SDRIAK source menu](../../source_modules/sdriak_server_source/src/main.cpp)
@@ -160,25 +163,28 @@ sequenceDiagram
 
 1. Define a stable, source-specific ID such as `spyserver.host` or
    `spyserver.connect`. Use 1–64 lowercase ASCII letters, digits, dots,
-   underscores, or hyphens. Give it a separate visible label. Keep the ID
-   stable when the label changes.
+   underscores, or hyphens. Give it a separate visible label of 1–128 bytes
+   containing neither `##` nor NUL. Keep the ID stable when the label changes.
 2. Record the current committed value in the headless menu. Use a string,
    integer, or boolean. For a string, set `max` to its allowed byte length
    excluding the terminating NUL, up to 4095 bytes. For an integer, set
-   inclusive `min` and `max`, both nonnegative. Declare prerequisite control
-   IDs in the same menu. SpyServer Connect, for example, depends on Host and
-   Port. The client resolves and orders these dependencies independently of
-   layout.
+   inclusive `min` and `max`, both nonnegative. Declare prerequisites by the
+   IDs of other typed startup controls in the same menu. The client orders
+   them independently of layout and rejects the menu if a prerequisite is
+   missing or a cycle exists. SpyServer Connect depends on Host and Port.
 3. Implement `applyStartupControl` or `runStartupAction` on the source handler.
    Check IDs, values, and current source state on the server. An empty result
    means success. Return a specific operator-facing reason on rejection. The
    action handler can receive a stale request, so check the same preconditions
    used to enable the button. The server serializes these callbacks with menu
    rendering under its control mutex.
-4. For the local menu, use `StartupEdits` to draw and retain drafts and call
-   the module's validation and apply logic before Play or Connect. Keep local
-   draft access on the UI thread, including any read or write from the source
-   start handler.
+4. For the local menu, use `StartupEdits` to draw and retain drafts. The
+   `*OnPlay` widgets return `false` on this path. The module checks `ready()`
+   during the menu frame and validates and applies eligible drafts. Before
+   Play or Connect, it validates and applies all remaining drafts the action
+   needs, including focused fields. Clear each draft after its value is
+   committed. Keep local draft access on the UI thread, including any reads
+   or writes from the source start handler.
 
 RTL-TCP shows typed Host, Port, and Raw IQ for Play. SpyServer and RFSpace
 record typed endpoint fields and a named Connect action. The Mirisdr custom
