@@ -638,7 +638,7 @@ namespace server {
             return false;
         }
         if (!isActiveSession(s)) {
-            rejectSessionLocked(s, "client session is no longer active");
+            rejectBusyLocked(s);
             return false;
         }
 
@@ -699,10 +699,10 @@ namespace server {
         return true;
     }
 
-    // The handshake finished, but a competing client holds the slot.
+    // A competing client took or kept the slot during the handshake.
     // COMMAND_DISCONNECT is what the client maps to "server busy".
     static void rejectBusyLocked(ClientSession* s) {
-        flog::info("Rejecting handshaken SDRIAK server client: the server is in use.");
+        flog::info("Rejecting SDRIAK server client: the server is in use.");
         s->protocolRejected = true;
         s->sendCommand(COMMAND_DISCONNECT, 0);
     }
