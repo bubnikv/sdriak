@@ -1,6 +1,7 @@
 #include <gui/menus/source.h>
 #include <gui/menus/source_groups.h>
 #include <algorithm>
+#include <utility>
 #include <imgui.h>
 #include <gui/gui.h>
 #include <core.h>
@@ -16,9 +17,7 @@ namespace sourcemenu {
     int sourceId = 0;
     EventHandler<std::string> sourcesChangedHandler;
     EventHandler<std::string> sourceUnregisterHandler;
-    OptionList<std::string, std::string> sources;
-    // Group of each entry in `sources`, same order.
-    std::vector<SourceGroup> sourceGroups;
+    std::vector<GroupedSource> sources;
     std::string selectedSource;
 
     int decimId = 0;
@@ -87,48 +86,35 @@ namespace sourcemenu {
     }
 
     std::vector<GroupedSource> groupedSources() {
+        auto names = sigpath::sourceManager.getSourceNames();
         std::vector<GroupedSource> grouped;
-        for (auto& name : sigpath::sourceManager.getSourceNames()) {
+        grouped.reserve(names.size());
+        for (auto& name : names) {
             const SourceManager::SourceInfo* info = sigpath::sourceManager.getSourceInfo(name);
             const auto sourceInterface = info ? info->sourceInterface : SourceManager::SourceInterface::LocalDevice;
-            grouped.push_back({ name, groupOf(sourceInterface) });
+            grouped.push_back({ std::move(name), groupOf(sourceInterface) });
         }
         // getSourceNames() is already alphabetical; keep that within each group.
-        std::stable_sort(grouped.begin(), grouped.end(), [](const GroupedSource& a, const GroupedSource& b) {
-            return a.group < b.group;
+        std::stable_partition(grouped.begin(), grouped.end(), [](const GroupedSource& source) {
+            return source.group == SourceGroup::Local;
         });
         return grouped;
     }
 
-    void refreshSources() {
-        sources.clear();
-        sourceGroups.clear();
-        for (auto& source : groupedSources()) {
-            sources.define(source.name, source.name, source.name);
-            sourceGroups.push_back(source.group);
-        }
-    }
-
     void selectSource(std::string name) {
-        // If there is no source, give up
         if (sources.empty()) {
             sourceId = 0;
             selectedSource.clear();
             return;
         }
 
-        // If a source with the given name doesn't exist, select the first source instead
-        if (!sources.valueExists(name)) {
-            selectSource(sources.value(0));
-            return;
-        }
-
-        // Update the GUI variables
-        sourceId = sources.valueId(name);
-        selectedSource = name;
-
-        // Select the source module
-        sigpath::sourceManager.selectSource(name);
+        auto source = std::find_if(sources.begin(), sources.end(), [&name](const GroupedSource& entry) {
+            return entry.name == name;
+        });
+        if (source == sources.end()) { source = sources.begin(); }
+        sourceId = static_cast<int>(source - sources.begin());
+        selectedSource = source->name;
+        sigpath::sourceManager.selectSource(selectedSource);
     }
 
     const std::string& selectedSourceName() {
@@ -136,10 +122,7 @@ namespace sourcemenu {
     }
 
     void onSourcesChanged(std::string name, void* ctx) {
-        // Update the source list
-        refreshSources();
-
-        // Reselect the current source
+        sources = groupedSources();
         selectSource(selectedSource);
     }
 
@@ -206,7 +189,7 @@ namespace sourcemenu {
         }
 
         // Select the source module
-        refreshSources();
+        sources = groupedSources();
         selectSource(selectedSource);
 
         // Update frontend settings
@@ -279,6 +262,27 @@ namespace sourcemenu {
         }
     }
 
+    static void drawSourceGroup(int first, int end, int& nextSourceId) {
+        if (first == end) { return; }
+        ImGui::SeparatorText(groupLabel(sources[first].group));
+
+        ImGuiListClipper clipper;
+        clipper.Begin(end - first);
+        if (sourceId >= first && sourceId < end) {
+            clipper.IncludeItemByIndex(sourceId - first);
+        }
+        while (clipper.Step()) {
+            for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; row++) {
+                const int id = first + row;
+                const bool selected = (id == sourceId);
+                if (ImGui::Selectable(sources[id].name.c_str(), selected) && !selected) {
+                    nextSourceId = id;
+                }
+                if (selected) { ImGui::SetItemDefaultFocus(); }
+            }
+        }
+    }
+
     void draw(void* ctx) {
         float itemWidth = ImGui::GetContentRegionAvail().x;
         float lineHeight = ImGui::GetTextLineHeightWithSpacing();
@@ -289,20 +293,20 @@ namespace sourcemenu {
 
         ImGui::SetNextItemWidth(itemWidth);
         if (ImGui::BeginCombo("##source", selectedSource.c_str())) {
-            for (int i = 0; i < sources.size(); i++) {
-                // A header opens each group; a group without sources gets none.
-                if (i == 0 || sourceGroups[i] != sourceGroups[i - 1]) {
-                    ImGui::SeparatorText(groupLabel(sourceGroups[i]));
-                }
-                bool selected = (i == sourceId);
-                if (ImGui::Selectable(sources.name(i).c_str(), selected) && !selected) {
-                    std::string newSource = sources.value(i);
-                    selectSource(newSource);
-                    core::configManager.edit().set("source", newSource);
-                }
-                if (selected) { ImGui::SetItemDefaultFocus(); }
-            }
+            const auto network = std::partition_point(sources.begin(), sources.end(), [](const GroupedSource& source) {
+                return source.group == SourceGroup::Local;
+            });
+            const int firstNetwork = static_cast<int>(network - sources.begin());
+            int nextSourceId = -1;
+            drawSourceGroup(0, firstNetwork, nextSourceId);
+            drawSourceGroup(firstNetwork, static_cast<int>(sources.size()), nextSourceId);
             ImGui::EndCombo();
+
+            if (nextSourceId >= 0) {
+                const std::string newSource = sources[nextSourceId].name;
+                selectSource(newSource);
+                core::configManager.edit().set("source", newSource);
+            }
         }
 
         if (running) { style::endDisabled(); }

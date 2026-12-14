@@ -13,10 +13,10 @@ namespace sourcemenu {
     inline SourceGroup groupOf(SourceManager::SourceInterface sourceInterface) {
         switch (sourceInterface) {
         case SourceManager::SourceInterface::NetworkClient:
-        case SourceManager::SourceInterface::DriverLayer:
             return SourceGroup::Network;
         case SourceManager::SourceInterface::LocalDevice:
         case SourceManager::SourceInterface::LocalNetworkDevice:
+        case SourceManager::SourceInterface::DriverLayer:
         case SourceManager::SourceInterface::File:
         default:
             return SourceGroup::Local;
