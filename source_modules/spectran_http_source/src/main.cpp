@@ -43,6 +43,7 @@ public:
         handler.uiTickHandler = uiTick;
         handler.stream = stream.get();
 
+        handler.info.sourceInterface = SourceManager::SourceInterface::NetworkClient;
         sigpath::sourceManager.registerSource("Spectran HTTP", &handler, serverTick);
     }
 

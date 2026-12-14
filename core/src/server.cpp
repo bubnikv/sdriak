@@ -7,6 +7,7 @@
 #include <dsp/types.h>
 #include <signal_path/signal_path.h>
 #include <gui/smgui.h>
+#include <gui/menus/source_groups.h>
 #include <utils/optionlist.h>
 #include <utils/proto/pbkdf2_sha256.h>
 #include "dsp/compression/sample_stream_compressor.h"
@@ -440,10 +441,12 @@ namespace server {
         // Do post-init
         core::moduleManager.doPostInitAll();
 
-        // Generate source list
-        auto list = sigpath::sourceManager.getSourceNames();
-        for (auto& name : list) {
-            sourceList.define(name, name);
+        // Generate source list: local sources first, as in the desktop
+        // selector. SmGui's combo has no group headers, so the client sees
+        // one flat list in that order. Built once, so the indices the client
+        // sends back stay valid for the server's lifetime.
+        for (auto& source : sourcemenu::groupedSources()) {
+            sourceList.define(source.name, source.name);
         }
 
         // Load sourceId from config

@@ -143,6 +143,7 @@ public:
 
         std::snprintf(hostname, sizeof hostname, "%s", host.c_str());
 
+        handler.info.sourceInterface = SourceManager::SourceInterface::NetworkClient;
         sigpath::sourceManager.registerSource("SpyServer", &handler, serverTick);
 
         // The remote browser runs in the GUI only.

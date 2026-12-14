@@ -54,6 +54,11 @@ std::vector<std::string> SourceManager::getSourceNames() {
     return names;
 }
 
+const SourceManager::SourceInfo* SourceManager::getSourceInfo(const std::string& name) const {
+    auto it = sources.find(name);
+    return it == sources.end() ? nullptr : &it->second->info;
+}
+
 void SourceManager::selectSource(std::string name) {
     if (sources.find(name) == sources.end()) {
         flog::error("Tried to select non existent source: {0}", name);

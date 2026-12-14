@@ -72,6 +72,7 @@ public:
         }
         loadPasswordForServer();
 
+        handler.info.sourceInterface = SourceManager::SourceInterface::NetworkClient;
         sigpath::sourceManager.registerSource("SDRIAK Server", &handler);
 
         // The remote browser runs in the GUI only.

@@ -88,6 +88,7 @@ public:
         protoId = protocols.valueId(proto);
         sampTypeId = sampleTypes.valueId(sampType);
 
+        handler.info.sourceInterface = SourceManager::SourceInterface::NetworkClient;
         sigpath::sourceManager.registerSource("Network", &handler);
     }
 

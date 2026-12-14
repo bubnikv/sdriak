@@ -1,4 +1,6 @@
 #include <gui/menus/source.h>
+#include <gui/menus/source_groups.h>
+#include <algorithm>
 #include <imgui.h>
 #include <gui/gui.h>
 #include <core.h>
@@ -15,6 +17,8 @@ namespace sourcemenu {
     EventHandler<std::string> sourcesChangedHandler;
     EventHandler<std::string> sourceUnregisterHandler;
     OptionList<std::string, std::string> sources;
+    // Group of each entry in `sources`, same order.
+    std::vector<SourceGroup> sourceGroups;
     std::string selectedSource;
 
     int decimId = 0;
@@ -82,14 +86,26 @@ namespace sourcemenu {
         selectOffsetById(offsets.nameId(name));
     }
 
-    void refreshSources() {
-        // Get sources
-        auto sourceNames = sigpath::sourceManager.getSourceNames();
+    std::vector<GroupedSource> groupedSources() {
+        std::vector<GroupedSource> grouped;
+        for (auto& name : sigpath::sourceManager.getSourceNames()) {
+            const SourceManager::SourceInfo* info = sigpath::sourceManager.getSourceInfo(name);
+            const auto sourceInterface = info ? info->sourceInterface : SourceManager::SourceInterface::LocalDevice;
+            grouped.push_back({ name, groupOf(sourceInterface) });
+        }
+        // getSourceNames() is already alphabetical; keep that within each group.
+        std::stable_sort(grouped.begin(), grouped.end(), [](const GroupedSource& a, const GroupedSource& b) {
+            return a.group < b.group;
+        });
+        return grouped;
+    }
 
-        // Define source options
+    void refreshSources() {
         sources.clear();
-        for (auto name : sourceNames) {
-            sources.define(name, name, name);
+        sourceGroups.clear();
+        for (auto& source : groupedSources()) {
+            sources.define(source.name, source.name, source.name);
+            sourceGroups.push_back(source.group);
         }
     }
 
@@ -272,10 +288,21 @@ namespace sourcemenu {
         if (running) { style::beginDisabled(); }
 
         ImGui::SetNextItemWidth(itemWidth);
-        if (ImGui::Combo("##source", &sourceId, sources.txt)) {
-            std::string newSource = sources.value(sourceId);
-            selectSource(newSource);
-            core::configManager.edit().set("source", newSource);
+        if (ImGui::BeginCombo("##source", selectedSource.c_str())) {
+            for (int i = 0; i < sources.size(); i++) {
+                // A header opens each group; a group without sources gets none.
+                if (i == 0 || sourceGroups[i] != sourceGroups[i - 1]) {
+                    ImGui::SeparatorText(groupLabel(sourceGroups[i]));
+                }
+                bool selected = (i == sourceId);
+                if (ImGui::Selectable(sources.name(i).c_str(), selected) && !selected) {
+                    std::string newSource = sources.value(i);
+                    selectSource(newSource);
+                    core::configManager.edit().set("source", newSource);
+                }
+                if (selected) { ImGui::SetItemDefaultFocus(); }
+            }
+            ImGui::EndCombo();
         }
 
         if (running) { style::endDisabled(); }

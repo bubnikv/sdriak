@@ -117,6 +117,7 @@ public:
         handler.tuneHandler = tune;
         handler.uiTickHandler = uiTick;
         handler.stream = output.get();
+        handler.info.sourceInterface = SourceManager::SourceInterface::NetworkClient;
         sigpath::sourceManager.registerSource("UberSDR", &handler);
 
         remote::RemoteHandler remoteHandler;

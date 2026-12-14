@@ -47,6 +47,7 @@ public:
         handler.tuneHandler = tune;
         handler.uiTickHandler = uiTick;
         handler.stream = stream.get();
+        handler.info.sourceInterface = SourceManager::SourceInterface::NetworkClient;
         sigpath::sourceManager.registerSource("QMX Server", &handler);
     }
 

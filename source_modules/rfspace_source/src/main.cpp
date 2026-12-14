@@ -53,6 +53,7 @@ public:
             configAccess.tryGet("port", port);
         }
 
+        handler.info.sourceInterface = SourceManager::SourceInterface::LocalNetworkDevice;
         sigpath::sourceManager.registerSource("RFspace", &handler, serverTick);
 
         // The remote browser runs in the GUI only.

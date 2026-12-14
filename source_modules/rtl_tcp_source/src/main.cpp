@@ -87,6 +87,7 @@ public:
         handler.uiTickHandler = uiTick;
         handler.applyStartupControl = applyRemoteStartupControl;
         handler.stream = stream.get();
+        handler.info.sourceInterface = SourceManager::SourceInterface::NetworkClient;
         sigpath::sourceManager.registerSource("RTL-TCP", &handler, serverTick);
 
         // The remote browser runs in the GUI only.

@@ -47,6 +47,7 @@ public:
         handler.stopHandler = stop;
         handler.tuneHandler = tune;
         handler.stream = &stream;
+        handler.info.sourceInterface = SourceManager::SourceInterface::DriverLayer;
         sigpath::sourceManager.registerSource("SoapySDR", &handler);
     }
 

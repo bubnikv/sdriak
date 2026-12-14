@@ -50,6 +50,7 @@ public:
         handler.tuneHandler = tune;
         handler.stream = &stream;
 
+        handler.info.sourceInterface = SourceManager::SourceInterface::LocalNetworkDevice;
         sigpath::sourceManager.registerSource("Hermes", &handler);
     }
 

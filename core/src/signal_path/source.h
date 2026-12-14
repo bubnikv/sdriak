@@ -14,6 +14,26 @@ class SourceManager {
 public:
     SourceManager();
 
+    // What the module opens to get IQ. One answer per module; the menus
+    // derive their grouping from it (gui/menus/source_groups.h).
+    enum class SourceInterface {
+        LocalDevice,         // hardware attached to this machine: USB/PCIe via a vendor
+                             // library or libusb, or an OS audio device
+        LocalNetworkDevice,  // device protocol to hardware on the local network segment
+        DriverLayer,         // multi-backend driver framework, i.e. SoapySDR: its plugins
+                             // reach USB hardware (SoapyRTLSDR, SoapyAirspy, ...) as well
+                             // as network servers (SoapyRemote, SoapyRTLTCP, SoapySpyServer,
+                             // ...), so the transport is known only per selected device
+        NetworkClient,       // connects to a server program by host:port
+        File,                // recording on disk
+    };
+
+    // Facts the source declares about itself, fixed at registration.
+    struct SourceInfo {
+        // Not `interface`: Windows' combaseapi.h defines that as a macro.
+        SourceInterface sourceInterface = SourceInterface::LocalDevice;
+    };
+
     struct SourceHandler {
         dsp::stream<dsp::complex_t>* stream;
         void (*menuHandler)(void* ctx);
@@ -32,6 +52,7 @@ public:
         const char* (*applyStartupControl)(const std::string& id, const source_controls::Value& value, void* ctx) = nullptr;
         // Headless server control lock held. An empty result means the action started.
         std::string (*runStartupAction)(const std::string& id, void* ctx) = nullptr;
+        SourceInfo info;
     };
 
     enum TuningMode {
@@ -91,6 +112,8 @@ public:
     void clearTuningLimits();
 
     std::vector<std::string> getSourceNames();
+    // nullptr when no source of that name is registered.
+    const SourceInfo* getSourceInfo(const std::string& name) const;
 
     Event<std::string> onSourceRegistered;
     Event<std::string> onSourceUnregister;

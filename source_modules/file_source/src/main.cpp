@@ -68,6 +68,7 @@ public:
         handler.tuneHandler = tune;
         handler.uiTickHandler = uiTick;
         handler.stream = &stream;
+        handler.info.sourceInterface = SourceManager::SourceInterface::File;
         sigpath::sourceManager.registerSource("File", &handler);
     }
 

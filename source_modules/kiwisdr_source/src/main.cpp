@@ -220,6 +220,7 @@ struct KiwiSDRSourceModule : public ModuleManager::Instance {
 
         // Load config
 
+        handler.info.sourceInterface = SourceManager::SourceInterface::NetworkClient;
         sigpath::sourceManager.registerSource("KiwiSDR", &handler);
 
         remote::RemoteHandler remoteHandler;
