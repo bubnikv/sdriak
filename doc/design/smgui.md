@@ -13,7 +13,7 @@ validates that list and draws it using its own ImGui context. [SmGui interface](
 | Operator intent | Module API | Apply behavior |
 | --- | --- | --- |
 | Adjust a setting that affects a running source | Ordinary SmGui input, checkbox, slider, or combo | Apply immediately. Use `ForceSync()` before a supported widget when the change needs an authoritative menu refresh. |
-| Edit a startup field, such as the Mirisdr custom sample rate | `SmGui::StartupEdits` with `InputIntOnPlay`, `InputTextOnPlay`, or `CheckboxOnPlay` | Text and integer drafts become eligible when editing ends. Checkbox drafts become eligible on click. The local module applies them. In a remote menu the client submits them by widget ID. |
+| Edit a startup field, such as the Mirisdr custom sample rate | `SmGui::StartupEdits` with `InputIntOnPlay`, `InputTextOnPlay`, or `CheckboxOnPlay` | Text and integer drafts become eligible when editing ends. Checkbox drafts become eligible on click. The local module applies them. In a remote menu the client submits them by full SmGui label. |
 | Edit a startup setting identified independently of its label | `RecordStartupControl` on the headless path and `SourceHandler::applyStartupControl` | Apply drafts on the same schedule. The server validates the setting by stable ID and replies with a result and the current menu. |
 | Run a source action that requires accepted settings, such as Connect | `RecordStartupAction` on the headless path and `SourceHandler::runStartupAction` | Submit changed prerequisites before running the action. The server replies with the outcome of the request. |
 
@@ -120,6 +120,9 @@ sequenceDiagram
         S-->>W: result "" + draw list
         W->>S: RUN_STARTUP_ACTION connect
         S-->>W: result "" (attempt started) or reason + draw list
+        opt Connect rejected
+            W-->>UI: reason shown below the remote menu
+        end
     else host contains a space
         S-->>W: result "Enter a host name or IP address" + draw list
         Note over W: rest of the batch dropped
@@ -206,7 +209,7 @@ and the field supplies a range. Otherwise the server uses `INPUT_INT`.
 | Command | Request payload | Acknowledgement payload |
 | --- | --- | --- |
 | `COMMAND_GET_UI` | Empty | Current draw list |
-| `COMMAND_UI_ACTION` | One byte requesting a reply, then a tagged widget ID and tagged value | Updated draw list when requested |
+| `COMMAND_UI_ACTION` | One byte requesting a reply, then a tagged full SmGui label and tagged value | Updated draw list when requested |
 | `COMMAND_SET_STARTUP_CONTROL` | `int32` selected-source index, tagged control ID, tagged string, integer, or boolean value | Tagged result string, then current draw list |
 | `COMMAND_RUN_STARTUP_ACTION` | `int32` selected-source index, then tagged action ID | Tagged result string, then current draw list |
 
