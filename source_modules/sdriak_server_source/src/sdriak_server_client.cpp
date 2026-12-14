@@ -125,15 +125,6 @@ namespace server {
         close();
     }
 
-    std::optional<Client::MenuAction> Client::drawMenu(bool waitingForSync, bool sourceSelectionLocked, bool startupLocked) {
-        MenuAction action{};
-        if (!waitingForSync) { pendingMenu.tryTake(displayedMenu); }
-        displayedMenu.draw(action.id, action.value, action.syncRequired, waitingForSync, &action.event,
-                           sourceSelectionLocked ? SERVER_SOURCE_SELECTOR_ID : nullptr, startupEdits, startupLocked);
-        if (action.id.empty()) { return std::nullopt; }
-        return action;
-    }
-
     static int menuSource(const SmGui::DrawList& menu) {
         const auto& elements = menu.elements;
         for (size_t i = 0; i + 2 < elements.size(); ++i) {
@@ -145,14 +136,41 @@ namespace server {
         return -1;
     }
 
-    std::string Client::collectStartupEdits(std::vector<MenuAction>& actions, bool readyOnly) {
-        if (startupEdits.empty()) { return {}; }
+    std::optional<Client::MenuAction> Client::drawMenu(bool waitingForSync, bool sourceSelectionLocked, bool startupLocked) {
+        MenuAction action{};
+        if (!waitingForSync) { pendingMenu.tryTake(displayedMenu); }
+        displayedMenu.draw(action.id, action.value, action.syncRequired, waitingForSync, &action.event,
+                           sourceSelectionLocked ? SERVER_SOURCE_SELECTOR_ID : nullptr, startupEdits, startupLocked);
+        if (action.id.empty()) { return std::nullopt; }
+        if (displayedMenu.startupActionPrerequisites(action.id)) {
+            action.startupAction = true;
+            action.startupSource = menuSource(displayedMenu);
+        }
+        return action;
+    }
+
+    void Client::rejectStartupEdit(const MenuAction& action) {
+        if (action.startupSource == menuSource(displayedMenu)) {
+            startupEdits.markRejected(action.id, action.value, action.rejection);
+        }
+    }
+
+    std::string Client::collectStartupEdits(std::vector<MenuAction>& actions, bool readyOnly, const MenuAction* pendingAction) {
+        if (!pendingAction && startupEdits.empty()) { return {}; }
         pendingMenu.tryTake(displayedMenu);
-        std::vector<SmGui::StartupChange> changes;
-        if (auto error = startupEdits.collect(displayedMenu, changes, readyOnly); !error.empty()) { return error; }
         const int source = menuSource(displayedMenu);
+        const std::vector<std::string>* prerequisites = nullptr;
+        if (pendingAction) {
+            prerequisites = displayedMenu.startupActionPrerequisites(pendingAction->id);
+            if (!prerequisites || pendingAction->startupSource != source) {
+                return "Connect is no longer available. Review the current source settings.";
+            }
+        }
+        std::vector<SmGui::StartupChange> changes;
+        if (auto error = startupEdits.collect(displayedMenu, changes, readyOnly, prerequisites); !error.empty()) { return error; }
         for (auto& change : changes) {
-            actions.push_back({std::move(change.id), std::move(change.value), true, false, source});
+            const bool typed = displayedMenu.isTypedStartupControl(change.id);
+            actions.push_back({std::move(change.id), std::move(change.value), true, false, source, 0, typed, {}});
         }
         return {};
     }
@@ -163,13 +181,20 @@ namespace server {
         id.str = std::move(action.id);
         std::lock_guard lock(sendMtx);
         constexpr int capacity = SERVER_MAX_PACKET_SIZE - sizeof(PacketHeader) - sizeof(CommandHeader);
-        s_cmd_data[0] = action.syncRequired;
-        const int idSize = SmGui::DrawList::storeItem(id, s_cmd_data + 1, capacity - 1);
+        int offset = 1;
+        if (action.typedStartup) {
+            const int32_t source = action.startupSource.value();
+            memcpy(s_cmd_data, &source, sizeof source);
+            offset = sizeof source;
+        }
+        else { s_cmd_data[0] = action.syncRequired; }
+        const int idSize = SmGui::DrawList::storeItem(id, s_cmd_data + offset, capacity - offset);
         if (idSize < 0) { throw std::runtime_error("Could not encode remote menu action"); }
-        const int valueSize = SmGui::DrawList::storeItem(action.value, s_cmd_data + 1 + idSize, capacity - 1 - idSize);
+        const int valueSize = SmGui::DrawList::storeItem(action.value, s_cmd_data + offset + idSize, capacity - offset - idSize);
         if (valueSize < 0) { throw std::runtime_error("Could not encode remote menu value"); }
-        auto waiter = action.syncRequired ? awaitCommandAck(COMMAND_UI_ACTION) : nullptr;
-        if (sendCommandLocked(COMMAND_UI_ACTION, 1 + idSize + valueSize)) { return waiter; }
+        const auto command = action.typedStartup ? COMMAND_SET_STARTUP_CONTROL : COMMAND_UI_ACTION;
+        auto waiter = action.syncRequired ? awaitCommandAck(command) : nullptr;
+        if (sendCommandLocked(command, offset + idSize + valueSize)) { return waiter; }
         if (waiter) { forgetCommandAck(waiter); }
         return nullptr;
     }
@@ -181,9 +206,19 @@ namespace server {
         return nullptr;
     }
 
-    bool Client::applyMenu(const std::vector<uint8_t>& payload, const MenuAction* startup, bool* accepted) {
+    bool Client::applyMenu(const std::vector<uint8_t>& payload, MenuAction* startup, bool* accepted) {
+        if (payload.empty()) { return false; }
+        int offset = 0;
+        if (startup && startup->typedStartup) {
+            SmGui::DrawListElem result{};
+            offset = SmGui::DrawList::loadItem(result, payload.data(), static_cast<int>(payload.size()));
+            if (offset <= 0 || result.type != SmGui::DRAW_LIST_ELEM_TYPE_STRING || result.str.size() > SERVER_SOURCE_ERROR_MAX_BYTES) {
+                return false;
+            }
+            startup->rejection = std::move(result.str);
+        }
         SmGui::DrawList updated;
-        if (updated.load(const_cast<uint8_t*>(payload.data()), static_cast<int>(payload.size())) < 0) { return false; }
+        if (updated.load(payload.data() + offset, static_cast<int>(payload.size()) - offset) < 0) { return false; }
         const auto& elements = updated.elements;
         menuControls.clear();
         for (size_t i = 0; i + 1 < elements.size(); ++i) {
@@ -195,6 +230,9 @@ namespace server {
             case SmGui::DRAW_STEP_SLIDER_INT:
             case SmGui::DRAW_STEP_SLIDER_FLOAT_WITH_STEPS:
             case SmGui::DRAW_STEP_INPUT_INT:
+            case SmGui::DRAW_STEP_BOUNDED_STARTUP_INT:
+            case SmGui::DRAW_STEP_STARTUP_CONTROL:
+            case SmGui::DRAW_STEP_STARTUP_ACTION:
             case SmGui::DRAW_STEP_CHECKBOX:
             case SmGui::DRAW_STEP_SLIDER_FLOAT:
             case SmGui::DRAW_STEP_INPUT_TEXT:
@@ -211,12 +249,19 @@ namespace server {
         if (startup && accepted) {
             const auto* value = updated.startupValue(startup->id);
             *accepted = false;
-            if (startup->startupSource == source && value && value->type == startup->value.type) {
-                switch (value->type) {
-                case SmGui::DRAW_LIST_ELEM_TYPE_INT: *accepted = value->i == startup->value.i; break;
-                case SmGui::DRAW_LIST_ELEM_TYPE_BOOL: *accepted = value->b == startup->value.b; break;
-                case SmGui::DRAW_LIST_ELEM_TYPE_STRING: *accepted = value->str == startup->value.str; break;
-                default: break;
+            if (startup->startupAction) {
+                // A successful Connect normally replaces the action with Cancel or Disconnect.
+                *accepted = startup->startupSource == source;
+            }
+            else if (startup->startupSource == source && value && value->type == startup->value.type) {
+                if (startup->typedStartup) { *accepted = startup->rejection.empty() && updated.isTypedStartupControl(startup->id); }
+                else {
+                    switch (value->type) {
+                    case SmGui::DRAW_LIST_ELEM_TYPE_INT: *accepted = value->i == startup->value.i; break;
+                    case SmGui::DRAW_LIST_ELEM_TYPE_BOOL: *accepted = value->b == startup->value.b; break;
+                    case SmGui::DRAW_LIST_ELEM_TYPE_STRING: *accepted = value->str == startup->value.str; break;
+                    default: break;
+                    }
                 }
             }
         }
@@ -575,7 +620,7 @@ namespace server {
             std::lock_guard lck(sendMtx);
             HelloPayload hello = makeHelloPayload(SERVER_PROTOCOL_CAP_HEARTBEAT | SERVER_PROTOCOL_CAP_AUTH |
                                                    SERVER_PROTOCOL_CAP_SOURCE_ERROR | SERVER_PROTOCOL_CAP_MENU_INVALIDATION |
-                                                   SERVER_PROTOCOL_CAP_RECOVERABLE_SOURCE_ERROR);
+                                                    SERVER_PROTOCOL_CAP_RECOVERABLE_SOURCE_ERROR | SERVER_PROTOCOL_CAP_BOUNDED_STARTUP_INT);
             memcpy(s_cmd_data, &hello, sizeof(hello));
             sendCommandLocked(COMMAND_HELLO, sizeof(hello));
         }

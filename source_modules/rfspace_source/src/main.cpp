@@ -41,6 +41,7 @@ public:
         handler.stopHandler = stop;
         handler.tuneHandler = tune;
         handler.uiTickHandler = uiTick;
+        handler.applyStartupControl = applyRemoteEndpoint;
         handler.stream = stream.get();
 
         // Load config
@@ -96,7 +97,8 @@ private:
         connectionError.clear();
         playback.clearFailure();
         try {
-            if (port <= 0 || port > 65535) { throw std::runtime_error("Port must be between 1 and 65535"); }
+            if (!source_controls::validEndpointHost(hostname)) { throw std::runtime_error("Enter a host name or IP address"); }
+            if (!source_controls::validEndpointPort(port)) { throw std::runtime_error("Port must be between 1 and 65535"); }
             session = rfspace::Client::openSession(hostname, static_cast<uint16_t>(port), stream);
         }
         catch (const std::exception& e) {
@@ -249,27 +251,44 @@ private:
         return true;
     }
 
+    static constexpr char hostControl[] = "rfspace.host";
+    static constexpr char portControl[] = "rfspace.port";
+    static constexpr char connectAction[] = "rfspace.connect";
+
+    static const char* applyRemoteEndpoint(const std::string& id, const source_controls::Value& value, void* ctx) {
+        auto& source = *static_cast<RFSpaceSourceModule*>(ctx);
+        if (source.session || source.playbackRequested()) { return "Disconnect before changing the RFSpace endpoint"; }
+        const char* error = source_controls::applyEndpointControl(id, value, hostControl, portControl, source.hostname, source.port);
+        if (*error) { return error; }
+        source.connectionError.clear();
+        auto settings = config.edit();
+        settings.set("hostname", std::string(source.hostname));
+        settings.set("port", source.port);
+        return "";
+    }
+
     static void menuHandler(void* ctx) {
         RFSpaceSourceModule* _this = (RFSpaceSourceModule*)ctx;
 
         const bool connecting = _this->session && !_this->client;
         const bool connected = _this->client != nullptr;
         const bool playing = _this->playbackRequested();
+        const bool headless = core::args["server"].b();
         const bool lockTarget = connected || connecting || playing;
-        // SmGui still evaluates incoming headless actions for disabled items.
-        char host[sizeof _this->hostname];
-        std::memcpy(host, _this->hostname, sizeof host);
-        int port = _this->port;
         if (lockTarget) { SmGui::BeginDisabled(); }
-        if (SmGui::InputText(CONCAT("##_rfspace_srv_host_", _this->name), host, sizeof host) && !lockTarget) {
-            std::memcpy(_this->hostname, host, sizeof host);
-            config.edit().set("hostname", host);
+        if (headless) {
+            SmGui::RecordStartupControl({hostControl, "Host", std::string(_this->hostname), 0, sizeof _this->hostname - 1, {}});
+            SmGui::RecordStartupControl({portControl, "Port", _this->port, 1, 65535, {}});
         }
-        SmGui::SameLine();
-        SmGui::FillWidth();
-        if (SmGui::InputInt(CONCAT("##_rfspace_srv_port_", _this->name), &port, 0, 0) && !lockTarget) {
-            _this->port = port;
-            config.edit().set("port", port);
+        else {
+            if (SmGui::InputText(CONCAT("##_rfspace_srv_host_", _this->name), _this->hostname, sizeof _this->hostname)) {
+                config.edit().set("hostname", _this->hostname);
+            }
+            SmGui::SameLine();
+            SmGui::FillWidth();
+            if (SmGui::InputInt(CONCAT("##_rfspace_srv_port_", _this->name), &_this->port, 0, 0)) {
+                config.edit().set("port", _this->port);
+            }
         }
         if (lockTarget) { SmGui::EndDisabled(); }
 
@@ -282,7 +301,10 @@ private:
                 _this->updatePlayButton();
             }
         }
-        else if (SmGui::Button("Connect##rfspace_source") && !playing) { _this->connectNow(); }
+        else if (!playing && (headless ? SmGui::StartupAction(connectAction, "Connect", {hostControl, portControl})
+                                      : SmGui::Button("Connect##rfspace_source"))) {
+            _this->connectNow();
+        }
         if (playing) { SmGui::EndDisabled(); }
 
         if (_this->client) {

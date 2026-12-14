@@ -86,6 +86,11 @@ void SourceManager::showSelectedMenu() {
     selectedHandler->menuHandler(selectedHandler->ctx);
 }
 
+const char* SourceManager::applyStartupControl(const std::string& id, const source_controls::Value& value) {
+    if (!selectedHandler || !selectedHandler->applyStartupControl) { return "The selected source has no startup controls"; }
+    return selectedHandler->applyStartupControl(id, value, selectedHandler->ctx);
+}
+
 void SourceManager::start() {
     if (selectedHandler == NULL) {
         return;

@@ -50,8 +50,12 @@ namespace server {
         // Queues a menu change behind any pending one. False when the queue
         // is full, the session has retired, or Play has locked the source selector.
         bool queueMenuAction(Client::MenuAction action);
+        bool queueStartupAction(Client::MenuAction action, std::vector<Client::MenuAction> edits);
+        bool startupActionPending() const { return m_startupActionPending.load(); }
+        bool takeStartupActionError(std::string& error) { return m_startupActionError.tryTake(error); }
         // The ID of the latest change dropped because its control left the menu.
         bool takeDroppedMenuAction(std::string& id) { return m_droppedMenuAction.tryTake(id); }
+        bool takeRejectedStartupEdit(Client::MenuAction& action) { return m_rejectedStartupEdit.tryTake(action); }
 
     private:
         struct Playback {
@@ -64,6 +68,7 @@ namespace server {
                 std::chrono::milliseconds firstIqTimeout);
         void run();
         void service(Client& client);
+        void finishStartupAction(std::string error = {});
         bool isCurrentTune(const Playback& request);
         void clearAuth();
 
@@ -85,9 +90,12 @@ namespace server {
         std::optional<Options> m_options;
         std::deque<Client::MenuAction> m_menuActions;
         std::atomic<unsigned> m_syncMenuActions{0};
+        std::atomic<bool> m_startupActionPending{false};
+        LatestValue<std::string> m_startupActionError;
         std::atomic<uint64_t> m_startedRun{0};
         LatestValue<PlaybackFailure> m_playbackFailure;
         LatestValue<std::string> m_droppedMenuAction;
+        LatestValue<Client::MenuAction> m_rejectedStartupEdit;
         std::atomic<int> m_bufferPercent{-1};
         std::atomic<bool> m_serverResponding{true};
     };

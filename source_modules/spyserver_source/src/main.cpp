@@ -136,6 +136,7 @@ public:
         handler.stopHandler = stop;
         handler.tuneHandler = tune;
         handler.uiTickHandler = uiTick;
+        handler.applyStartupControl = applyRemoteEndpoint;
         handler.stream = stream.get();
         provider.module = this;
 
@@ -307,26 +308,50 @@ private:
         flog::info("SpyServerSourceModule '{0}': Tune: {1}!", _this->name, freq);
     }
 
+    static constexpr char hostControl[] = "spyserver.host";
+    static constexpr char portControl[] = "spyserver.port";
+    static constexpr char connectAction[] = "spyserver.connect";
+
+    static const char* applyRemoteEndpoint(const std::string& id, const source_controls::Value& value, void* ctx) {
+        auto& source = *static_cast<SpyServerSourceModule*>(ctx);
+        if (source.session || source.playback.requested()) { return "Disconnect before changing the SpyServer endpoint"; }
+        const char* error = source_controls::applyEndpointControl(id, value, hostControl, portControl, source.hostname, source.port);
+        if (*error) { return error; }
+        source.connectionError.clear();
+        auto settings = config.edit();
+        settings.set("hostname", std::string(source.hostname));
+        settings.set("port", source.port);
+        return "";
+    }
+
     static void menuHandler(void* ctx) {
         SpyServerSourceModule* _this = (SpyServerSourceModule*)ctx;
 
         const bool connected = _this->client && _this->client->isOpen();
         const bool connecting = _this->session && !_this->client;
+        const bool headless = core::args["server"].b();
         const bool playRequested = _this->playback.requested();
-        if (connected || connecting) { SmGui::BeginDisabled(); }
-        if (SmGui::InputText(CONCAT("##_spyserver_srv_host_", _this->name), _this->hostname, 1023)) {
-            config.edit().set("hostname", _this->hostname);
+        const bool lockEndpoint = connected || connecting || (headless && (_this->session || playRequested));
+        if (lockEndpoint) { SmGui::BeginDisabled(); }
+        if (headless) {
+            SmGui::RecordStartupControl({hostControl, "Host", std::string(_this->hostname), 0, sizeof _this->hostname - 1, {}});
+            SmGui::RecordStartupControl({portControl, "Port", _this->port, 1, 65535, {}});
         }
-        SmGui::SameLine();
-        SmGui::FillWidth();
-        if (SmGui::InputInt(CONCAT("##_spyserver_srv_port_", _this->name), &_this->port, 0, 0)) {
-            config.edit().set("port", _this->port);
+        else {
+            if (SmGui::InputText(CONCAT("##_spyserver_srv_host_", _this->name), _this->hostname, 1023)) {
+                config.edit().set("hostname", _this->hostname);
+            }
+            SmGui::SameLine();
+            SmGui::FillWidth();
+            if (SmGui::InputInt(CONCAT("##_spyserver_srv_port_", _this->name), &_this->port, 0, 0)) {
+                config.edit().set("port", _this->port);
+            }
         }
         // CONNECT through the Network proxy; many proxies allow it only to 443.
         if (SmGui::Checkbox(CONCAT("Through the proxy##_spyserver_proxy_", _this->name), &_this->viaProxy)) {
             config.edit().set("viaProxy", _this->viaProxy);
         }
-        if (connected || connecting) { SmGui::EndDisabled(); }
+        if (lockEndpoint) { SmGui::EndDisabled(); }
 
         if (playRequested) { SmGui::BeginDisabled(); }
         SmGui::FillWidth();
@@ -334,7 +359,9 @@ private:
         if (connecting && SmGui::Button("Cancel##spyserver_source")) {
             _this->retireConnection();
         }
-        else if (!connecting && !connected && SmGui::Button("Connect##spyserver_source")) {
+        else if (!_this->session &&
+                 (headless ? SmGui::StartupAction(connectAction, "Connect", {hostControl, portControl})
+                           : SmGui::Button("Connect##spyserver_source"))) {
             _this->tryConnect();
         }
         else if (connected && SmGui::Button("Disconnect##spyserver_source")) {
@@ -342,7 +369,7 @@ private:
         }
         if (playRequested) { SmGui::EndDisabled(); }
         // The browser is local UI; a headless server never draws it.
-        if (!core::args["server"].b() && ImGui::Button("Browse...##_spyserver_browse")) {
+        if (!headless && ImGui::Button("Browse...##_spyserver_browse")) {
             remote::openBrowser(remote::RemoteKind::SpyServer);
         }
 
@@ -453,7 +480,11 @@ private:
         if (session) { return; }
         connectionError.clear();
         playback.clearFailure();
-        if (port <= 0 || port > 65535) {
+        if (!source_controls::validEndpointHost(hostname)) {
+            connectionError = "Enter a host name or IP address";
+            return;
+        }
+        if (!source_controls::validEndpointPort(port)) {
             connectionError = "Port must be between 1 and 65535";
             return;
         }

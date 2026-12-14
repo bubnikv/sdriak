@@ -2,6 +2,7 @@
 
 #include <utils/session_worker.h>
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <utility>
@@ -70,7 +71,9 @@ namespace server {
         uint64_t generation;
         {
             std::lock_guard lock(m_mutex);
-            if (m_retired || m_menuActions.size() + startupEdits.size() > maxPendingMenuActions) { return 0; }
+            if (m_retired || m_startupActionPending || m_menuActions.size() + startupEdits.size() > maxPendingMenuActions) {
+                return 0;
+            }
             generation = m_playback.generation + 1;
             // Publish the edits and the Play request together. The worker
             // must see the whole batch before it can consider sending START.
@@ -121,7 +124,9 @@ namespace server {
     bool Session::queueMenuAction(Client::MenuAction action) {
         {
             std::lock_guard lock(m_mutex);
-            if (m_retired || (m_playback.requested && action.id == SERVER_SOURCE_SELECTOR_ID)) { return false; }
+            if (m_retired || ((m_playback.requested || m_startupActionPending) && action.id == SERVER_SOURCE_SELECTOR_ID)) {
+                return false;
+            }
             // Repeated changes to one control collapse into the latest value
             // when nothing else was queued in between. Presses are events and
             // always keep their own entry.
@@ -143,6 +148,36 @@ namespace server {
         }
         m_changed.notify_one();
         return true;
+    }
+
+    bool Session::queueStartupAction(Client::MenuAction action, std::vector<Client::MenuAction> edits) {
+        edits.push_back(std::move(action));
+        {
+            std::lock_guard lock(m_mutex);
+            if (m_retired || m_playback.requested || m_startupActionPending ||
+                m_menuActions.size() + edits.size() > maxPendingMenuActions) { return false; }
+            m_startupActionPending = true;
+            for (auto& item : edits) {
+                item.startupActionBatch = true;
+                item.syncRequired = true;
+                m_menuActions.push_back(std::move(item));
+                ++m_syncMenuActions;
+            }
+            ++m_revision;
+        }
+        m_changed.notify_one();
+        return true;
+    }
+
+    void Session::finishStartupAction(std::string error) {
+        std::lock_guard lock(m_mutex);
+        const auto count = m_menuActions.size();
+        m_menuActions.erase(std::remove_if(m_menuActions.begin(), m_menuActions.end(),
+                                           [](const Client::MenuAction& item) { return item.startupActionBatch; }),
+                            m_menuActions.end());
+        m_syncMenuActions -= static_cast<unsigned>(count - m_menuActions.size());
+        if (!error.empty()) { m_startupActionError.publish(std::move(error)); }
+        m_startupActionPending = false;
     }
 
     bool Session::isCurrentTune(const Playback& request) {
@@ -262,15 +297,28 @@ namespace server {
                 if (!peer.applyMenu(reply->data(), startupInFlight ? &*startupInFlight : nullptr, &accepted)) {
                     throw std::runtime_error("Invalid remote menu from the SDRIAK server");
                 }
+                auto startup = std::exchange(startupInFlight, std::nullopt);
+                const bool rejectedPlayEdit = startup && !accepted && startup->startupRun &&
+                    startup->startupRun == activeRun && request.requested;
+                const bool actionBatch = startup && startup->startupActionBatch;
+                const bool completedAction = actionBatch && startup->startupAction;
+                std::string rejection;
+                if (rejectedPlayEdit || (actionBatch && !accepted)) { rejection = startup->rejection; }
+                if (startup && !startup->startupAction && !accepted && (!startup->startupRun || rejectedPlayEdit)) {
+                    m_rejectedStartupEdit.publish(std::move(*startup));
+                }
                 if (menuActionInFlight) { --m_syncMenuActions; }
                 menuActionInFlight = false;
-                if (auto startup = std::exchange(startupInFlight, std::nullopt); startup && !accepted) {
-                    if (!startup->startupRun) { m_droppedMenuAction.publish(std::move(startup->id)); }
-                    else if (startup->startupRun == activeRun && request.requested) {
-                        failRun("The server did not accept a startup setting. Review the source settings before pressing Play again");
-                        continue;
-                    }
+                if (rejectedPlayEdit) {
+                    failRun(rejection.empty()
+                        ? "The server did not accept a startup setting. Review the highlighted field before pressing Play again"
+                        : std::move(rejection));
+                    continue;
                 }
+                if (actionBatch && !accepted) {
+                    finishStartupAction(rejection.empty() ? "The server did not accept the connection settings" : std::move(rejection));
+                }
+                else if (completedAction) { finishStartupAction(); }
             }
             bool menuIdle = !menuAck.waiter;
             if (menuIdle) {
@@ -297,6 +345,10 @@ namespace server {
                 if (action && (!peer.menuHasControl(action->id) ||
                     (action->startupSource && action->startupSource != peer.remoteSourceId()))) {
                     if (action->syncRequired) { --m_syncMenuActions; }
+                    if (action->startupActionBatch) {
+                        finishStartupAction("The remote source changed before Connect could run");
+                        continue;
+                    }
                     if (action->startupRun) {
                         failRun("The remote source changed before its startup settings could be applied");
                         continue;
@@ -319,7 +371,8 @@ namespace server {
                         auto startup = std::exchange(startupInFlight, std::nullopt);
                         --m_syncMenuActions;
                         menuActionInFlight = false;
-                        if (startup->startupRun) { failRun("Could not send startup settings to the SDRIAK server"); }
+                        if (startup->startupActionBatch) { finishStartupAction("Could not send connection settings to the SDRIAK server"); }
+                        else if (startup->startupRun) { failRun("Could not send startup settings to the SDRIAK server"); }
                         else { m_droppedMenuAction.publish(std::move(startup->id)); }
                         continue;
                     }

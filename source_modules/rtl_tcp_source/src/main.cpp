@@ -85,6 +85,7 @@ public:
         handler.stopHandler = stop;
         handler.tuneHandler = tune;
         handler.uiTickHandler = uiTick;
+        handler.applyStartupControl = applyRemoteStartupControl;
         handler.stream = stream.get();
         sigpath::sourceManager.registerSource("RTL-TCP", &handler, serverTick);
 
@@ -124,9 +125,12 @@ public:
     }
 
 private:
-    std::string hostId() const { return "##_ip_select_" + name; }
-    std::string portId() const { return "##_port_select_" + name; }
+    std::string hostId() const { return "Host###_ip_select_" + name; }
+    std::string portId() const { return "Port###_port_select_" + name; }
     std::string rawIqId() const { return "Raw IQ (no greeting)##_rtltcp_" + name; }
+    static constexpr char remoteHostId[] = "rtltcp.host";
+    static constexpr char remotePortId[] = "rtltcp.port";
+    static constexpr char remoteRawIqId[] = "rtltcp.raw_iq";
 
     static bool validHost(const std::string& host) {
         return !host.empty() && host.find_first_of(" \t\r\n") == std::string::npos;
@@ -136,40 +140,91 @@ private:
         return port >= 1 && port <= 65535;
     }
 
+    static const char* applyRemoteStartupControl(const std::string& id, const source_controls::Value& value, void* ctx) {
+        auto& source = *static_cast<RTLTCPSourceModule*>(ctx);
+        if (source.playback.requested()) { return "Stop playback before editing the RTL-TCP endpoint"; }
+        if (id == remoteHostId) {
+            const auto* host = std::get_if<std::string>(&value);
+            if (!host || host->size() >= sizeof source.ip || host->find('\0') != std::string::npos || !validHost(*host)) {
+                return "Enter a host name or IP address";
+            }
+            if (*host != source.ip) {
+                std::snprintf(source.ip, sizeof source.ip, "%s", host->c_str());
+                source.saveEndpoint();
+            }
+        }
+        else if (id == remotePortId) {
+            const auto* port = std::get_if<int>(&value);
+            if (!port || !validPort(*port)) { return "Port must be between 1 and 65535"; }
+            if (*port != source.port) {
+                source.port = *port;
+                source.saveEndpoint();
+            }
+        }
+        else if (id == remoteRawIqId) {
+            const auto* raw = std::get_if<bool>(&value);
+            if (!raw) { return "Raw IQ requires an on or off value"; }
+            if (!validHost(source.ip) || !validPort(source.port)) { return "Set a valid Host and Port first"; }
+            source.setRawIq(*raw);
+        }
+        else { return "The selected source does not have this startup control"; }
+        return "";
+    }
+
+    void drawStartupControls(bool headless, bool requested) {
+        if (headless) {
+            SmGui::RecordStartupControl({remoteHostId, "Host", std::string(ip), 0, sizeof ip - 1, {}});
+            SmGui::RecordStartupControl({remotePortId, "Port", port, 1, 65535, {}});
+            SmGui::RecordStartupControl({remoteRawIqId, "Raw IQ (no greeting)", rawIq, 0, 0, {remoteHostId, remotePortId}});
+            return;
+        }
+
+        const auto hostField = hostId();
+        const auto portField = portId();
+        startupEdits.inputText(hostField.c_str(), ip, sizeof ip);
+        if (startupEdits.ready(hostField.c_str()) && !validHost(startupEdits.text(hostField.c_str(), ip))) {
+            SmGui::Text("Enter a host name or IP address");
+        }
+        startupEdits.inputInt(portField.c_str(), port, 0, 0, SmGui::StartupIntRange{1, 65535});
+        startupEdits.checkbox(rawIqId().c_str(), rawIq);
+        if (requested) { return; }
+        applyStartupEdits(true);
+        if (startupError && !startupEdits.has(hostField.c_str()) && !startupEdits.has(portField.c_str()) &&
+            validHost(ip) && validPort(port)) {
+            startupError = nullptr;
+            playback.clearFailure();
+        }
+    }
+
     const char* applyStartupEdits(bool readyOnly = false) {
         if (readyOnly && startupEdits.empty()) { return nullptr; }
         const auto hostField = hostId();
         const auto portField = portId();
         const auto rawId = rawIqId();
-        bool waitingForEarlierField = false;
         const auto shouldApply = [&](const char* field) {
-            if (!startupEdits.has(field)) { return false; }
-            waitingForEarlierField |= readyOnly && !startupEdits.ready(field);
-            return !waitingForEarlierField;
+            return readyOnly ? startupEdits.ready(field) : startupEdits.has(field);
         };
-        const bool applyHost = shouldApply(hostField.c_str());
-        const bool applyPort = shouldApply(portField.c_str());
-        const bool applyRawIq = shouldApply(rawId.c_str());
-        if (readyOnly && !applyHost && !applyPort && !applyRawIq) { return nullptr; }
-        const auto host = applyHost ? startupEdits.text(hostField.c_str(), ip) : std::string(ip);
-        const auto newPort = applyPort ? startupEdits.integer(portField.c_str(), port) : std::optional<int>(port);
-        if (!validHost(host)) {
-            startupEdits.markSubmitted(hostField);
-            return "Enter a host name or IP address";
+        const bool hostReady = shouldApply(hostField.c_str());
+        const bool portReady = shouldApply(portField.c_str());
+        const auto host = hostReady ? startupEdits.text(hostField.c_str(), ip) : std::string(ip);
+        const auto newPort = portReady ? startupEdits.integer(portField.c_str(), port) : std::optional<int>(port);
+        const bool hostValid = validHost(host);
+        const bool portValid = newPort && validPort(*newPort);
+        if (!readyOnly) {
+            if (!hostValid) { return "Enter a host name or IP address"; }
+            if (!portValid) { return "Port must be between 1 and 65535"; }
         }
-        if (!newPort || !validPort(*newPort)) {
-            startupEdits.markSubmitted(portField);
-            return "Port must be between 1 and 65535";
+        const bool hostChanged = hostReady && hostValid && host != ip;
+        const bool portChanged = portReady && portValid && *newPort != port;
+        if (hostChanged) { std::snprintf(ip, sizeof ip, "%s", host.c_str()); }
+        if (portChanged) { port = *newPort; }
+        if (hostChanged || portChanged) { saveEndpoint(); }
+        if (hostReady && hostValid) { startupEdits.discard(hostField.c_str()); }
+        if (portReady && portValid) { startupEdits.discard(portField.c_str()); }
+        if (shouldApply(rawId.c_str()) && !startupEdits.has(hostField.c_str()) && !startupEdits.has(portField.c_str())) {
+            setRawIq(startupEdits.checked(rawId.c_str(), rawIq));
+            startupEdits.discard(rawId.c_str());
         }
-        if (host != ip || *newPort != port) {
-            std::snprintf(ip, sizeof ip, "%s", host.c_str());
-            port = *newPort;
-            saveEndpoint();
-        }
-        if (applyRawIq) { setRawIq(startupEdits.checked(rawId.c_str(), rawIq)); }
-        if (applyHost) { startupEdits.discard(hostField.c_str()); }
-        if (applyPort) { startupEdits.discard(portField.c_str()); }
-        if (applyRawIq) { startupEdits.discard(rawId.c_str()); }
         return nullptr;
     }
 
@@ -217,6 +272,7 @@ private:
         RTLTCPSourceModule* _this = (RTLTCPSourceModule*)ctx;
         _this->retireSession();
         _this->clearPlaybackError();
+        _this->startupError = nullptr;
         flog::info("RTLTCPSourceModule '{0}': Menu Deselect!", _this->name);
     }
 
@@ -225,10 +281,8 @@ private:
         if (source.playback.requested()) { return; }
         source.clearPlaybackError();
         source.playback.request();
-        if (const char* error = source.applyStartupEdits()) {
-            source.playbackError = error;
-            return;
-        }
+        source.startupError = source.applyStartupEdits();
+        if (source.startupError) { return; }
         try {
             source.openSession();
         }
@@ -287,6 +341,11 @@ private:
 
     bool serviceSession() {
         if (!playback.requested()) { return true; }
+        if (startupError) {
+            playback.stop();
+            playback.reportFailure(startupError);
+            return false;
+        }
         if (!session) { return failPlayback(playbackError); }
         if (const auto* error = session->error()) { return failPlayback(*error, greetingStatus->retryRawIq); }
         if (!client) {
@@ -313,7 +372,7 @@ private:
         auto& source = *static_cast<RTLTCPSourceModule*>(ctx);
         // The menu shows the playback stage, so each transition invalidates it.
         const auto stage = source.playback.stage();
-        if (!source.serviceSession()) { return {source.playbackError}; }
+        if (!source.serviceSession()) { return {source.startupError ? source.startupError : source.playbackError}; }
         return {{}, stage != source.playback.stage()};
     }
 
@@ -324,29 +383,7 @@ private:
         if (playRequested) { SmGui::BeginDisabled(); }
 
         const bool headless = core::args["server"].b();
-        char host[sizeof _this->ip];
-        std::memcpy(host, _this->ip, sizeof host);
-        int port = _this->port;
-        const bool hostChanged = SmGui::InputTextOnPlay(_this->hostId().c_str(), host, sizeof host, _this->startupEdits);
-        SmGui::SameLine();
-        SmGui::FillWidth();
-        const bool portChanged = SmGui::InputIntOnPlay(_this->portId().c_str(), &port, 0, 0, _this->startupEdits);
-        if ((hostChanged || portChanged) && !playRequested && (!hostChanged || validHost(host)) && (!portChanged || validPort(port)) &&
-            (std::strcmp(host, _this->ip) != 0 || port != _this->port)) {
-            std::snprintf(_this->ip, sizeof _this->ip, "%s", host);
-            _this->port = port;
-            _this->saveEndpoint();
-        }
-        bool rawIq = _this->rawIq;
-        if (SmGui::CheckboxOnPlay(_this->rawIqId().c_str(), &rawIq, _this->startupEdits)) {
-            _this->setRawIq(rawIq);
-        }
-        if (!headless && !playRequested) {
-            if (const char* error = _this->applyStartupEdits(true)) {
-                _this->clearPlaybackError();
-                _this->playbackError = error;
-            }
-        }
+        _this->drawStartupControls(headless, playRequested);
 
         SmGui::FillWidth();
         if (SmGui::Combo(CONCAT("##_rtltcp_sr_", _this->name), &_this->srId, _this->samplerates.txt)) {
@@ -447,6 +484,7 @@ private:
     SourceManager::SourceHandler handler;
     sources::PlaybackRequest playback;
     std::string playbackError;
+    const char* startupError = nullptr;
     bool retryRawIq = false;
     std::unique_ptr<rtltcp::Session> session;
     std::shared_ptr<rtltcp::GreetingStatus> greetingStatus;

@@ -154,11 +154,14 @@ private:
                 }
             }
         }
-        gui::mainWindow.playButtonLocked = !connected();
+        gui::mainWindow.playButtonLocked = !connected() || session->startupActionPending();
         if (!connected()) {
             if (running && !session) { connectionFailed(connectionError); }
             return;
         }
+        server::Client::MenuAction rejected;
+        if (session->takeRejectedStartupEdit(rejected)) { client->rejectStartupEdit(rejected); }
+        session->takeStartupActionError(startupActionError);
         server::Session::PlaybackFailure failure;
         if (session->takePlaybackFailure(failure) && failure.playbackId == playRequest) {
             gui::mainWindow.reportPlaybackFailure(failure.reason);
@@ -171,6 +174,7 @@ private:
 
         // A pending rate must reach the local graph before new playback.
         if (!applyRemoteState()) { return; }
+        if (session->startupActionPending()) { return; }
         // A blur commit gets an authoritative menu reply. Use that reply as
         // the baseline for the next edit, including when Play is pressed.
         if (!playRequest && session->remoteMenuBusy()) { return; }
@@ -208,6 +212,19 @@ private:
             playbackFailure.reset();
             gui::mainWindow.confirmPlaybackStarted();
         }
+    }
+
+    void submitStartupAction(server::Client::MenuAction action) {
+        std::vector<server::Client::MenuAction> edits;
+        startupActionError = client->collectStartupEdits(edits, false, &action);
+        if (!startupActionError.empty()) { return; }
+        std::vector<std::string> ids;
+        for (const auto& edit : edits) { ids.push_back(edit.id); }
+        if (!session->queueStartupAction(std::move(action), std::move(edits))) {
+            startupActionError = "Remote menu busy. Try Connect again.";
+            return;
+        }
+        for (const auto& id : ids) { client->markStartupEditSubmitted(id); }
     }
 
     static void start(void* ctx) {
@@ -345,11 +362,21 @@ private:
                 ImGui::PopStyleColor();
             }
             const bool busy = _this->session->remoteMenuBusy();
-            auto action = _this->client->drawMenu(busy, _this->running, _this->playRequest != 0);
+            const bool applyingSettings = _this->session->startupActionPending();
+            auto action = _this->client->drawMenu(busy, _this->running || applyingSettings, _this->playRequest != 0 || applyingSettings);
             if (action) {
                 _this->droppedMenuAction.clear();
-                _this->menuQueueFull = !_this->session->queueMenuAction(std::move(*action));
+                if (action->startupAction) {
+                    _this->menuQueueFull = false;
+                    _this->submitStartupAction(std::move(*action));
+                }
+                else {
+                    if (action->id == server::SERVER_SOURCE_SELECTOR_ID) { _this->startupActionError.clear(); }
+                    _this->menuQueueFull = !_this->session->queueMenuAction(std::move(*action));
+                }
             }
+            if (applyingSettings) { ImGui::TextUnformatted("Applying connection settings..."); }
+            if (!_this->startupActionError.empty()) { ImGui::TextWrapped("%s", _this->startupActionError.c_str()); }
             if (_this->menuQueueFull) { ImGui::TextUnformatted("Remote menu busy. Try the action again."); }
             std::string dropped;
             if (_this->session->takeDroppedMenuAction(dropped)) {
@@ -407,6 +434,7 @@ private:
         playbackFailure.reset();
         menuQueueFull = false;
         droppedMenuAction.clear();
+        startupActionError.clear();
     }
 
     void connectionFailed(std::string error) {
@@ -608,6 +636,7 @@ private:
     std::string connectionError;
     bool menuQueueFull = false;
     std::string droppedMenuAction;
+    std::string startupActionError;
     bool serverBusy = false;
     bool authFailed = false;
 

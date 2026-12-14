@@ -23,6 +23,7 @@ namespace server {
     // Both peers must advertise this bit. START carries a nonzero uint64_t
     // playback ID, echoed in source errors that leave the connection open.
     inline constexpr uint32_t SERVER_PROTOCOL_CAP_RECOVERABLE_SOURCE_ERROR = 1u << 4;
+    inline constexpr uint32_t SERVER_PROTOCOL_CAP_BOUNDED_STARTUP_INT = 1u << 5;
     inline constexpr int SERVER_SOURCE_ERROR_MAX_BYTES = 512;
     inline constexpr char SERVER_SOURCE_SELECTOR_ID[] = "##sdrpp_server_src_sel";
     inline constexpr int SERVER_PROTOCOL_FORK_ID_SIZE = 32;
@@ -58,6 +59,8 @@ namespace server {
         COMMAND_HELLO,
         // Payload: HMAC-SHA256(challenge) using the PBKDF2-derived auth key.
         COMMAND_AUTH_RESPONSE,
+        // Set a typed control by ID. The ACK contains a result message and the updated menu.
+        COMMAND_SET_STARTUP_CONTROL,
 
         // Server to client
         COMMAND_SET_SAMPLERATE = 0x80,

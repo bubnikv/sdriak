@@ -5,6 +5,7 @@
 #include <vector>
 #include <map>
 #include <optional>
+#include <signal_path/source_controls.h>
 
 // printf-style format checking for the *F formatting functions.
 // MSVC has no equivalent attribute for plain variadics; expands to nothing there.
@@ -51,7 +52,10 @@ namespace SmGui {
         // across server/client versions.
         DRAW_STEP_SEPARATOR,
         DRAW_STEP_INPUT_FLOAT,
-        DRAW_STEP_INPUT_DOUBLE
+        DRAW_STEP_INPUT_DOUBLE,
+        DRAW_STEP_BOUNDED_STARTUP_INT,
+        DRAW_STEP_STARTUP_CONTROL,
+        DRAW_STEP_STARTUP_ACTION
     };
 
     enum DrawListElemType {
@@ -108,13 +112,19 @@ namespace SmGui {
         DrawListElem value;
     };
 
+    struct StartupIntRange {
+        int min;
+        int max;
+    };
+
     // Text drafts survive keyboard focus and incoming menu snapshots. A draft
     // can be submitted when editing ends, and Play flushes any still pending.
     class StartupEdits {
     public:
-        void inputText(const char* label, const char* current, size_t capacity);
-        void inputInt(const char* label, int current, int step, int stepFast);
-        void checkbox(const char* label, bool current);
+        void inputText(const char* label, const char* current, size_t capacity, const char* displayLabel = nullptr);
+        void inputInt(const char* label, int current, int step, int stepFast,
+                      std::optional<StartupIntRange> range = std::nullopt, const char* displayLabel = nullptr);
+        void checkbox(const char* label, bool current, const char* displayLabel = nullptr);
         std::string text(const char* label, const char* current) const;
         std::optional<int> integer(const char* label, int current) const;
         bool checked(const char* label, bool current) const;
@@ -123,18 +133,22 @@ namespace SmGui {
         bool ready(const char* label) const;
         void markSubmitted(const std::string& label);
         void markSubmitted();
+        void markRejected(const std::string& id, const DrawListElem& value, const std::string& reason = {});
         void discard(const char* label) { drafts.erase(label); }
-        std::string collect(const DrawList& menu, std::vector<StartupChange>& changes, bool readyOnly = false);
+        std::string collect(const DrawList& menu, std::vector<StartupChange>& changes, bool readyOnly = false,
+                            const std::vector<std::string>* prerequisites = nullptr);
         void clear() { drafts.clear(); editStarts.clear(); }
 
     private:
         struct Draft {
             std::string value;
             bool ready = false;
+            std::string rejection;
         };
         void record(const char* label, const std::string& value, const std::string& current, bool ready = false);
         void observeTextEdit(const char* label, const std::string& before, const char* after,
                              const std::string& current, bool changed);
+        void drawRejection(const char* label, const char* displayLabel) const;
         std::map<std::string, Draft, std::less<>> drafts;
         std::map<std::string, std::string, std::less<>> editStarts;
     };
@@ -159,9 +173,11 @@ namespace SmGui {
         void draw(std::string& diffId, DrawListElem& diffValue, bool& syncRequired, bool waitingForSync,
                   bool* diffIsEvent, const char* disabledCombo, StartupEdits& edits, bool startupLocked);
         const DrawListElem* startupValue(const std::string& id) const;
+        bool isTypedStartupControl(const std::string& id) const;
+        const std::vector<std::string>* startupActionPrerequisites(const std::string& id) const;
         
-        static int loadItem(DrawListElem& elem, uint8_t* data, int len);
-        int load(void* data, int len);
+        static int loadItem(DrawListElem& elem, const uint8_t* data, int len);
+        int load(const void* data, int len);
         static int storeItem(DrawListElem& elem, void* data, int len);
         int store(void* data, int len);
         static int getItemSize(DrawListElem& elem);
@@ -172,6 +188,13 @@ namespace SmGui {
         std::vector<DrawListElem> elements;
 
     private:
+        friend class StartupEdits;
+        struct StartupEntry {
+            size_t offset;
+            std::vector<std::string> prerequisites;
+        };
+        std::vector<StartupEntry> startupOrder;
+        std::map<std::string, std::vector<std::string>> startupActions;
         void drawImpl(std::string& diffId, DrawListElem& diffValue, bool& syncRequired, bool waitingForSync,
                       bool* diffIsEvent, const char* disabledCombo, StartupEdits* edits, bool startupLocked);
     };
@@ -183,8 +206,10 @@ namespace SmGui {
     // Server mode: whether the last diff was dropped because it named a
     // widget drawn disabled. Clears the flag.
     bool takeDiffRejected();
-    void startRecord(DrawList* dl);
+    void startRecord(DrawList* dl, bool boundedStartupInts = false);
     void stopRecord();
+    void RecordStartupControl(const source_controls::StartupControl& control);
+    bool StartupAction(const char* id, const char* label, const std::vector<std::string>& prerequisites);
 
     // Signaling Functions
     void ForceSync();
@@ -214,7 +239,9 @@ namespace SmGui {
     bool SliderFloat(const char *label, float *v, float v_min, float v_max, FormatString format = FMT_STR_FLOAT_THREE_DECIMAL, ImGuiSliderFlags flags = 0);
     bool InputText(const char *label, char *buf, size_t buf_size, ImGuiInputTextFlags flags = 0);
     bool InputTextOnPlay(const char* label, char* value, size_t capacity, StartupEdits& edits);
-    bool InputIntOnPlay(const char* label, int* value, int step, int stepFast, StartupEdits& edits);
+    bool InputIntOnPlay(const char* label, int* value, int step, int stepFast, StartupEdits& edits,
+                        std::optional<StartupIntRange> range = std::nullopt);
+    // On blur, startup checkboxes wait for preceding fields, e.g. Raw IQ for an endpoint.
     bool CheckboxOnPlay(const char* label, bool* value, StartupEdits& edits);
     // Plain forms: the string is displayed verbatim. Dynamic / untrusted
     // strings (device labels, network-sourced names, error text) go here,

@@ -334,8 +334,9 @@ namespace server {
     static void commandHandler(ClientSession* s, Command cmd, uint8_t* data, int len);
     static void commandAckHandler(ClientSession* s, Command cmd, uint8_t* data, int len);
     static void drawMenu();
-    static void renderUI(SmGui::DrawList* dl, std::string diffId, SmGui::DrawListElem diffValue);
-    static void sendUILocked(ClientSession* s, Command originCmd, std::string diffId, SmGui::DrawListElem diffValue);
+    static void renderUI(SmGui::DrawList* dl, std::string diffId, SmGui::DrawListElem diffValue, bool boundedStartupInts = false);
+    static void sendUILocked(ClientSession* s, Command originCmd, std::string diffId, SmGui::DrawListElem diffValue,
+                             const char* editResult = nullptr);
     static void sendInitialStateLocked(ClientSession* s);
     static void flushPushedStateLocked();
     static void stopRunningSourceLocked(const char* reason);
@@ -712,6 +713,31 @@ namespace server {
         if (s->isOpen()) { s->sendError(ERROR_PROTOCOL_MISMATCH); }
     }
 
+    static const char* applyStartupControlLocked(const uint8_t* data, int len) {
+        int32_t expectedSource;
+        if (len < static_cast<int>(sizeof expectedSource)) { return "Incomplete startup control edit"; }
+        memcpy(&expectedSource, data, sizeof expectedSource);
+        data += sizeof expectedSource;
+        len -= sizeof expectedSource;
+        if (expectedSource != sourceId) { return "The selected source changed"; }
+        if (running) { return "Stop playback before editing startup controls"; }
+
+        SmGui::DrawListElem id{};
+        const int idSize = SmGui::DrawList::loadItem(id, data, len);
+        if (idSize <= 0 || id.type != SmGui::DRAW_LIST_ELEM_TYPE_STRING || id.str.empty() || id.str.size() > 64) {
+            return "Invalid startup control ID";
+        }
+        SmGui::DrawListElem value{};
+        const int size = SmGui::DrawList::loadItem(value, data + idSize, len - idSize);
+        if (size <= 0 || size != len - idSize) { return "Invalid startup control value"; }
+        switch (value.type) {
+        case SmGui::DRAW_LIST_ELEM_TYPE_STRING: return sigpath::sourceManager.applyStartupControl(id.str, std::move(value.str));
+        case SmGui::DRAW_LIST_ELEM_TYPE_INT: return sigpath::sourceManager.applyStartupControl(id.str, value.i);
+        case SmGui::DRAW_LIST_ELEM_TYPE_BOOL: return sigpath::sourceManager.applyStartupControl(id.str, value.b);
+        default: return "Unsupported startup control value type";
+        }
+    }
+
     static void commandHandler(ClientSession* s, Command cmd, uint8_t* data, int len) {
         // Everything below acts on shared control state, so hold controlMtx
         // for the whole dispatch. A displaced session's socket may live for
@@ -764,6 +790,10 @@ namespace server {
 
         if (cmd == COMMAND_GET_UI) {
             sendUILocked(s, COMMAND_GET_UI, "", dummyElem);
+        }
+        else if (cmd == COMMAND_SET_STARTUP_CONTROL) {
+            const char* result = applyStartupControlLocked(data, len);
+            sendUILocked(s, cmd, "", dummyElem, result);
         }
         else if (cmd == COMMAND_UI_ACTION && len >= 3) {
             // Check if sending back data is needed
@@ -888,7 +918,7 @@ namespace server {
         sigpath::sourceManager.showSelectedMenu();
     }
 
-    static void renderUI(SmGui::DrawList* dl, std::string diffId, SmGui::DrawListElem diffValue) {
+    static void renderUI(SmGui::DrawList* dl, std::string diffId, SmGui::DrawListElem diffValue, bool boundedStartupInts) {
         // If we're recording and there's an action, render once with the action and record without
 
         if (dl && !diffId.empty()) {
@@ -896,27 +926,40 @@ namespace server {
             drawMenu();
 
             SmGui::setDiff("", dummyElem);
-            SmGui::startRecord(dl);
+            SmGui::startRecord(dl, boundedStartupInts);
             drawMenu();
             SmGui::stopRecord();
         }
         else {
             SmGui::setDiff(diffId, diffValue);
-            SmGui::startRecord(dl);
+            SmGui::startRecord(dl, boundedStartupInts);
             drawMenu();
             SmGui::stopRecord();
         }
     }
 
-    static void sendUILocked(ClientSession* s, Command originCmd, std::string diffId, SmGui::DrawListElem diffValue) {
+    static void sendUILocked(ClientSession* s, Command originCmd, std::string diffId, SmGui::DrawListElem diffValue,
+                             const char* editResult) {
         // Render UI
         SmGui::DrawList dl;
-        renderUI(&dl, diffId, diffValue);
+        renderUI(&dl, diffId, diffValue, (s->peerCapabilities & SERVER_PROTOCOL_CAP_BOUNDED_STARTUP_INT) != 0);
 
         // Create response and send to network
-        int size = dl.getSize();
-        dl.store(s->s_cmd_data, size);
-        s->sendCommandAck(originCmd, size);
+        constexpr int capacity = SERVER_MAX_PACKET_SIZE - sizeof(PacketHeader) - sizeof(CommandHeader);
+        int offset = 0;
+        if (editResult) {
+            SmGui::DrawListElem result{};
+            result.type = SmGui::DRAW_LIST_ELEM_TYPE_STRING;
+            result.str = editResult;
+            offset = SmGui::DrawList::storeItem(result, s->s_cmd_data, capacity);
+        }
+        const int size = offset >= 0 ? dl.store(s->s_cmd_data + offset, capacity - offset) : -1;
+        if (size < 0) {
+            flog::error("Could not encode the SDRIAK source menu");
+            s->protocolRejected = true;
+            return;
+        }
+        s->sendCommandAck(originCmd, offset + size);
     }
 
     static void sendInitialStateLocked(ClientSession* s) {

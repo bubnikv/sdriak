@@ -7,6 +7,7 @@
 #include <map>
 #include <dsp/stream.h>
 #include <dsp/types.h>
+#include <signal_path/source_controls.h>
 #include <utils/event.h>
 
 class SourceManager {
@@ -27,6 +28,8 @@ public:
         // The place to read VFO geometry or apply state a network thread
         // reported. Never called in --server mode.
         void (*uiTickHandler)(void* ctx) = nullptr;
+        // Headless server control lock held. An empty result means applied.
+        const char* (*applyStartupControl)(const std::string& id, const source_controls::Value& value, void* ctx) = nullptr;
     };
 
     enum TuningMode {
@@ -49,6 +52,7 @@ public:
     void unregisterSource(std::string name);
     void selectSource(std::string name);
     void showSelectedMenu();
+    const char* applyStartupControl(const std::string& id, const source_controls::Value& value);
     void start();
     void stop();
     void tune(double freq);

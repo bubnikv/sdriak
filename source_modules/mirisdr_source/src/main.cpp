@@ -700,9 +700,14 @@ private:
         return mirisdr_source::rateRange(ifHz, oneConverter(), settings.transfer, settings.format, settings.bypass);
     }
 
+    static SmGui::StartupIntRange customRateBounds(mirisdr_source::RateRange limits) {
+        return limits.empty() ? SmGui::StartupIntRange{1, maxRate}
+                              : SmGui::StartupIntRange{static_cast<int>(limits.lo), static_cast<int>(limits.hi)};
+    }
+
     bool validCustomRate(int rate) const {
-        const auto limits = customRateRange();
-        return rate > 0 && rate <= maxRate && (limits.empty() || (rate >= limits.lo && rate <= limits.hi));
+        const auto bounds = customRateBounds(customRateRange());
+        return rate >= bounds.min && rate <= bounds.max;
     }
 
     bool switchTuner(int tuner) {
@@ -1073,7 +1078,7 @@ private:
             if (customRate) {
                 const auto limits = customRateRange();
                 int rate = settings.sampleRate;
-                if (SmGui::InputIntOnPlay(customRateId().c_str(), &rate, 1000, 100000, startupEdits)
+                if (SmGui::InputIntOnPlay(customRateId().c_str(), &rate, 1000, 100000, startupEdits, customRateBounds(limits))
                     && validCustomRate(rate)) {
                     settings.sampleRate = rate;
                     changed = true;
@@ -1117,7 +1122,6 @@ private:
                     settings.sampleRate = *rate;
                     startupEdits.discard(rateId.c_str());
                 }
-                else { startupEdits.markSubmitted(rateId); }
             }
         }
 
