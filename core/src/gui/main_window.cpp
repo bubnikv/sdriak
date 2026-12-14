@@ -2,6 +2,7 @@
 #include <gui/gui.h>
 #include "imgui.h"
 #include <imgui_internal.h>
+#include <imutils.h>
 #include <stdio.h>
 #include <complex>
 #include <gui/widgets/waterfall.h>
@@ -1010,7 +1011,7 @@ void MainWindow::draw() {
         // accumulate and only tune on whole steps. The accumulator is
         // cleared outside the FFT/waterfall area (and while Ctrl-zooming)
         // so partial scrolls elsewhere can't discharge into a tune later.
-        if (!ImGui::GetIO().KeyCtrl && (gui::waterfall.mouseInFFT || gui::waterfall.mouseInWaterfall)) {
+        if (!ImGui::IsPhysicalCtrlDown() && (gui::waterfall.mouseInFFT || gui::waterfall.mouseInWaterfall)) {
             wheelAccum += ImGui::GetIO().MouseWheel;
         }
         else {

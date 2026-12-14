@@ -597,7 +597,7 @@ namespace ImGui {
             zoomWheel = mouseWheelH;
         else
 #endif
-        if (mouseWheel != 0.0f && ImGui::GetIO().KeyCtrl && (mouseInFFT || mouseInWaterfall || mouseInFreq))
+        if (mouseWheel != 0.0f && ImGui::IsPhysicalCtrlDown() && (mouseInFFT || mouseInWaterfall || mouseInFreq))
             zoomWheel = mouseWheel;
         if (zoomWheel != 0.0f && zoomOverride && zoomOverride(zoomWheel)) { return; }
         if (zoomWheel != 0.0f) {
@@ -654,7 +654,7 @@ namespace ImGui {
                     ImGui::TextUnformatted(name.c_str());
                     if (_vfo->outOfWindow) { ImGui::TextUnformatted("Outside the server's IQ window"); }
 
-                    if (ImGui::GetIO().KeyCtrl) {
+                    if (ImGui::IsPhysicalCtrlDown()) {
                         ImGui::Separator();
                         utils::formatScaledLabel(_vfo->generalOffset + centerFreq, buf);
                         ImGui::Text("Frequency: %sHz", buf);
