@@ -61,6 +61,8 @@ namespace server {
         COMMAND_AUTH_RESPONSE,
         // Set a typed control by ID. The ACK contains a result message and the updated menu.
         COMMAND_SET_STARTUP_CONTROL,
+        // Run a startup action by ID. The ACK has the same result and menu as a typed control edit.
+        COMMAND_RUN_STARTUP_ACTION,
 
         // Server to client
         COMMAND_SET_SAMPLERATE = 0x80,

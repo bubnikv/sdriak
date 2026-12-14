@@ -13,6 +13,9 @@
 #include <utility>
 
 namespace SmGui {
+    // Protocol 2.0 keeps an integer slot for remote input flags. It is reserved.
+    static constexpr int reservedInputFlags = 0;
+
     std::map<FormatString, const char*> fmtStr = {
         { FMT_STR_NONE, "" },
         { FMT_STR_INT_DEFAULT, "%d" },
@@ -107,16 +110,13 @@ namespace SmGui {
         rdl->pushString(encodePrerequisites(control.prerequisites));
     }
 
-    bool StartupAction(const char* id, const char* label, const std::vector<std::string>& prerequisites) {
-        if (!serverMode) { return Button((std::string(label) + "###" + id).c_str()); }
-        if (rdl) {
-            rdl->pushStep(DRAW_STEP_STARTUP_ACTION, true);
-            rdl->pushString(id);
-            rdl->pushString(label);
-            rdl->pushString(encodePrerequisites(prerequisites));
-            forceSyncForNext = false;
-        }
-        return diffMatches(id);
+    void RecordStartupAction(const char* id, const char* label, const std::vector<std::string>& prerequisites) {
+        if (!rdl) { return; }
+        rdl->pushStep(DRAW_STEP_STARTUP_ACTION, true);
+        rdl->pushString(id);
+        rdl->pushString(label);
+        rdl->pushString(encodePrerequisites(prerequisites));
+        forceSyncForNext = false;
     }
 
     #define SET_DIFF_VOID(id)       diffId = id; diffValue.type = DRAW_LIST_ELEM_TYPE_BOOL; syncRequired = elem.forceSync; if (diffIsEvent) { *diffIsEvent = true; }
@@ -410,17 +410,6 @@ namespace SmGui {
         int elemCount = elements.size();
         nextItemFillWidth = false;
 
-        constexpr ImGuiInputTextFlags inputFlags =
-            ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_CharsHexadecimal | ImGuiInputTextFlags_CharsScientific |
-            ImGuiInputTextFlags_CharsUppercase | ImGuiInputTextFlags_CharsNoBlank | ImGuiInputTextFlags_ReadOnly |
-            ImGuiInputTextFlags_AutoSelectAll | ImGuiInputTextFlags_NoHorizontalScroll | ImGuiInputTextFlags_NoUndoRedo;
-        // Remote menus cannot supply callbacks or use ImGui's internal flags.
-        constexpr ImGuiInputTextFlags textFlags = inputFlags | ImGuiInputTextFlags_AllowTabInput |
-            ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_Password | ImGuiInputTextFlags_AlwaysOverwrite |
-            ImGuiInputTextFlags_EscapeClearsAll | ImGuiInputTextFlags_ElideLeft;
-        constexpr ImGuiInputTextFlags numericFlags = inputFlags | ImGuiInputTextFlags_AlwaysOverwrite |
-            ImGuiInputTextFlags_ParseEmptyRefVal | ImGuiInputTextFlags_DisplayEmptyRefVal;
-
         const auto skipScope = [&](int& i, DrawStep begin, DrawStep end) {
             int depth = 1;
             while (i < elemCount && depth) {
@@ -441,8 +430,6 @@ namespace SmGui {
             else if (waitingForSync) {
                 switch (elem.step) {
                 case DRAW_STEP_INPUT_TEXT:
-                    disable = !(elements[i+3].i & ImGuiInputTextFlags_EnterReturnsTrue);
-                    break;
                 case DRAW_STEP_INPUT_INT:
                 case DRAW_STEP_BOUNDED_STARTUP_INT:
                 case DRAW_STEP_COMBO:
@@ -526,20 +513,19 @@ namespace SmGui {
                     const auto range = bounded ? std::optional{StartupIntRange{elements[i+4].i, elements[i+5].i}} : std::nullopt;
                     edits->inputInt(elements[i].str.c_str(), elements[i+1].i, elements[i+2].i, elements[i+3].i, range);
                 }
-                else if (InputInt(elements[i].str.c_str(), &elements[i+1].i, elements[i+2].i, elements[i+3].i,
-                                  bounded ? 0 : elements[i+4].i & numericFlags)) {
+                else if (InputInt(elements[i].str.c_str(), &elements[i+1].i, elements[i+2].i, elements[i+3].i)) {
                     SET_DIFF_INT(elements[i].str, elements[i+1].i);
                 }
                 i += bounded ? 6 : 5;
             }
             else if (elem.step == DRAW_STEP_INPUT_FLOAT) {
-                if (InputFloat(elements[i].str.c_str(), &elements[i+1].f, elements[i+2].f, elements[i+3].f, elements[i+4].str.c_str(), elements[i+5].i & numericFlags)) {
+                if (InputFloat(elements[i].str.c_str(), &elements[i+1].f, elements[i+2].f, elements[i+3].f, elements[i+4].str.c_str())) {
                     SET_DIFF_FLOAT(elements[i].str, elements[i+1].f);
                 }
                 i += 6;
             }
             else if (elem.step == DRAW_STEP_INPUT_DOUBLE) {
-                if (InputDouble(elements[i].str.c_str(), &elements[i+1].d, elements[i+2].d, elements[i+3].d, elements[i+4].str.c_str(), elements[i+5].i & numericFlags)) {
+                if (InputDouble(elements[i].str.c_str(), &elements[i+1].d, elements[i+2].d, elements[i+3].d, elements[i+4].str.c_str())) {
                     SET_DIFF_DOUBLE(elements[i].str, elements[i+1].d);
                 }
                 i += 6;
@@ -593,7 +579,7 @@ namespace SmGui {
                 if (draft) { edits->inputText(elements[i].str.c_str(), elements[i+1].str.c_str(), bufSize); }
                 else {
                     snprintf(tmpBuf, bufSize, "%s", elements[i+1].str.c_str());
-                    if (InputText(elements[i].str.c_str(), tmpBuf, bufSize, elements[i+3].i & textFlags)) {
+                    if (InputText(elements[i].str.c_str(), tmpBuf, bufSize)) {
                         elements[i+1].str = tmpBuf;
                         SET_DIFF_STRING(elements[i].str, tmpBuf);
                     }
@@ -881,15 +867,22 @@ namespace SmGui {
     #define VALIDATE_WIDGET(n, ws, ...)     if (step == ws) { if (!checkTypes(i, n, __VA_ARGS__)) { return false; }; i += n; }
     #define E_VALIDATE_WIDGET(n, ws, ...)   else VALIDATE_WIDGET(n, ws, __VA_ARGS__)
 
-    static bool validFloatInputFormat(const std::string& format) {
-        if (format.size() < 2 || format.size() > 5 || format.front() != '%' ||
-            std::string_view("fFeEgG").find(format.back()) == std::string_view::npos) { return false; }
-        if (format.size() == 2) { return true; }
-        if (format[1] != '.' || format.size() < 4) { return false; }
-        int precision = 0;
-        const auto end = format.data() + format.size() - 1;
-        const auto parsed = std::from_chars(format.data() + 2, end, precision);
-        return parsed.ec == std::errc{} && parsed.ptr == end && precision >= 0 && precision <= 12;
+    static bool validFloatInputFormat(std::string_view format) {
+        if (format.size() < 2 || format.front() != '%') { return false; }
+        const auto conversion = format.find_first_of("fFeEgG", 1);
+        if (conversion == std::string_view::npos || conversion > 4) { return false; }
+        if (conversion != 1) {
+            if (conversion < 3 || format[1] != '.' || format[2] < '0' || format[2] > '9') { return false; }
+            int precision = 0;
+            const auto end = format.data() + conversion;
+            const auto parsed = std::from_chars(format.data() + 2, end, precision);
+            if (parsed.ec != std::errc{} || parsed.ptr != end || precision > 12) { return false; }
+        }
+        // A unit label is safe after the single conversion. The suffix must be literal.
+        const auto suffix = format.substr(conversion + 1);
+        return std::none_of(suffix.begin(), suffix.end(), [](unsigned char ch) {
+            return ch < ' ' || ch == 0x7f || ch == '%';
+        });
     }
 
     bool DrawList::validate() {
@@ -1288,7 +1281,7 @@ namespace SmGui {
                 rdl->pushInt(range->min);
                 rdl->pushInt(range->max);
             }
-            else { rdl->pushInt(flags); }
+            else { rdl->pushInt(reservedInputFlags); }
             forceSyncForNext = false;
         }
         if (diffMatches(label) && diffValue.type == DRAW_LIST_ELEM_TYPE_INT) {
@@ -1320,7 +1313,7 @@ namespace SmGui {
             rdl->pushFloat(step);
             rdl->pushFloat(step_fast);
             rdl->pushString(format);
-            rdl->pushInt(flags);
+            rdl->pushInt(reservedInputFlags);
             forceSyncForNext = false;
         }
         if (diffMatches(label) && diffValue.type == DRAW_LIST_ELEM_TYPE_FLOAT) {
@@ -1340,7 +1333,7 @@ namespace SmGui {
             rdl->pushDouble(step);
             rdl->pushDouble(step_fast);
             rdl->pushString(format);
-            rdl->pushInt(flags);
+            rdl->pushInt(reservedInputFlags);
             forceSyncForNext = false;
         }
         if (diffMatches(label) && diffValue.type == DRAW_LIST_ELEM_TYPE_DOUBLE) {
@@ -1404,7 +1397,7 @@ namespace SmGui {
             rdl->pushString(label);
             rdl->pushString(buf);
             rdl->pushInt(buf_size);
-            rdl->pushInt(flags);
+            rdl->pushInt(reservedInputFlags);
             forceSyncForNext = false;
         }
         // Strict '<': the terminator must fit too. A remote value of exactly

@@ -91,6 +91,11 @@ const char* SourceManager::applyStartupControl(const std::string& id, const sour
     return selectedHandler->applyStartupControl(id, value, selectedHandler->ctx);
 }
 
+std::string SourceManager::runStartupAction(const std::string& id) {
+    if (!selectedHandler || !selectedHandler->runStartupAction) { return "The selected source has no startup actions"; }
+    return selectedHandler->runStartupAction(id, selectedHandler->ctx);
+}
+
 void SourceManager::start() {
     if (selectedHandler == NULL) {
         return;

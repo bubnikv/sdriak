@@ -148,15 +148,14 @@ namespace {
             SmGui::RecordStartupControl({hostId, "Host", std::string(host), 0, 1023, {}});
             SmGui::RecordStartupControl({portId, "Port", port, 1, 65535, {}});
             if (endpoint && canConnect) {
-                SmGui::init(true);
-                SmGui::StartupAction((prefix + ".connect").c_str(), "Connect", {hostId, portId});
-                SmGui::init(false);
+                SmGui::RecordStartupAction((prefix + ".connect").c_str(), "Connect", {hostId, portId});
             }
             SmGui::stopRecord();
             SmGui::DrawListElem result{};
             result.type = SmGui::DRAW_LIST_ELEM_TYPE_STRING;
             result.str = rejection;
-            const int offset = cmd == COMMAND_SET_STARTUP_CONTROL ? SmGui::DrawList::getItemSize(result) : 0;
+            const int offset = cmd == COMMAND_SET_STARTUP_CONTROL || cmd == COMMAND_RUN_STARTUP_ACTION
+                ? SmGui::DrawList::getItemSize(result) : 0;
             std::vector<uint8_t> payload(offset + menu.getSize());
             if (offset) {
                 expect(SmGui::DrawList::storeItem(result, payload.data(), offset) == offset, "could not encode the edit result");
@@ -248,6 +247,42 @@ namespace {
         std::shared_ptr<Session> session;
         ~Owner() { if (session) { session->retire(); } }
     };
+
+    void testConnectionDiagnostics() {
+        const auto expectFailure = [](auto reply, const std::string& expected) {
+            Fixture fixture;
+            auto output = std::make_shared<Session::Stream>(8192);
+            Owner owner{Session::open("127.0.0.1", fixture.port, false, std::nullopt, output)};
+            auto peer = fixture.accept();
+            peer.expectCommand(COMMAND_HELLO);
+            reply(peer);
+            expect(waitFor([&] { return owner.session->error() != nullptr; }), "the connection failure was not reported");
+            const auto& error = *owner.session->error();
+            expect(error.find(expected) != std::string::npos && error.find("matching SDRIAK builds") != std::string::npos,
+                   "the connection error lacked the expected diagnosis or upgrade instructions");
+        };
+
+        expectFailure([](Peer& peer) {
+            const PacketHeader header{PACKET_TYPE_ERROR, sizeof(PacketHeader) + sizeof(uint8_t)};
+            const uint8_t error = ERROR_PROTOCOL_MISMATCH;
+            peer.send(&header, sizeof header);
+            peer.send(&error, sizeof error);
+        }, "This client requires protocol " + std::to_string(SERVER_PROTOCOL_MAJOR));
+
+        auto differentHello = makeHelloPayload(0);
+        ++differentHello.protocolMajor;
+        differentHello.protocolMinor = 7;
+        expectFailure([&](Peer& peer) {
+            peer.command(PACKET_TYPE_COMMAND_ACK, COMMAND_HELLO, &differentHello, sizeof differentHello);
+        }, "The server reports protocol " + std::to_string(differentHello.protocolMajor) + ".7");
+
+        expectFailure([](Peer& peer) {
+            const auto hello = makeHelloPayload(0);
+            peer.command(PACKET_TYPE_COMMAND_ACK, COMMAND_HELLO, &hello, sizeof hello);
+            peer.expectCommand(COMMAND_GET_UI);
+            peer.command(PACKET_TYPE_COMMAND_ACK, COMMAND_GET_UI);
+        }, "The server sent a source menu this client could not read");
+    }
 
     Client::RemoteState waitForRate(Client& client, double rate) {
         Client::RemoteState state;
@@ -714,45 +749,78 @@ namespace {
         SmGui::init(false);
     }
 
-    void testEndpointDraftWhileSyncing() {
+    void testRemoteInputFlagsAreReserved() {
+        SmGui::DrawList recorded;
+        SmGui::init(true);
+        SmGui::startRecord(&recorded);
+        char host[128] = {};
+        int port = 1234;
+        float gain = 1.25f;
+        double rate = 2.5;
+        SmGui::InputText("Host", host, sizeof host, ImGuiInputTextFlags_ReadOnly);
+        const auto textSlot = recorded.elements.size() - 1;
+        SmGui::InputInt("Port", &port, 0, 0, ImGuiInputTextFlags_ReadOnly);
+        const auto intSlot = recorded.elements.size() - 1;
+        SmGui::InputFloat("Gain", &gain, 0.0f, 0.0f, "%.2f", ImGuiInputTextFlags_ReadOnly);
+        const auto floatSlot = recorded.elements.size() - 1;
+        SmGui::InputDouble("Rate", &rate, 0.0, 0.0, "%.2f", ImGuiInputTextFlags_ReadOnly);
+        const auto doubleSlot = recorded.elements.size() - 1;
+        SmGui::stopRecord();
+        SmGui::init(false);
+
+        const auto roundTrip = [&] {
+            const int size = recorded.getSize();
+            std::vector<uint8_t> bytes(size);
+            expect(recorded.store(bytes.data(), size) == size, "could not encode the remote input controls");
+            SmGui::DrawList menu;
+            expect(menu.load(bytes.data(), size) == size, "could not decode the remote input controls");
+            return menu;
+        };
+        auto menu = roundTrip();
+        for (const auto slot : {textSlot, intSlot, floatSlot, doubleSlot}) {
+            expect(menu.elements[slot].type == SmGui::DRAW_LIST_ELEM_TYPE_INT && menu.elements[slot].i == 0,
+                   "the recorded input flag slot was not zero");
+            recorded.elements[slot].i = ImGuiInputTextFlags_ReadOnly;
+        }
+        recorded.elements[textSlot].i |= ImGuiInputTextFlags_EnterReturnsTrue;
+        menu = roundTrip();
+
         std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
         auto& io = ImGui::GetIO();
         io.DisplaySize = {640, 480};
         io.IniFilename = nullptr;
-        unsigned char* pixels;
-        int width, height;
-        io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
-        SmGui::init(false);
-
-        SmGui::DrawList menu;
-        menu.pushStep(SmGui::DRAW_STEP_INPUT_TEXT, true);
-        menu.pushString("##host");
-        menu.pushString("");
-        menu.pushInt(128);
-        menu.pushInt(ImGuiInputTextFlags_EnterReturnsTrue);
+        io.Fonts->Build();
 
         Client::MenuAction action{};
-        const auto frame = [&](bool focus = false) {
+        const auto frame = [&](std::optional<int> focus = {}, bool waitingForSync = false) {
             action = {};
-            io.DeltaTime = 1.0f / 60;
             ImGui::NewFrame();
-            ImGui::SetNextWindowSize({300, 160});
-            ImGui::Begin("Remote");
-            if (focus) { ImGui::SetKeyboardFocusHere(); }
-            menu.draw(action.id, action.value, action.syncRequired, true);
+            ImGui::SetNextWindowSize({400, 180});
+            ImGui::Begin("Reserved input flags");
+            if (focus) { ImGui::SetKeyboardFocusHere(*focus); }
+            menu.draw(action.id, action.value, action.syncRequired, waitingForSync);
             ImGui::End();
             ImGui::Render();
         };
 
-        frame(true);
-        frame();
-        io.AddInputCharactersUTF8("loopback.example");
-        frame();
-        expect(action.id.empty(), "typing sent an uncommitted endpoint edit");
-        io.AddKeyEvent(ImGuiKey_Enter, true);
-        frame();
-        expect(action.id == "##host" && action.value.str == "loopback.example" && action.syncRequired,
-               "typing during a pending resync lost the committed endpoint");
+        frame(0, true);
+        frame({}, true);
+        expect(!ImGui::IsAnyItemActive(), "an incoming flag enabled the text field during synchronization");
+
+        const auto edit = [&](int field, const char* text) {
+            frame(field);
+            frame();
+            io.AddInputCharactersUTF8(text);
+            frame();
+        };
+        edit(0, "loopback.example");
+        expect(action.id == "Host" && action.value.str == "loopback.example", "remote text input used the reserved flags");
+        edit(1, "2345");
+        expect(action.id == "Port" && action.value.i == 2345, "remote integer input used the reserved flags");
+        edit(2, "3.5");
+        expect(action.id == "Gain" && action.value.f == 3.5f, "remote float input used the reserved flags");
+        edit(3, "4.25");
+        expect(action.id == "Rate" && action.value.d == 4.25, "remote double input used the reserved flags");
     }
 
     void testStartupDraftWhileFocused(int step) {
@@ -1036,6 +1104,29 @@ namespace {
         expect(decoded.load(bytes.data(), bytes.size()) < 0, "a missing startup prerequisite passed menu validation");
     }
 
+    void testRemoteFloatInputFormatSuffix() {
+        const auto accepts = [](const char* format) {
+            SmGui::DrawList recorded;
+            SmGui::init(true);
+            SmGui::startRecord(&recorded);
+            float gain = 12.5f;
+            double rate = 123.5;
+            SmGui::InputFloat("Gain", &gain, 0.0f, 0.0f, format);
+            SmGui::InputDouble("Rate", &rate, 0.0, 0.0, format);
+            SmGui::stopRecord();
+            SmGui::init(false);
+
+            std::vector<uint8_t> bytes(recorded.getSize());
+            const int size = static_cast<int>(bytes.size());
+            expect(recorded.store(bytes.data(), size) == size, "could not encode the numeric input formats");
+            SmGui::DrawList received;
+            return received.load(bytes.data(), size) == size;
+        };
+        expect(accepts("%.2f"), "a plain numeric format was rejected");
+        expect(accepts("%.1f dB"), "a numeric format with a literal unit suffix was rejected");
+        expect(!accepts("%.1f %.1f"), "a suffix containing a second conversion passed validation");
+    }
+
     void testStartupEditsBeforeStart(bool accept) {
         Fixture fixture;
         auto output = std::make_shared<Session::Stream>(8192);
@@ -1160,7 +1251,9 @@ namespace {
         }
     }
 
-    void testConnectWithFocusedPort(const char* endpoint, bool accept) {
+    enum class ConnectReply { Started, StaleButton, EndpointRejected };
+
+    void testConnectWithFocusedPort(const char* endpoint, ConnectReply reply) {
         Fixture fixture;
         auto output = std::make_shared<Session::Stream>(8192);
         Owner owner{Session::open("127.0.0.1", fixture.port, false, std::nullopt, output)};
@@ -1227,15 +1320,31 @@ namespace {
         peer.typedMenuReply(COMMAND_SET_STARTUP_CONTROL, "", "new.example", 1234, endpoint);
         expectAction(COMMAND_SET_STARTUP_CONTROL, prefix + ".port");
         peer.expectQuiet();
+        const bool portAccepted = reply != ConnectReply::EndpointRejected;
         const std::string rejection = "The endpoint is locked";
-        peer.typedMenuReply(COMMAND_SET_STARTUP_CONTROL, accept ? "" : rejection.c_str(), "new.example",
-                            accept ? 2345 : 1234, endpoint);
-        if (accept) {
-            expectAction(COMMAND_UI_ACTION, prefix + ".connect");
-            peer.typedMenuReply(COMMAND_UI_ACTION, "", "new.example", 2345, endpoint, false);
+        peer.typedMenuReply(COMMAND_SET_STARTUP_CONTROL, portAccepted ? "" : rejection.c_str(), "new.example",
+                            portAccepted ? 2345 : 1234, endpoint, reply != ConnectReply::StaleButton);
+        if (portAccepted) {
+            const auto payload = peer.expectCommand(COMMAND_RUN_STARTUP_ACTION);
+            int32_t source = -1;
+            expect(payload.size() > sizeof source, "Connect omitted the selected source");
+            std::memcpy(&source, payload.data(), sizeof source);
+            SmGui::DrawListElem id{};
+            const int size = SmGui::DrawList::loadItem(id, payload.data() + sizeof source, payload.size() - sizeof source);
+            expect(source == 0 && size > 0 && sizeof source + size == payload.size() &&
+                   id.type == SmGui::DRAW_LIST_ELEM_TYPE_STRING && id.str == prefix + ".connect",
+                   "Connect did not identify the expected source and action");
+            const bool stale = reply == ConnectReply::StaleButton;
+            const std::string staleReason = "A receiver connection is already active or pending";
+            peer.typedMenuReply(COMMAND_RUN_STARTUP_ACTION, stale ? staleReason.c_str() : "", "new.example", 2345,
+                                endpoint, false);
             expect(waitFor([&] { return !session.startupActionPending(); }), "Connect stayed locked after acknowledgement");
             std::string error;
-            expect(!session.takeStartupActionError(error), "an accepted Connect reported an error");
+            if (stale) {
+                expect(waitFor([&] { return session.takeStartupActionError(error); }) && error == staleReason,
+                       "Connect lost the server's rejection of the stale action");
+            }
+            else { expect(!session.takeStartupActionError(error), "an accepted Connect reported an error"); }
         }
         else {
             std::string error;
@@ -1294,6 +1403,7 @@ int main(int argc, char** argv) {
             testStartupIntButtonsStayInRange();
             testTypedStartupDependencies();
             testMenuValidationRejectsIncompleteRecords();
+            testRemoteFloatInputFormatSuffix();
         });
     }
     if (argc == 2 && std::string(argv[1]) == "--startup-ordering") {
@@ -1303,11 +1413,13 @@ int main(int argc, char** argv) {
             testRejectedStartupBlurEdit();
             testTypedStartupPlay(true);
             testTypedStartupPlay(false);
-            testConnectWithFocusedPort("spyserver", true);
-            testConnectWithFocusedPort("rfspace", false);
+            testConnectWithFocusedPort("spyserver", ConnectReply::Started);
+            testConnectWithFocusedPort("rfspace", ConnectReply::StaleButton);
+            testConnectWithFocusedPort("rfspace", ConnectReply::EndpointRejected);
         });
     }
     return test_support::run("SDRIAK Server session", [] {
+        testConnectionDiagnostics();
         testPlayback();
         testRecoverableSourceFailure();
         testSampleRateBoundary();
@@ -1318,19 +1430,21 @@ int main(int argc, char** argv) {
         testMenuQueueCoalescing();
         testDisabledWidgetIgnoresDiff();
         testDisabledDiffIsReported();
-        testEndpointDraftWhileSyncing();
+        testRemoteInputFlagsAreReserved();
         testStartupDraftWhileFocused(0);
         testStartupDraftWhileFocused(1000);
         testStartupIntButtonsStayInRange();
         testTypedStartupDependencies();
         testMenuValidationRejectsIncompleteRecords();
+        testRemoteFloatInputFormatSuffix();
         testStartupEditsBeforeStart(true);
         testStartupEditsBeforeStart(false);
         testRejectedStartupBlurEdit();
         testTypedStartupPlay(true);
         testTypedStartupPlay(false);
-        testConnectWithFocusedPort("spyserver", true);
-        testConnectWithFocusedPort("rfspace", false);
+        testConnectWithFocusedPort("spyserver", ConnectReply::Started);
+        testConnectWithFocusedPort("rfspace", ConnectReply::StaleButton);
+        testConnectWithFocusedPort("rfspace", ConnectReply::EndpointRejected);
         testRemoteSourceComboClosesOnPlay();
     });
 }

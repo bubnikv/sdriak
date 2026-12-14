@@ -18,6 +18,16 @@ namespace {
     // Dead-link watchdog for heartbeat-capable servers, which send traffic at
     // least every 5 s. Mirrors the server's own HEARTBEAT_TIMEOUT.
     constexpr int LINK_TIMEOUT_MS = 15000;
+
+    std::string incompatibleServerMessage(const server::HelloPayload* peer = nullptr) {
+        std::string message = "Incompatible SDRIAK server. ";
+        if (peer) {
+            message += "The server reports protocol " + std::to_string(peer->protocolMajor) +
+                       "." + std::to_string(peer->protocolMinor) + ". ";
+        }
+        return message + "This client requires protocol " + std::to_string(server::SERVER_PROTOCOL_MAJOR) +
+               ". Update the client and server to matching SDRIAK builds.";
+    }
 }
 
 namespace server {
@@ -110,7 +120,9 @@ namespace server {
             case CONN_ERR_BUSY:
                 throw std::runtime_error("Server busy");
             case CONN_ERR_PROTOCOL:
-                throw std::runtime_error("Incompatible SDRIAK server protocol");
+                throw std::runtime_error("Could not read the SDRIAK server handshake");
+            case CONN_ERR_INVALID_MENU:
+                throw std::runtime_error(unreadableSourceMenu);
             case CONN_ERR_AUTH:
                 throw std::runtime_error("Authentication failed");
             case CONN_ERR_CANCELLED:
@@ -181,8 +193,10 @@ namespace server {
         id.str = std::move(action.id);
         std::lock_guard lock(sendMtx);
         constexpr int capacity = SERVER_MAX_PACKET_SIZE - sizeof(PacketHeader) - sizeof(CommandHeader);
+        auto command = COMMAND_UI_ACTION;
         int offset = 1;
-        if (action.typedStartup) {
+        if (action.startupAction || action.typedStartup) {
+            command = action.startupAction ? COMMAND_RUN_STARTUP_ACTION : COMMAND_SET_STARTUP_CONTROL;
             const int32_t source = action.startupSource.value();
             memcpy(s_cmd_data, &source, sizeof source);
             offset = sizeof source;
@@ -190,9 +204,11 @@ namespace server {
         else { s_cmd_data[0] = action.syncRequired; }
         const int idSize = SmGui::DrawList::storeItem(id, s_cmd_data + offset, capacity - offset);
         if (idSize < 0) { throw std::runtime_error("Could not encode remote menu action"); }
-        const int valueSize = SmGui::DrawList::storeItem(action.value, s_cmd_data + offset + idSize, capacity - offset - idSize);
-        if (valueSize < 0) { throw std::runtime_error("Could not encode remote menu value"); }
-        const auto command = action.typedStartup ? COMMAND_SET_STARTUP_CONTROL : COMMAND_UI_ACTION;
+        int valueSize = 0;
+        if (!action.startupAction) {
+            valueSize = SmGui::DrawList::storeItem(action.value, s_cmd_data + offset + idSize, capacity - offset - idSize);
+            if (valueSize < 0) { throw std::runtime_error("Could not encode remote menu value"); }
+        }
         auto waiter = action.syncRequired ? awaitCommandAck(command) : nullptr;
         if (sendCommandLocked(command, offset + idSize + valueSize)) { return waiter; }
         if (waiter) { forgetCommandAck(waiter); }
@@ -209,7 +225,7 @@ namespace server {
     bool Client::applyMenu(const std::vector<uint8_t>& payload, MenuAction* startup, bool* accepted) {
         if (payload.empty()) { return false; }
         int offset = 0;
-        if (startup && startup->typedStartup) {
+        if (startup && (startup->typedStartup || startup->startupAction)) {
             SmGui::DrawListElem result{};
             offset = SmGui::DrawList::loadItem(result, payload.data(), static_cast<int>(payload.size()));
             if (offset <= 0 || result.type != SmGui::DRAW_LIST_ELEM_TYPE_STRING || result.str.size() > SERVER_SOURCE_ERROR_MAX_BYTES) {
@@ -250,8 +266,7 @@ namespace server {
             const auto* value = updated.startupValue(startup->id);
             *accepted = false;
             if (startup->startupAction) {
-                // A successful Connect normally replaces the action with Cancel or Disconnect.
-                *accepted = startup->startupSource == source;
+                *accepted = startup->startupSource == source && startup->rejection.empty();
             }
             else if (startup->startupSource == source && value && value->type == startup->value.type) {
                 if (startup->typedStartup) { *accepted = startup->rejection.empty() && updated.isTypedStartupControl(startup->id); }
@@ -594,6 +609,7 @@ namespace server {
                     cancelAllWaiters();
                 }
                 if (!protocolReady.load() && (err == ERROR_PROTOCOL_MISMATCH || err == ERROR_INVALID_COMMAND)) {
+                    helloRejected = true;
                     cancelAllWaiters();
                 }
             }
@@ -629,6 +645,7 @@ namespace server {
             forgetCommandAck(waiter);
             if (cancellation && cancellation->load()) { return CONN_ERR_CANCELLED; }
             if (serverBusy) { return CONN_ERR_BUSY; }
+            if (helloRejected) { throw std::runtime_error(incompatibleServerMessage()); }
             return CONN_ERR_PROTOCOL;
         }
 
@@ -637,7 +654,10 @@ namespace server {
 
         HelloPayload hello;
         memcpy(&hello, payload.data(), sizeof(hello));
-        if (!isCompatibleHello(hello)) { return CONN_ERR_PROTOCOL; }
+        if (!isCompatibleHello(hello)) {
+            if (hello.magic != SERVER_PROTOCOL_MAGIC) { return CONN_ERR_PROTOCOL; }
+            throw std::runtime_error(incompatibleServerMessage(&hello));
+        }
 
         // The worker's dead-link watchdog only arms once protocolReady is
         // also set: the server doesn't heartbeat during the handshake.
@@ -708,7 +728,7 @@ namespace server {
             if (!serverBusy) { flog::error("Timeout out after asking for UI"); };
             return serverBusy ? CONN_ERR_BUSY : CONN_ERR_TIMEOUT;
         }
-        return applyMenu(waiter->data()) ? 0 : CONN_ERR_PROTOCOL;
+        return applyMenu(waiter->data()) ? 0 : CONN_ERR_INVALID_MENU;
     }
 
     bool Client::sendPacketLocked(PacketType type, int len) {

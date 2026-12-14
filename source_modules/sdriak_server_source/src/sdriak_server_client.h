@@ -95,8 +95,12 @@ namespace server {
         CONN_ERR_BUSY       = -2,
         CONN_ERR_PROTOCOL   = -3,
         CONN_ERR_AUTH       = -4,
-        CONN_ERR_CANCELLED  = -5
+        CONN_ERR_CANCELLED  = -5,
+        CONN_ERR_INVALID_MENU = -6
     };
+
+    inline constexpr char unreadableSourceMenu[] =
+        "The server sent a source menu this client could not read. Check that the client and server are running matching SDRIAK builds.";
 
     class Client {
     public:
@@ -186,6 +190,7 @@ namespace server {
         std::atomic<int> bytes{0};
         std::atomic<bool> serverBusy{false};
         std::atomic<bool> protocolReady{false};
+        std::atomic<bool> helloRejected{false};
         // Server advertised SERVER_PROTOCOL_CAP_HEARTBEAT in its hello ACK.
         // Once the handshake is done, such a server sends traffic at least
         // every heartbeat interval, so the worker may treat a long silence

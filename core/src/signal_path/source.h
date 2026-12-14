@@ -30,6 +30,8 @@ public:
         void (*uiTickHandler)(void* ctx) = nullptr;
         // Headless server control lock held. An empty result means applied.
         const char* (*applyStartupControl)(const std::string& id, const source_controls::Value& value, void* ctx) = nullptr;
+        // Headless server control lock held. An empty result means the action started.
+        std::string (*runStartupAction)(const std::string& id, void* ctx) = nullptr;
     };
 
     enum TuningMode {
@@ -53,6 +55,8 @@ public:
     void selectSource(std::string name);
     void showSelectedMenu();
     const char* applyStartupControl(const std::string& id, const source_controls::Value& value);
+    std::string runStartupAction(const std::string& id);
+    // GUI callers must run on the UI thread. Headless callers must hold the server control lock.
     void start();
     void stop();
     void tune(double freq);

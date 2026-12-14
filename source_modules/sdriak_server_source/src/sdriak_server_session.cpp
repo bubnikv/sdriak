@@ -295,7 +295,7 @@ namespace server {
             if (auto reply = menuAck.take()) {
                 bool accepted = false;
                 if (!peer.applyMenu(reply->data(), startupInFlight ? &*startupInFlight : nullptr, &accepted)) {
-                    throw std::runtime_error("Invalid remote menu from the SDRIAK server");
+                    throw std::runtime_error(unreadableSourceMenu);
                 }
                 auto startup = std::exchange(startupInFlight, std::nullopt);
                 const bool rejectedPlayEdit = startup && !accepted && startup->startupRun &&
@@ -342,7 +342,9 @@ namespace server {
                 }
                 // A change queued against an older menu is dropped when the
                 // menu received since no longer has its control.
-                if (action && (!peer.menuHasControl(action->id) ||
+                // Ask the server for the result of a queued startup action,
+                // even if its button left the menu while the edits were syncing.
+                if (action && ((!action->startupAction && !peer.menuHasControl(action->id)) ||
                     (action->startupSource && action->startupSource != peer.remoteSourceId()))) {
                     if (action->syncRequired) { --m_syncMenuActions; }
                     if (action->startupActionBatch) {

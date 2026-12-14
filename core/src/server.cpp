@@ -713,19 +713,25 @@ namespace server {
         if (s->isOpen()) { s->sendError(ERROR_PROTOCOL_MISMATCH); }
     }
 
-    static const char* applyStartupControlLocked(const uint8_t* data, int len) {
+    static std::string handleStartupRequestLocked(Command cmd, const uint8_t* data, int len) {
         int32_t expectedSource;
-        if (len < static_cast<int>(sizeof expectedSource)) { return "Incomplete startup control edit"; }
+        if (len < static_cast<int>(sizeof expectedSource)) { return "Incomplete startup request"; }
         memcpy(&expectedSource, data, sizeof expectedSource);
         data += sizeof expectedSource;
         len -= sizeof expectedSource;
         if (expectedSource != sourceId) { return "The selected source changed"; }
-        if (running) { return "Stop playback before editing startup controls"; }
+        if (running) {
+            return cmd == COMMAND_RUN_STARTUP_ACTION ? "Stop playback before connecting" : "Stop playback before editing startup controls";
+        }
 
         SmGui::DrawListElem id{};
         const int idSize = SmGui::DrawList::loadItem(id, data, len);
         if (idSize <= 0 || id.type != SmGui::DRAW_LIST_ELEM_TYPE_STRING || id.str.empty() || id.str.size() > 64) {
-            return "Invalid startup control ID";
+            return "Invalid startup request ID";
+        }
+        if (cmd == COMMAND_RUN_STARTUP_ACTION) {
+            if (idSize != len) { return "Invalid startup action"; }
+            return sigpath::sourceManager.runStartupAction(id.str);
         }
         SmGui::DrawListElem value{};
         const int size = SmGui::DrawList::loadItem(value, data + idSize, len - idSize);
@@ -791,9 +797,9 @@ namespace server {
         if (cmd == COMMAND_GET_UI) {
             sendUILocked(s, COMMAND_GET_UI, "", dummyElem);
         }
-        else if (cmd == COMMAND_SET_STARTUP_CONTROL) {
-            const char* result = applyStartupControlLocked(data, len);
-            sendUILocked(s, cmd, "", dummyElem, result);
+        else if (cmd == COMMAND_SET_STARTUP_CONTROL || cmd == COMMAND_RUN_STARTUP_ACTION) {
+            const auto result = handleStartupRequestLocked(cmd, data, len);
+            sendUILocked(s, cmd, "", dummyElem, result.c_str());
         }
         else if (cmd == COMMAND_UI_ACTION && len >= 3) {
             // Check if sending back data is needed
@@ -951,6 +957,9 @@ namespace server {
             SmGui::DrawListElem result{};
             result.type = SmGui::DRAW_LIST_ELEM_TYPE_STRING;
             result.str = editResult;
+            if (result.str.size() > SERVER_SOURCE_ERROR_MAX_BYTES) {
+                result.str = "The server could not apply the startup request";
+            }
             offset = SmGui::DrawList::storeItem(result, s->s_cmd_data, capacity);
         }
         const int size = offset >= 0 ? dl.store(s->s_cmd_data + offset, capacity - offset) : -1;

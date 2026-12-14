@@ -42,6 +42,7 @@ public:
         handler.tuneHandler = tune;
         handler.uiTickHandler = uiTick;
         handler.applyStartupControl = applyRemoteEndpoint;
+        handler.runStartupAction = runRemoteStartupAction;
         handler.stream = stream.get();
 
         // Load config
@@ -267,6 +268,16 @@ private:
         return "";
     }
 
+    static std::string runRemoteStartupAction(const std::string& id, void* ctx) {
+        auto& source = *static_cast<RFSpaceSourceModule*>(ctx);
+        if (id != connectAction) { return "The selected source does not have this startup action"; }
+        if (source.session) { return "An RFSpace connection is already active or pending"; }
+        if (source.playbackRequested()) { return "Stop playback before connecting to RFSpace"; }
+        source.connectNow();
+        if (source.session) { return {}; }
+        return source.connectionError.empty() ? "Could not start the RFSpace connection" : source.connectionError;
+    }
+
     static void menuHandler(void* ctx) {
         RFSpaceSourceModule* _this = (RFSpaceSourceModule*)ctx;
 
@@ -301,9 +312,9 @@ private:
                 _this->updatePlayButton();
             }
         }
-        else if (!playing && (headless ? SmGui::StartupAction(connectAction, "Connect", {hostControl, portControl})
-                                      : SmGui::Button("Connect##rfspace_source"))) {
-            _this->connectNow();
+        else if (!playing) {
+            if (headless) { SmGui::RecordStartupAction(connectAction, "Connect", {hostControl, portControl}); }
+            else if (SmGui::Button("Connect##rfspace_source")) { _this->connectNow(); }
         }
         if (playing) { SmGui::EndDisabled(); }
 

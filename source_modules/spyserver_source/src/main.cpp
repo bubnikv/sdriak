@@ -137,6 +137,7 @@ public:
         handler.tuneHandler = tune;
         handler.uiTickHandler = uiTick;
         handler.applyStartupControl = applyRemoteEndpoint;
+        handler.runStartupAction = runRemoteStartupAction;
         handler.stream = stream.get();
         provider.module = this;
 
@@ -324,6 +325,16 @@ private:
         return "";
     }
 
+    static std::string runRemoteStartupAction(const std::string& id, void* ctx) {
+        auto& source = *static_cast<SpyServerSourceModule*>(ctx);
+        if (id != connectAction) { return "The selected source does not have this startup action"; }
+        if (source.session) { return "A SpyServer connection is already active or pending"; }
+        if (source.playback.requested()) { return "Stop playback before connecting to SpyServer"; }
+        source.tryConnect();
+        if (source.session) { return {}; }
+        return source.connectionError.empty() ? "Could not start the SpyServer connection" : source.connectionError;
+    }
+
     static void menuHandler(void* ctx) {
         SpyServerSourceModule* _this = (SpyServerSourceModule*)ctx;
 
@@ -359,10 +370,9 @@ private:
         if (connecting && SmGui::Button("Cancel##spyserver_source")) {
             _this->retireConnection();
         }
-        else if (!_this->session &&
-                 (headless ? SmGui::StartupAction(connectAction, "Connect", {hostControl, portControl})
-                           : SmGui::Button("Connect##spyserver_source"))) {
-            _this->tryConnect();
+        else if (!_this->session) {
+            if (headless) { SmGui::RecordStartupAction(connectAction, "Connect", {hostControl, portControl}); }
+            else if (SmGui::Button("Connect##spyserver_source")) { _this->tryConnect(); }
         }
         else if (connected && SmGui::Button("Disconnect##spyserver_source")) {
             _this->retireConnection();

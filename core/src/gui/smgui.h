@@ -209,7 +209,7 @@ namespace SmGui {
     void startRecord(DrawList* dl, bool boundedStartupInts = false);
     void stopRecord();
     void RecordStartupControl(const source_controls::StartupControl& control);
-    bool StartupAction(const char* id, const char* label, const std::vector<std::string>& prerequisites);
+    void RecordStartupAction(const char* id, const char* label, const std::vector<std::string>& prerequisites);
 
     // Signaling Functions
     void ForceSync();
