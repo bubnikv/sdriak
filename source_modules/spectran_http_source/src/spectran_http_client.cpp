@@ -175,9 +175,16 @@ bool SpectranHTTPClient::closing() const {
     return m_cancelled || m_closing;
 }
 
-uint64_t SpectranHTTPClient::start() {
+uint64_t SpectranHTTPClient::start(std::optional<uint64_t> frequency) {
     std::lock_guard lock(m_mutex);
-    if (m_activeRun == 0) { m_activeRun = ++m_nextRun; }
+    if (m_activeRun == 0) {
+        m_activeRun = ++m_nextRun;
+        m_startupFrequency = frequency;
+        if (frequency) {
+            queueTuneLocked(*frequency);
+            m_changed.notify_all();
+        }
+    }
     return m_activeRun;
 }
 
@@ -220,10 +227,21 @@ uint64_t SpectranHTTPClient::publishMetadata(uint64_t frequency, uint64_t sample
     return m_metadata->revision;
 }
 
-bool SpectranHTTPClient::mayPublish(uint64_t run, uint64_t revision) {
+bool SpectranHTTPClient::mayPublish(uint64_t run, uint64_t revision, uint64_t frequency) {
     std::unique_lock lock(m_mutex);
-    m_changed.wait(lock, [&] { return closing() || m_activeRun != run || m_appliedRevision >= revision; });
-    if (closing() || m_activeRun != run) { return false; }
+    const auto waitingForTune = [&] { return m_receivedIqRun != run && m_startupFrequency.has_value(); };
+    const auto discard = [&] {
+        // Check the center of this chunk, since the latest metadata or a
+        // successful PUT alone cannot confirm the frequency of these samples.
+        return closing() || m_activeRun != run || (waitingForTune() && frequency != *m_startupFrequency);
+    };
+    m_changed.wait(lock, [&] {
+        // Drain old-center chunks while the control request is in flight.
+        // A matching chunk can wait for the control reply and DSP acknowledgement.
+        const bool tunePending = waitingForTune() && (m_pendingTune || m_tuning);
+        return discard() || (!tunePending && m_appliedRevision >= revision);
+    });
+    if (discard()) { return false; }
     if (m_writerRun != run) {
         m_output.clearWriteStop();
         m_writerRun = run;
@@ -237,7 +255,7 @@ void SpectranHTTPClient::runReceiver() {
     }
     catch (const std::exception& e) {
         std::lock_guard lock(m_mutex);
-        if (!closing()) { m_streamError = e.what(); }
+        if (!closing() && !m_streamError) { m_streamError = e.what(); }
     }
     m_connection->close();
 }
@@ -271,7 +289,7 @@ void SpectranHTTPClient::readStream() {
             remaining -= size;
 
             const int samples = int(size / sizeof(dsp::complex_t));
-            if (run && samples > 0 && mayPublish(run, revision) && m_output.swap(samples)) {
+            if (run && samples > 0 && mayPublish(run, revision, frequency) && m_output.swap(samples)) {
                 m_receivedIqRun = run;
             }
         }
@@ -285,16 +303,20 @@ void SpectranHTTPClient::readStream() {
 void SpectranHTTPClient::setCenterFrequency(uint64_t frequency) {
     {
         std::lock_guard lock(m_mutex);
-        if (m_pendingTune == frequency || (!m_pendingTune && m_tuning == frequency)) { return; }
-        if (!m_tuning && !m_acceptedTune && m_metadata && m_metadata->centerFrequency == frequency) {
-            m_pendingTune.reset();
-            m_tuneError.reset();
-            return;
-        }
-        m_pendingTune = frequency;
-        m_tuneError.reset();
+        if (m_activeRun && m_receivedIqRun != m_activeRun) { m_startupFrequency = frequency; }
+        queueTuneLocked(frequency);
     }
     m_changed.notify_all();
+}
+
+void SpectranHTTPClient::queueTuneLocked(uint64_t frequency) {
+    if (m_pendingTune == frequency || (!m_pendingTune && m_tuning == frequency)) { return; }
+    m_tuneError.reset();
+    if (!m_tuning && !m_acceptedTune && m_metadata && m_metadata->centerFrequency == frequency) {
+        m_pendingTune.reset();
+        return;
+    }
+    m_pendingTune = frequency;
 }
 
 std::optional<std::string> SpectranHTTPClient::takeTuneError() {
@@ -329,8 +351,15 @@ void SpectranHTTPClient::runTuner() {
             if (!error) {
                 m_acceptedTune = m_metadata->centerFrequency == frequency ? std::nullopt : std::optional<uint64_t>(frequency);
             }
-            if (!m_pendingTune) { m_tuneError = std::move(error); }
+            if (!m_pendingTune) {
+                if (error && m_activeRun && m_receivedIqRun != m_activeRun && m_startupFrequency) {
+                    m_streamError = std::move(error);
+                    m_activeRun = 0;
+                }
+                else { m_tuneError = std::move(error); }
+            }
         }
+        m_changed.notify_all();
     }
 }
 

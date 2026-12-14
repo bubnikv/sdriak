@@ -70,7 +70,7 @@ private:
     static void deselected(void* ctx) {
         auto& source = *static_cast<SpectranHTTPSourceModule*>(ctx);
         source.retireSession();
-        source.headlessTuneBeforeConnect.reset();
+        source.startupFrequency.reset();
         if (!headless()) { gui::mainWindow.playButtonLocked = false; }
     }
 
@@ -92,8 +92,8 @@ private:
         const auto center = uint64_t(std::round(frequency));
         if (!headless() && !source.report) { return; }
         source.tuneError.clear();
+        if (!source.client || !source.client->receivedIq(source.run)) { source.startupFrequency = center; }
         if (source.client) { source.client->setCenterFrequency(center); }
-        else if (headless()) { source.headlessTuneBeforeConnect = center; }
     }
 
     static void uiTick(void* ctx) {
@@ -128,6 +128,11 @@ private:
         run = 0;
         report.reset();
         tuneError.clear();
+        // The desktop ignores tuning while stopped, so a target left from a
+        // failed or stopped start would retune the next Play away from the
+        // displayed frequency. Headless, it is the client's last request.
+        if (!headless()) { startupFrequency.reset(); }
+        if (client) { client->stop(); }
         client = nullptr;
         session.reset();
     }
@@ -154,10 +159,6 @@ private:
         if (!client) {
             client = session->client();
             if (!client) { return true; }
-            if (headlessTuneBeforeConnect) {
-                client->setCenterFrequency(*headlessTuneBeforeConnect);
-                headlessTuneBeforeConnect.reset();
-            }
         }
         if (auto error = client->streamError()) { return failSession(std::move(*error)); }
 
@@ -184,11 +185,19 @@ private:
         }
 
         if (playback.starting()) {
-            run = client->start();
+            run = client->start(startupFrequency);
             playback.startedStreaming();
         }
-        if (playback.waitingForIq() && client->receivedIq(run)) { playback.receivedIq(); }
-        if (playback.overdue()) { return failSession("Spectran HTTP did not send IQ samples"); }
+        if (playback.waitingForIq() && client->receivedIq(run)) {
+            startupFrequency.reset();
+            playback.receivedIq();
+        }
+        if (playback.overdue()) {
+            if (startupFrequency) {
+                return failSession("Spectran HTTP did not send IQ at " + std::to_string(*startupFrequency) + " Hz");
+            }
+            return failSession("Spectran HTTP did not send IQ samples");
+        }
         return true;
     }
 
@@ -215,7 +224,9 @@ private:
         }
         if (active) { SmGui::EndDisabled(); }
 
-        if (active) { SmGui::Text(playback.status()); }
+        if (active) {
+            SmGui::Text(playback.waitingForIq() && startupFrequency ? "Waiting for tuned IQ..." : playback.status());
+        }
         else if (connectionError.empty()) { SmGui::Text("Not connected"); }
         else { SmGui::TextColoredF(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "%s", connectionError.c_str()); }
         if (!tuneError.empty()) { SmGui::TextColoredF(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "%s", tuneError.c_str()); }
@@ -234,7 +245,7 @@ private:
     sources::PlaybackRequest playback;
     uint64_t run = 0;
     std::optional<SpectranHTTPClient::Metadata> report;
-    std::optional<uint64_t> headlessTuneBeforeConnect;
+    std::optional<uint64_t> startupFrequency;
     std::string connectionError;
     std::string tuneError;
 };

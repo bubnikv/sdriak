@@ -21,7 +21,7 @@ public:
     static std::unique_ptr<Session> openSession(std::string host, uint16_t port, std::shared_ptr<Stream> output);
 
     ~SpectranHTTPClient();
-    uint64_t start();
+    uint64_t start(std::optional<uint64_t> frequency = std::nullopt);
     void stop();
     bool receivedIq(uint64_t run) const { return run != 0 && m_receivedIqRun == run; }
 
@@ -40,8 +40,9 @@ private:
     void runReceiver();
     void readStream();
     uint64_t publishMetadata(uint64_t frequency, uint64_t sampleRate);
-    bool mayPublish(uint64_t run, uint64_t revision);
+    bool mayPublish(uint64_t run, uint64_t revision, uint64_t frequency);
 
+    void queueTuneLocked(uint64_t frequency);
     void runTuner();
     void requestFrequency(uint64_t frequency, uint64_t sampleRate);
 
@@ -62,6 +63,7 @@ private:
     uint64_t m_nextRun = 0;
     uint64_t m_activeRun = 0;
     uint64_t m_writerRun = 0;
+    std::optional<uint64_t> m_startupFrequency;
     std::optional<std::string> m_streamError;
     std::optional<uint64_t> m_pendingTune;
     std::optional<uint64_t> m_tuning;

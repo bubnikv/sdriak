@@ -212,11 +212,73 @@ namespace {
         expect(waitFor([&] { return session->error() != nullptr; })
                && session->error()->find("404") != std::string::npos && !session->client(), "HTTP failure admitted a stream");
     }
+
+    void startupWaitsForTunedIq() {
+        Listener listener;
+        auto output = std::make_shared<SpectranHTTPClient::Stream>(8);
+        auto session = SpectranHTTPClient::openSession("127.0.0.1", listener.port, output);
+        auto peer = listener.accept();
+        readRequest(*peer, startGet);
+        write(*peer, okStream);
+        auto& client = ready(*session);
+        const auto run = client.start(7200000);
+
+        write(*peer, chunk(7100000, 48000, 0.25f));
+        const auto oldReport = readReport(client, 0);
+        client.acknowledgeMetadata(oldReport.revision);
+        auto firstTune = listener.accept();
+        expectTune(*firstTune, 7200000, 48000);
+        expect(output->read_for(50ms) == 0 && !client.receivedIq(run), "pending startup tune leaked old-center IQ");
+
+        // The user can change the target while Play is waiting on the first tune.
+        client.setCenterFrequency(7300000);
+        write(*firstTune, "HTTP/1.1 204 No Content\r\n\r\n");
+        auto nextTune = listener.accept();
+        expectTune(*nextTune, 7300000, 48000);
+        write(*peer, chunk(7200000, 48000, 0.5f));
+        const auto firstReport = readReport(client, oldReport.revision);
+        client.acknowledgeMetadata(firstReport.revision);
+        expect(output->read_for(50ms) == 0 && !client.receivedIq(run), "superseded center confirmed Play");
+
+        write(*peer, chunk(7300000, 96000, 0.75f));
+        const auto tuned = readReport(client, firstReport.revision);
+        expect(tuned.centerFrequency == 7300000 && tuned.sampleRate == 96000, "wrong report for the latest tune");
+        write(*nextTune, "HTTP/1.1 204 No Content\r\n\r\n");
+        expect(output->read_for(50ms) == 0 && !client.receivedIq(run), "tuned IQ arrived before its rate was applied");
+        client.acknowledgeMetadata(tuned.revision);
+        expect(output->read_for(1s) == 8 && output->readBuf[0].re == 0.75f, "the latest tune did not release IQ");
+        expect(waitFor([&] { return client.receivedIq(run); }), "tuned IQ did not confirm Play");
+    }
+
+    void rejectedStartupTuneFailsPlay() {
+        Listener listener;
+        auto output = std::make_shared<SpectranHTTPClient::Stream>(8);
+        auto session = SpectranHTTPClient::openSession("127.0.0.1", listener.port, output);
+        auto peer = listener.accept();
+        readRequest(*peer, startGet);
+        write(*peer, okStream);
+        auto& client = ready(*session);
+        const auto run = client.start(7200000);
+
+        write(*peer, chunk(7100000, 48000, 0.25f));
+        client.acknowledgeMetadata(readReport(client, 0).revision);
+        auto rejected = listener.accept();
+        expectTune(*rejected, 7200000, 48000);
+        write(*rejected, "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n");
+        expect(waitFor([&] { return client.streamError().has_value(); }) &&
+               client.streamError()->find("503") != std::string::npos, "a rejected startup tune did not fail Play");
+
+        write(*peer, chunk(7200000, 48000, 0.5f));
+        client.acknowledgeMetadata(readReport(client, 1).revision);
+        expect(output->read_for(50ms) == 0 && !client.receivedIq(run), "a failed startup tune leaked IQ");
+    }
 }
 
 int main() {
     return test_support::run("spectran_http_client_tests", [] {
         streamingAndControl();
         unsuccessfulHandshake();
+        startupWaitsForTunedIq();
+        rejectedStartupTuneFailsPlay();
     });
 }
