@@ -955,8 +955,8 @@ private:
                 double freq = args.lowFreq + ((double)mp.x - args.fftRectMin.x) * args.pixelToFreqRatio;
 
                 // Snap to the selected VFO's grid when there is one
-                if (gui::waterfall.selectedVFO != "") {
-                    double snap = gui::waterfall.vfos[gui::waterfall.selectedVFO]->snapInterval;
+                if (const ImGui::WaterfallVFO* sel = gui::waterfall.getSelectedVFO()) {
+                    double snap = sel->snapInterval;
                     if (snap > 0) { freq = std::round(freq / snap) * snap; }
                 }
 

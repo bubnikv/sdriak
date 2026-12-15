@@ -188,9 +188,9 @@ private:
 
     std::optional<Target> selectedTarget() const {
         if (gui::waterfall.selectedVFO != vfoName || sourcemenu::selectedSourceName() != sourceName) { return {}; }
-        const auto it = gui::waterfall.vfos.find(vfoName);
-        if (it == gui::waterfall.vfos.end() || !it->second) { return {}; }
-        const auto& vfo = *it->second;
+        const ImGui::WaterfallVFO* selected = gui::waterfall.getSelectedVFO();
+        if (!selected) { return {}; }
+        const auto& vfo = *selected;
         const double center = gui::waterfall.getCenterFrequency();
         const double width = gui::waterfall.getViewBandwidth();
         const double start = center + gui::waterfall.getViewOffset() - width / 2;

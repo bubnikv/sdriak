@@ -724,8 +724,7 @@ private:
     void placeIQWindow() {
         IQWindowInput in;
         const std::string& selected = gui::waterfall.selectedVFO;
-        auto sel = gui::waterfall.vfos.find(selected);
-        if (sel != gui::waterfall.vfos.end()) { in.passbands.emplace_back(sel->second->lowerOffset, sel->second->upperOffset); }
+        if (const ImGui::WaterfallVFO* sel = gui::waterfall.getSelectedVFO()) { in.passbands.emplace_back(sel->lowerOffset, sel->upperOffset); }
         for (auto const& [name, vfo] : gui::waterfall.vfos) {
             if (name != selected) { in.passbands.emplace_back(vfo->lowerOffset, vfo->upperOffset); }
         }

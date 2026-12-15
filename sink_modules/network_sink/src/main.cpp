@@ -1,3 +1,4 @@
+#include <cstdio>
 #include <utils/networking.h>
 #include <imgui.h>
 #include <module.h>
@@ -105,7 +106,7 @@ public:
             stream.ensure("listening", false);
 
             std::string host;
-            if (stream.tryGet("hostname", host)) { strcpy(hostname, host.c_str()); }
+            if (stream.tryGet("hostname", host)) { std::snprintf(hostname, sizeof(hostname), "%s", host.c_str()); }
             stream.tryGet("port", port);
             stream.tryGet("protocol", modeId);
             stream.tryGet("sampleRate", sampleRate);

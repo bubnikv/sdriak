@@ -99,7 +99,10 @@ bool Menu::draw(bool updateStates) {
         headerTops[displayedCount - 1] = posMin.y;
         optionIDs[displayedCount - 1] = rawId - 1;
 
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImGui::IsMouseHoveringRect(posMin, posMax)) {
+        // IsMouseHoveringRect ignores z-order: without the window check, a
+        // click on a floating window over a menu header would start a drag.
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImGui::IsMouseHoveringRect(posMin, posMax) &&
+            ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows)) {
             menuClicked = true;
             clickedMenuName = opt.name;
         }

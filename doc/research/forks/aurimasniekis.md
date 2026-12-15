@@ -27,7 +27,7 @@ The whole delta, by group:
 | `antenna_switcher` module (new) | ~1,914 | **Skip** — bespoke hardware |
 | `audio_sink` UTF-8 device-name sanitization | +65 | Done here, in RtAudio instead |
 | `atv_decoder` teardown ordering | +4/−3 | Done here |
-| GUI z-order / floating-window input leaks | +36/−18 | Done here except 2 small gaps |
+| GUI z-order / floating-window input leaks | +36/−18 | Done here |
 | CI + docker build plumbing | ~370 | Mostly module wiring; one CI note worth reading |
 
 ## Done here
@@ -37,20 +37,9 @@ The whole delta, by group:
   their sink-level `sanitizeUTF8()`.
 - **`atv_decoder` teardown order.** `disable()` stops the DSP blocks before
   deleting the VFO.
-- **Floating-window input leaks.** The waterfall, frequency selector and menu
-  splitter already gate their mouse handling on window hover.
-
-## Still open: two input-leak gaps
-
-1. **`core/src/gui/widgets/menu.cpp`:** the module-reorder click tests only
-   `IsMouseHoveringRect`. Add
-   `&& ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows)`; otherwise a
-   mouse-down on a floating window over a collapsed menu header (for example
-   `websdr_view`) starts a module drag.
-2. **`core/src/gui/main_window.cpp`:** set `lockWaterfallControls` while the
-   menu splitter is being dragged. The splitter is drawn into the Main window,
-   so dragging it across the spectrum keeps Main hovered and the waterfall
-   paints VFO hover highlights behind the drag line.
+- **Floating-window input leaks.** The waterfall, frequency selector, menu
+  splitter and module-reorder click gate their mouse handling on window hover,
+  and dragging the menu splitter locks the waterfall controls.
 
 ## Skip — the `antenna_switcher` module
 
@@ -107,5 +96,5 @@ Two bits are worth knowing about:
 
 ## Bottom line
 
-Take the two one-line gaps above. Everything else is done or skipped: the
-module is bespoke hardware and the CI is theirs.
+Nothing left to take: everything is done here or skipped. The module is
+bespoke hardware and the CI is theirs.

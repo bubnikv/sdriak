@@ -418,7 +418,7 @@ private:
         auto add = [&in](const std::string& name, const ImGui::WaterfallVFO* v) {
             if (!sigpath::vfoManager.isVFORouted(name)) { in.passbands.emplace_back(v->lowerOffset, v->upperOffset); }
         };
-        if (auto sel = gui::waterfall.vfos.find(selected); sel != gui::waterfall.vfos.end()) { add(sel->first, sel->second); }
+        if (const ImGui::WaterfallVFO* sel = gui::waterfall.getSelectedVFO()) { add(selected, sel); }
         for (auto const& [name, v] : gui::waterfall.vfos) {
             if (name != selected) { add(name, v); }
         }

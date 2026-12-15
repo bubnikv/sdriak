@@ -468,10 +468,7 @@ void MainWindow::draw() {
         }
     }
 
-    ImGui::WaterfallVFO* vfo = NULL;
-    if (gui::waterfall.selectedVFO != "") {
-        vfo = gui::waterfall.vfos[gui::waterfall.selectedVFO];
-    }
+    ImGui::WaterfallVFO* vfo = gui::waterfall.getSelectedVFO();
 
     // Handle VFO movement
     if (vfo != NULL) {
@@ -859,6 +856,12 @@ void MainWindow::draw() {
 #endif
         }
     }
+
+    // The splitter is drawn into the Main window, so dragging it across the
+    // spectrum keeps Main hovered and the waterfall would react to the pointer
+    // behind the drag line. Set after the splitter handling above, which runs
+    // only while the controls are unlocked.
+    if (grabbingMenu) { lockWaterfallControls = true; }
 
     // Process menu keybinds
     displaymenu::checkKeybinds();

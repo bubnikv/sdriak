@@ -1,3 +1,4 @@
+#include <cstdio>
 #include <imgui.h>
 #include <module.h>
 #include <gui/gui.h>
@@ -114,7 +115,7 @@ private:
                 }
                 if (ImGui::TableGetHoveredColumn() >= 0 && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && _this->editedTask.empty()) {
                     _this->editedTask = name;
-                    strcpy(_this->editedName, name.c_str());
+                    std::snprintf(_this->editedName, sizeof(_this->editedName), "%s", name.c_str());
                     _this->editDialog.request();
                 }
 

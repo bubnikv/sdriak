@@ -345,10 +345,7 @@ namespace ImGui {
 
     void WaterFall::processInputs(bool fftResizePillVisible, const ImVec2& fftResizePillCenter) {
         // Pre calculate useful values
-        WaterfallVFO* selVfo = NULL;
-        if (selectedVFO != "") {
-            selVfo = vfos[selectedVFO];
-        }
+        WaterfallVFO* selVfo = getSelectedVFO();
         ImVec2 mousePos = ImGui::GetMousePos();
         ImVec2 drag = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
         ImVec2 dragOrigin(mousePos.x - drag.x, mousePos.y - drag.y);
@@ -1213,7 +1210,8 @@ namespace ImGui {
 
             float newLevel = -INFINITY;
             float newSNR = NAN;
-            bool infoValid = calculateVFOSignalInfo(latest, vfos[selectedVFO], newLevel, newSNR);
+            WaterfallVFO* const sel = getSelectedVFO();
+            bool infoValid = sel && calculateVFOSignalInfo(latest, sel, newLevel, newSNR);
 
             if (infoValid && std::isfinite(newLevel)) {
                 selectedVFOLevel = newLevel;

@@ -48,6 +48,20 @@ namespace net::rigctl {
             }
             return result;
         }
+
+        // Whole-token number parsers for peer text: false instead of the
+        // exception std::stoi/std::stod would throw out of the read path.
+        bool parseInt(const std::string& text, int& value) {
+            const char* end = text.data() + text.size();
+            const auto parsed = std::from_chars(text.data(), end, value);
+            return parsed.ec == std::errc() && parsed.ptr == end;
+        }
+
+        bool parseDouble(const std::string& text, double& value) {
+            std::istringstream parser(text);
+            parser.imbue(std::locale::classic());
+            return (parser >> value) && (parser >> std::ws).eof() && std::isfinite(value);
+        }
     }
 
     Client::Client(std::shared_ptr<Socket> sock) {
@@ -293,7 +307,8 @@ namespace net::rigctl {
         if (args[0] != "RPRT") { return -1; }
 
         // Decode status
-        return std::stoi(args[1]);
+        int status;
+        return parseInt(args[1], status) ? status : -1;
     }
 
     int Client::getInt(std::string cmd) {
@@ -305,8 +320,9 @@ namespace net::rigctl {
         int err = recvLine(sock, args);
         if (err != 1) { return -1; }
 
-        // Decode frequency
-        return std::stoi(args[0]); 
+        // Decode the value
+        int value;
+        return parseInt(args[0], value) ? value : -1;
     }
     
     int Client::setInt(std::string cmd, int value) {
@@ -326,8 +342,9 @@ namespace net::rigctl {
         int err = recvLine(sock, args);
         if (err != 1) { return -1; }
 
-        // Decode frequency
-        return std::stod(args[0]);
+        // Decode the value
+        double value;
+        return parseDouble(args[0], value) ? value : -1;
     }
 
     int Client::setFloat(std::string cmd, double value) {

@@ -1,3 +1,4 @@
+#include <cstdio>
 #include <atomic>
 #include <imgui.h>
 #include <module.h>
@@ -100,7 +101,7 @@ public:
                 if (_nameTemplate.length() > sizeof(nameTemplate)-1) {
                     _nameTemplate = _nameTemplate.substr(0, sizeof(nameTemplate)-1);
                 }
-                strcpy(nameTemplate, _nameTemplate.c_str());
+                std::snprintf(nameTemplate, sizeof(nameTemplate), "%s", _nameTemplate.c_str());
             }
         }
         if (!recPath.empty()) { folderSelect.setPath(recPath); }

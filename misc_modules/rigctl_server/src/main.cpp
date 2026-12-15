@@ -1,3 +1,4 @@
+#include <cstdio>
 #include <utils/networking.h>
 #include <imgui.h>
 #include <module.h>
@@ -99,7 +100,7 @@ public:
             inst.ensure("recorder", "");
 
             std::string host;
-            if (inst.tryGet("host", host)) { strcpy(hostname, host.c_str()); }
+            if (inst.tryGet("host", host)) { std::snprintf(hostname, sizeof(hostname), "%s", host.c_str()); }
             inst.tryGet("port", port);
             bool tuning = tuningEnabled;
             bool recording = recordingEnabled;

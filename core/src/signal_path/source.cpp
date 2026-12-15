@@ -157,8 +157,8 @@ bool SourceManager::reportTuningFrequency(double hardwareFrequency) {
     currentFreq = displayFrequency;
     if (!headless && gui::waterfall.getCenterFrequency() != displayFrequency) {
         gui::waterfall.setCenterFrequency(displayFrequency);
-        const auto vfo = gui::waterfall.vfos.find(gui::waterfall.selectedVFO);
-        const double offset = vfo != gui::waterfall.vfos.end() && vfo->second ? vfo->second->generalOffset : 0.0;
+        const ImGui::WaterfallVFO* vfo = gui::waterfall.getSelectedVFO();
+        const double offset = vfo ? vfo->generalOffset : 0.0;
         const double selectedFrequency = displayFrequency + offset;
         if (selectedFrequency < double(std::numeric_limits<int64_t>::max())) {
             gui::freqSelect.setFrequency(selectedFrequency);

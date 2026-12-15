@@ -186,6 +186,13 @@ namespace ImGui {
 
         std::map<std::string, WaterfallVFO*> vfos;
         std::string selectedVFO = "";
+        // The selected VFO, or nullptr when none is selected or the name no
+        // longer has a VFO. Never use vfos[selectedVFO]: operator[] would
+        // insert a null entry for a stale name.
+        WaterfallVFO* getSelectedVFO() const {
+            const auto it = vfos.find(selectedVFO);
+            return (it == vfos.end()) ? nullptr : it->second;
+        }
         bool selectedVFOChanged = false;
 
         struct FFTRedrawArgs {

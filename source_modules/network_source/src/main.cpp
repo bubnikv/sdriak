@@ -1,3 +1,4 @@
+#include <cstdio>
 #include <algorithm>
 #include <utils/net.h>
 #include <utils/flog.h>
@@ -80,7 +81,7 @@ public:
             std::string sampTypeStr;
             if (inst.tryGet("sampleType", sampTypeStr) && sampleTypes.keyExists(sampTypeStr)) { sampType = sampleTypes.value(sampleTypes.keyId(sampTypeStr)); }
             std::string hostStr;
-            if (inst.tryGet("host", hostStr)) { strcpy(hostname, hostStr.c_str()); }
+            if (inst.tryGet("host", hostStr)) { std::snprintf(hostname, sizeof(hostname), "%s", hostStr.c_str()); }
             if (inst.tryGet("port", port)) { port = std::clamp<int>(port, 1, 65535); }
         }
 
