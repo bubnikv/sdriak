@@ -73,8 +73,9 @@ itself belongs in `design/` or `todo/`. Fork surveys live in
 - [network-sources/](todo/network-sources/README.md) — server-side waterfall for KiwiSDR, UberSDR (new source) and SpyServer; TLS/proxy transport; core spectrum architecture (hierarchical plans)
 - [localization.md](todo/localization.md) — UI translation: gettext-model catalog with own runtime, `###` label IDs, CJK font atlas cost on ImGui 1.87, SmGui client-side translation, Android IME; seeded from lzh173's zh-CN branch
 - [cleanup.md](todo/cleanup.md) — mechanical improvements worth doing in passing, with what they actually cost
+- [threading-review.md](todo/threading-review.md) — 2026-12-15 threading review: open races and UI stalls, thread census (~33 → ~9), owner-thread pattern, shared elastic pool
 
 **Bugs**
-- [ui-thread-sync.md](bugs/ui-thread-sync.md) — cross-thread GUI/DSP mutation, the UI dispatcher, and the rigctl paths still to migrate
+- [ui-thread-sync.md](bugs/ui-thread-sync.md) — cross-thread GUI/DSP mutation, the UI dispatcher, and the remaining rigctl read paths
 - [state-ownership-bypass.md](bugs/state-ownership-bypass.md) — split module/VFO/UI/config ownership and bypass audit
 - [code-review-2026-07.md](bugs/code-review-2026-07.md) — whole-app review at `765bf8a9`

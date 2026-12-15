@@ -1,8 +1,13 @@
 # UI synchronization issues
 
-**Status:** The shared UI dispatcher handles rigctl frequency changes and
-playback requests. Rigctl mode, bandwidth and recorder commands still run on
-the network thread. See [the UI dispatcher](#6-the-ui-dispatcher) for the API.
+**Status:** Every rigctl command that changes state runs on the UI thread
+through the shared UI dispatcher: frequency, mode, bandwidth, playback and
+recorder start/stop. The reads run on the network thread without waiting for
+the UI: they read atomics and lock-guarded getters, and return the value a
+pending setter queued until it has been applied (section 4). The application-wide review of 2026-12-15 and the
+proposals that follow from it are in
+[threading-review.md](../todo/threading-review.md). See
+[the UI dispatcher](#6-the-ui-dispatcher) for the API.
 
 Upstream issue: **[#1437 — `CompareWithCurrentState()` assertion fail /
 "PushItemFlag/PopItemFlag Mismatch!"](https://github.com/AlexandreRouma/SDRPlusPlus/issues/1437)**
@@ -25,8 +30,8 @@ command mutates that state **while the GUI thread is mid-render**, invariants
 break. The reported assertion is one visible symptom; the underlying problem is
 a whole class of unsynchronized cross-thread access.
 
-`F`/`\set_freq` and `\start`/`\stop` post their work to the UI dispatcher
-(section 6). The paths in section 4 still change state from the network thread.
+Every rigctl command that changes state posts its work to the UI dispatcher
+(section 6). Section 4 lists what was converted and what is left.
 
 ## 2. The reported crash
 
@@ -56,23 +61,38 @@ through the waterfall path, not this menu.
   local. The members are `std::atomic<bool>`, so the cross-thread read is
   defined.
 
-These close the reported trigger, not the class.
+These closed the reported trigger. Moving the rigctl writes to the UI thread
+(section 4) closed the class for rigctl.
 
-## 4. Paths still on the network thread
+## 4. Rigctl paths and the network thread
 
-- **`M`/`\set_mode`** calls `RADIO_IFACE_CMD_SET_MODE` and
-  `RADIO_IFACE_CMD_SET_BANDWIDTH` directly. The radio menu tolerates this
-  (section 3); other state that `selectDemod()` rewrites is not audited.
-- **Recorder module** — `misc_modules/recorder/src/main.cpp` reads `recording`
-  twice around `beginDisabled`/`endDisabled` pairs. Rigctl `AOS`/`LOS` →
-  `RECORDER_IFACE_CMD_START/STOP` → `start()`/`stop()` flips `recording` from
-  the network thread. **Same crash class as section 2.**
-- **meteor_demodulator** — reachable through the same recorder commands.
-- **Reads** (`f`, `m`, `\dump_state`, …) read waterfall and VFO state directly
-  under the module's own mutexes, which the GUI thread does not take.
+Converted to the dispatcher:
 
-Patching each `beginDisabled` guard is fragile to future menu edits. These
-paths need to go through the dispatcher.
+- **`M`/`\set_mode`** posts `RADIO_IFACE_CMD_SET_MODE` and
+  `RADIO_IFACE_CMD_SET_BANDWIDTH`, so `selectDemod()` no longer rewrites radio
+  state in the middle of a frame. The job checks that the radio still exists.
+- **`AOS`/`LOS`** post `RECORDER_IFACE_CMD_START/STOP` or the
+  meteor_demodulator equivalents. The recorder used to flip `recording` from
+  the network thread between its `beginDisabled`/`endDisabled` pairs, the same
+  crash class as section 2.
+- **`F`/`\set_freq`** and **`\start`/`\stop`**, as before.
+
+A rejected post answers `RPRT -9`. Otherwise the reply is sent at once, before
+the job runs; the pending values below make an `m` straight after `M` (or `f`
+after `F`) return the new value anyway.
+
+Still on the network thread, made safe without waiting for the UI:
+
+- **`f`** returns the frequency a pending `F` queued, otherwise the waterfall
+  centre frequency (atomic) plus the VFO offset (`VFOManager::getOffset()`,
+  which holds the map lock so a VFO deleted meanwhile cannot be read). During a
+  GUI retune the two may come from different moments for one poll.
+- **`m`** returns the mode and bandwidth a pending `M` queued, otherwise the
+  radio's mode from `GET_MODE`, which the radio answers from atomics without
+  touching its demodulator pointer, and the VFO bandwidth under the map lock.
+- A pending value is tied to the VFO it was set for and expires after 2 s, in
+  case the dispatcher discarded the job.
+- `\dump_state` and the other fixed replies touch no shared state.
 
 ## 5. DSP control writes
 
@@ -89,7 +109,9 @@ member" found:
 - **Benign (pervasive):** dozens of single aligned scalars (volume, alpha, AGC
   gains, squelch level, deviation …) written under an ineffective `ctrlMtx` and
   read live. UB on paper, but an aligned word doesn't tear on any target SDRIAK
-  ships to. Not worth per-field atomics.
+  ships to. `NoiseBlanker::setRate()` writes two related fields that can be
+  read half-updated. [threading-review.md](../todo/threading-review.md) §4.1
+  proposes replacing these locks with atomic parameters read once per block.
 
 `ctrlMtx` note: taking it in a setter serializes control calls against each
 other and against `tempStop`/`tempStart`, but does **not** synchronize against
@@ -186,8 +208,9 @@ failed and budget-yield counts.
 
 ### Users
 
-- `rigctl_server`: `F`/`\set_freq` (`tuner::tune`) and `\start`/`\stop`
-  (`MainWindow::setPlayState`).
+- `rigctl_server`: `F`/`\set_freq` (`tuner::tune`), `M`/`\set_mode` (mode and
+  bandwidth), `AOS`/`LOS` (recorder and meteor_demodulator start/stop) and
+  `\start`/`\stop` (`MainWindow::setPlayState`).
 - `scanner`: search results computed on its worker.
 - `file_source` and `PathPicker` (file and folder dialogs): dialog and
   validation results, posted with the generation captured at request time.
@@ -198,11 +221,13 @@ stall for as long as the app is paused.
 
 ## 7. Remaining work
 
-1. Route the remaining `rigctl_server::commandHandler` operations through
-   the dispatcher, preserving each connection's command and reply order.
-   Reads write their reply from inside the task.
-2. Apply the same to the recorder path (AOS/LOS) and audit source-module menus
-   and meteor_demodulator for the twice-read-guard pattern.
-3. Route other worker calls to `tuner::tune` through the dispatcher.
-4. Consider moving `qmx_source::FreqModeSync` onto the dispatcher while keeping
-   its latest-value coalescing.
+None for rigctl. The application-wide follow-ups (thread-affinity asserts,
+published snapshots, fewer DSP threads, a shared worker pool) are in
+[threading-review.md](../todo/threading-review.md).
+
+Resolved on 2026-12-15: the `VFOManager` getters take their lock (a rigctl
+read could use a VFO being deleted); the rigctl reads described in section 4;
+the recorder menu reads `recording` once per frame; no other worker calls
+`tuner::tune` (scanner, Spots and file_source run it on the UI thread);
+`qmx_source::FreqModeSync` runs in the frame callback; meteor_demodulator reads
+`recording` once per frame.
