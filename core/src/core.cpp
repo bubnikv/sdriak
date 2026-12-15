@@ -342,7 +342,7 @@ int sdrpp_main(int argc, char* argv[]) {
 
     defConfig["moduleInstances"]["Radio"] = "radio";
 #ifdef SDRIAK_HAS_DAB_DECODER
-    defConfig["moduleInstances"]["DAB Decoder"] = {{"module", "dab_decoder"}, {"enabled", true}};
+    defConfig["moduleInstances"]["DAB Decoder"] = {{"module", "dab_decoder"}, {"enabled", false}};
 #endif
     defConfig["moduleInstances"]["Radiosonde Decoder"]["module"] = "radiosonde_decoder";
     defConfig["moduleInstances"]["Radiosonde Decoder"]["enabled"] = false;

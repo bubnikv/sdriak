@@ -246,7 +246,10 @@ namespace {
             }, this, this);
             gui::waterfall.onFFTRedraw.bindHandler(&m_redraw);
             gui::mainWindow.onPlayStateChange.bindHandler(&m_playChanged);
-            enable();
+            // Started in postInit(), not here: the module manager disables an
+            // instance configured as disabled right after constructing it, and
+            // starting here would build the VFO, the stream and the decoding
+            // threads only to tear them down again.
         }
 
         ~DabDecoderModule() override {
@@ -256,7 +259,10 @@ namespace {
             disable();
         }
 
-        void postInit() override {}
+        // Runs after the module manager applied the configured enabled state.
+        void postInit() override {
+            if (m_startOnPostInit) { enable(); }
+        }
         bool isEnabled() override { return m_processor != nullptr; }
 
         void enable() override {
@@ -286,6 +292,7 @@ namespace {
         }
 
         void disable() override {
+            m_startOnPostInit = false;
             if (m_processor) { m_processor->stop(); }
             if (m_sinkRegistered) {
                 sigpath::sinkManager.unregisterStream(m_name);
@@ -465,6 +472,9 @@ namespace {
         VFOManager::VFO* m_vfo = nullptr;
         std::unique_ptr<DabProcessor> m_processor;
         std::unique_ptr<SinkManager::Stream> m_sink;
+        // Cleared by disable(), so an instance disabled before postInit()
+        // never starts.
+        bool m_startOnPostInit = true;
         SlideView m_slide;
         EventHandler<float> m_rateChanged{[](float rate, void* ctx) {
             static_cast<DabDecoderModule*>(ctx)->m_processor->setOutputRate(rate);
