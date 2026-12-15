@@ -81,6 +81,8 @@ SDRIAK is built on the work of many people. Thanks and due respect to all of the
 | [SDR++ fork by F5OEO](https://github.com/F5OEO/SDRPlusPlus) | Evariste Courjaud | PlutoSDR improvements |
 | [SDR++ fork for HydraSDR](https://github.com/hydrasdr/SDRPlusPlus) | Benjamin Vernoux | HydraSDR RFOne source |
 | [SDR++ MiriSDR source](https://github.com/ericek111/SDRPlusPlus/tree/om2lt/source_modules/mirisdr_source) | Cropinghigh, Erik Bročko | Native MiriSDR source module |
+| [SDR++Brown dabplus_decoder](https://github.com/sannysanoff/SDRPlusPlusBrown) | Alexander Bitney, Sanny Sanoff | DAB decoder dependency pins and silence recovery |
+| [SDRPlusPlus-jp](https://github.com/jprincl/SDRPlusPlus-jp) | jprincl | Server-side waterfall streaming for network sources, from its SpyServer VFO+FFT source: session order, span and decimation rules, gain servo |
 | [SDRPlusPlusBrownBrasil](https://github.com/leonam72/SDRPlusPlusBrownBrasil) | Leonam Ramos | Bug fixes |
 | [sdriak-zh](https://github.com/lzh173/sdriak-zh) | lzh173 | System proxy discovery (Windows Internet Settings) |
 | [logmmse](https://github.com/rajivpoddar/logmmse) | braindead, [wilsonchingg](https://github.com/wilsonchingg/logmmse), rajivpoddar | LogMMSE noise reduction, ported to C++ by Sanny Sanoff |
@@ -91,6 +93,7 @@ SDRIAK is built on the work of many people. Thanks and due respect to all of the
 ### Contributors
 
 * [Aang23](https://github.com/Aang23)
+* Alexander Bitney
 * [Alexsey Shestacov](https://github.com/wingrime)
 * [Aosync](https://github.com/aosync)
 * [attah](https://github.com/attah)
@@ -131,6 +134,7 @@ SDRIAK is built on the work of many people. Thanks and due respect to all of the
 * [Syne Ardwin (WI9SYN)](https://esaille.me/)
 * [Szymon Zakrent](https://github.com/zakrent)
 * [Tamas Meszaros](https://github.com/tamasmeszaros)
+* [William Yang](https://github.com/williamyang98)
 * [Zaryob](https://github.com/Zaryob)
 * [Zimm](https://github.com/invader-zimm)
 
@@ -138,12 +142,15 @@ SDRIAK is built on the work of many people. Thanks and due respect to all of the
 
 * [codec2 (David Rowe)](https://github.com/drowe67/codec2)
 * [curl (Daniel Stenberg)](https://github.com/curl/curl)
+* [DAB-Radio (William Yang)](https://github.com/williamyang98/DAB-Radio)
 * [Dear ImGui (ocornut)](https://github.com/ocornut/imgui)
 * [discord-rpc (Discord)](https://github.com/discord/discord-rpc)
 * [earcut.hpp (Mapbox)](https://github.com/mapbox/earcut.hpp)
 * [ENet (Lee Salzman)](https://github.com/zpl-c/enet)
+* [FAAD2 (code from FAAD2 is copyright (c) Nero AG, www.nero.com)](https://github.com/knik0/faad2)
 * [fftw3 (fftw.org)](https://www.fftw.org)
 * [FLAC (Xiph.Org)](https://github.com/xiph/flac)
+* [fmt (Victor Zverovich)](https://github.com/fmtlib/fmt)
 * [ghc::filesystem (Steffen Schümann)](https://github.com/gulrak/filesystem)
 * [glfw (Camilla Löwy)](https://github.com/glfw/glfw)
 * [json (nlohmann)](https://github.com/nlohmann/json)
@@ -156,7 +163,7 @@ SDRIAK is built on the work of many people. Thanks and due respect to all of the
 * [libhackrf (Great Scott Gadgets)](https://github.com/greatscottgadgets/hackrf)
 * [libhydrasdr (HydraSDR)](https://github.com/hydrasdr/hydrasdr-host)
 * [libiio (Analog Devices)](https://github.com/analogdevicesinc/libiio)
-* [libmirisdr-6 (Bertold Van den Bergh and contributors)](https://github.com/BertoldVdb/libmirisdr-6)
+* [libmirisdr-6 (Bertold Van den Bergh and contributors)](https://github.com/BertoldVdb/libmirisdr-6) and [msi2500-pps firmware](https://github.com/BertoldVdb/msi2500-pps)
 * [libogg (Xiph.Org)](https://github.com/xiph/ogg)
 * [libperseus-sdr (Microtelecom)](https://github.com/bubnikv/libperseus-sdr)
 * [librfnm (RFNM)](https://github.com/AlexandreRouma/librfnm)
@@ -167,6 +174,7 @@ SDRIAK is built on the work of many people. Thanks and due respect to all of the
 * [LimeSuite (MyriadRF)](https://github.com/myriadrf/LimeSuite)
 * [logmmse (rajivpoddar)](https://github.com/rajivpoddar/logmmse)
 * [Mbed TLS (Trusted Firmware)](https://github.com/Mbed-TLS/mbedtls)
+* [mpg123 (Michael Hipp, Thomas Orgis)](https://www.mpg123.de)
 * [Opus (Xiph.Org)](https://github.com/xiph/opus)
 * [picohash (Kazuho Oku)](https://github.com/kazuho/picohash)
 * [PortAudio (portaudio.com)](https://github.com/PortAudio/portaudio)
@@ -178,6 +186,8 @@ SDRIAK is built on the work of many people. Thanks and due respect to all of the
 * [sondedump (dbdexter-dev)](https://github.com/dbdexter-dev/sondedump)
 * [spdlog (Gabi Melman)](https://github.com/gabime/spdlog)
 * [stb (Sean Barrett)](https://github.com/nothings/stb)
+* [UberSDR pcm_v4 decoder (madpsy)](https://github.com/madpsy/ka9q_ubersdr)
+* [ViterbiDecoderCpp (William Yang)](https://github.com/williamyang98/ViterbiDecoderCpp)
 * [VOLK (libvolk.org)](https://github.com/gnuradio/volk)
 * [zlib (Jean-loup Gailly, Mark Adler)](https://github.com/madler/zlib)
 * [Zstandard (Meta)](https://github.com/facebook/zstd)

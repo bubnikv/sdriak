@@ -2,6 +2,177 @@
 
 The detailed per-release history of the SDRIAK fork, including alpha and beta pre-releases. For a brief summary of the major releases only, see [changelog.md](changelog.md).
 
+## v1.4.1-alpha - 2026-12-15
+
+This alpha is mostly about network receivers. It adds UberSDR and OpenWebRX+ sources and one browser for the public receiver directories. KiwiSDR, SpyServer, UberSDR and OpenWebRX+ can now show the server's own wide waterfall while streaming a narrow IQ window. Receivers behind TLS and behind a proxy are now reachable, and every network source connects, starts and stops through a reworked session lifecycle. The alpha also adds a DAB/DAB+ decoder and a native MiriSDR source, and updates Dear ImGui from 1.87 to 1.91.9b.
+
+Much of this release is not visible directly: the DSP chain sizes its buffers differently, several threaded blocks were removed, and worker threads now hand their results to the UI through one queue. These changes touch every source, demodulator and decoder. Please report crashes, aborts with `dsp::stream overflow` in the log, audio dropouts, and Play buttons that stay in "Starting..." (see [Under the hood](#under-the-hood-changes-worth-testing)).
+
+### Upgrade notes
+
+- The SDRIAK Server wire protocol is now 2.0. Clients and servers must be upgraded together.
+- Modules now carry an ABI tag, and the loader refuses modules built without it. Install the application, the core library and the bundled modules together, and rebuild third-party modules against this release's headers (see [For module developers](#for-module-developers)).
+- The new UberSDR, OpenWebRX+ and MiriSDR sources and the DAB decoder are added, enabled, to existing configurations by a one-time migration to core config version 2. A module that already has an instance is left as it is.
+- Waterfall levels are now stored per source under `waterfallLevels`. The previous global min/max values seed the local FFT's levels once.
+- An RTL-TCP server that does not send the `RTL0` greeting now fails Play. Press **Retry as Raw IQ**, which is remembered per host:port.
+- The proxy password of the new Network menu is stored in plain text in `config.json`.
+- Android now requires Android 7.0 (API 24), as Play Console's automatic protection requires it. Android 6 devices stay on their installed version.
+
+### Added
+
+#### Network receivers
+
+- **Server-side waterfall**: a network source whose server computes the spectrum (KiwiSDR W/F, SpyServer FFT, UberSDR user spectrum, OpenWebRX+ profile FFT) can show it instead of an FFT of the narrow IQ. The waterfall then spans the server's view and zooms along the server's zoom steps. The IQ covers a window of that span which follows the VFOs. Retunes take effect at the stream position where the server applies them, muting the few milliseconds around the switch. If the server stops sending spectrum, the waterfall falls back to the local FFT. The approach comes from [@jprincl](https://github.com/jprincl)'s `spyserver_vfo_source` in [SDRPlusPlus-jp](https://github.com/jprincl/SDRPlusPlus-jp), the only SDR++-family source we found that streamed the server's waterfall next to a narrow IQ stream. Its session order, span and decimation rules and gain servo carried over to the SpyServer mode below, and the same design was then extended to KiwiSDR, UberSDR and OpenWebRX+.
+- **UberSDR source** for [UberSDR](https://github.com/madpsy/ka9q_ubersdr) receivers over their native API. It streams 48–384 kHz IQ as the receiver admits, uses the server's spectrum as the waterfall with zoom and pan, and gives a VFO outside the main IQ window its own 12 kHz stream while the receiver has VFOs to spare. If the link cannot sustain the chosen rate, the source offers a narrower one. The pcm-zstd stream decoder `pcm_v4.hpp` is vendored verbatim from madpsy's ka9q_ubersdr (GPL-3.0, commit 29093cde).
+- **OpenWebRX+ source** for OpenWebRX+ 1.2.129 and later, the versions with an IQ mode. It decodes ADPCM and int16 IQ, uses the profile's FFT as the waterfall, and switches profiles. Each profile change is confirmed with the number of listeners it affects, and changes are limited to one per 15 s to stay clear of the server's ban threshold. A full or banning server's reason is shown. The protocol was learned from luarvique's [OpenWebRX+](https://github.com/luarvique/openwebrx) sources (AGPL-3.0) and from live sessions; no code is copied, and the ADPCM decoders are written from the IMA algorithm.
+- **SpyServer VFO+FFT mode**: the server's FFT as the waterfall with a narrow IQ window inside it, and a digital-gain servo towards a -6 dBFS IQ peak, after jprincl's design. It is built on our own SpyServer client, and measurements corrected the sign of jp's FFT dB offset.
+- **KiwiSDR server waterfall** over W/F with the server's zoom levels, and a 12 kHz IQ window over the VFOs. Protocol facts come from John Seamons' [KiwiSDR](https://github.com/jks-prv/Beagle_SDR_GPS) server and kiwiclient, and from live measurements.
+- **Remote receiver browser**: one map and list for the receivers of the kiwisdr.com list (as served by rx.linkfanel.net), instances.ubersdr.org, the airspy.com SpyServer directory, [Receiverbook](https://www.receiverbook.de) (OpenWebRX+ and KiwiSDR), rx-888.com (Web-888) and sdr-list.xyz (PhantomSDR+ receivers through their KiwiSDR bridge). It keeps recent and favourite receivers, tests a receiver before connecting, and filters by kind, current frequency, free slots, IQ and waterfall support, and distance from a Maidenhead locator. Directories are fetched only while the browser is open and cached for 15 minutes. It replaces the KiwiSDR map selector from [SDR++Brown](https://github.com/sannysanoff/SDRPlusPlusBrown) and keeps its map, with [@qrp73](https://github.com/qrp73)'s map rendering.
+- **Proxy support** in a new Network menu: no proxy, the system proxy, or a manual proxy with credentials and exclusions. The system proxy covers the Windows Internet Settings including PAC scripts and WPAD, the Android system proxy, and the usual proxy environment variables. The setting applies to all HTTP and WebSocket traffic. SpyServer and SDRIAK Server have a **Through the proxy** option that tunnels their TCP connection with CONNECT. The Windows Internet Settings reader and proxy-list parsing are adapted from [@lzh173](https://github.com/lzh173)'s [sdriak-zh](https://github.com/lzh173/sdriak-zh).
+
+#### Decoders and hardware
+
+- **DAB/DAB+ decoder** (Mode I) on William Yang's ([@williamyang98](https://github.com/williamyang98)) [DAB-Radio](https://github.com/williamyang98/DAB-Radio) and [ViterbiDecoderCpp](https://github.com/williamyang98/ViterbiDecoderCpp), with MP2 audio through mpg123 and HE-AAC audio through FAAD2. Its features:
+  - the service chosen on each ensemble is remembered;
+  - dynamic labels and the MOT slideshow;
+  - a signal panel showing sync, frequency offset, bit rate, protection, error counters, codec and DAB time;
+  - the playing service follows ensemble reconfigurations;
+  - Viterbi decoding picks a scalar, SSE4.1 or AVX2 kernel at run time, and service decoding runs on its own thread.
+
+  The dependency pins and the silence-recovery approach come from SDR++Brown's `dabplus_decoder` (module author Alexander Bitney, integrated by [@sannysanoff](https://github.com/sannysanoff)). William Yang and Sanny Sanoff are co-authors of the integration commit. The module replaces Alexandre Rouma's unfinished experimental DAB front end. Changes to DAB-Radio are kept as patches in `decoder_modules/dab_decoder/patches/`.
+- **MiriSDR source**: a direct-USB source for Mirics MSi2500/MSi001-based receivers and SDRplay RSPs on [libmirisdr-6](https://github.com/BertoldVdb/libmirisdr-6) by Bertold Van den Bergh. It includes his `msi2500-pps` firmware and works on Android. The source has SDRplay-style controls. While streaming, it offers only the gain stages and steps the current band has, and shows which rates each IF produces and what they cost in CPU and resolution. The module is derived from the `mirisdr_source` of [@cropinghigh](https://github.com/cropinghigh) and Erik Bročko ([@ericek111](https://github.com/ericek111), OM2LT) in ericek111's SDR++ fork, and reads the receiver settings that module saved. Receiver settings and IF selection follow libmirisdr-6's SoapySDR driver.
+- SDRplay: the gain in force under IF AGC and power overload events are shown. Overloads are now acknowledged, as SoapySDRPlay3, gr-sdrplay3 and SDRangel do, so that later overload events still arrive.
+
+### User interface
+
+- The source selector is grouped into **Local** (USB and PCIe hardware, OS audio devices, LAN hardware such as Hermes and RFspace, SoapySDR, files) and **Network** (server programs reached by host:port). Clients of a headless server see the same order without the headers. Picking the selected source again no longer restarts it, and switching sources stops playback. A saved source that is missing falls back to the first Local source.
+- While a source starts, the Play button stays a Stop button, and "Starting..." or the failure reason is shown in a small overlay below the top bar, so the waterfall no longer resizes on Play. A failure message clears after 6 s.
+- New **Network** menu (collapsed in existing menu orders) with the proxy settings and the proxy in effect.
+- The remote receiver browser opens from the Source menu for all receiver kinds, and from each network source's **Browse...** filtered to that kind. The WebSDR view keeps its own browser with **Add**.
+- With a server-side waterfall, VFOs outside the IQ window are hatched and muted, the zoom follows the server's zoom steps, and the Source menu says when the waterfall falls back to the local FFT. The recorder, IQ exporter and scanner show a notice while the IQ is narrower than the waterfall.
+- The waterfall texture is sampled with linear filtering, so stretched rows look smooth instead of blocky. After a zoom, pan, level change or resize, the older rows are redrawn over the next few frames instead of all at once. With **Full Waterfall Update** off, old rows are stretched across the pane, as in 1.4.0-rc.
+- Spectran HTTP has no Connect button: Play connects and Stop disconnects. Host and port are editable only while stopped, and a status line shows the playback stage or the last error.
+- SpyServer: Play connects by itself, and Stop keeps the connection. SpyServer and RFspace **Connect** waits until edited Host and Port fields are applied, including the field being edited.
+- RTL-TCP: **Retry as Raw IQ** for servers without the `RTL0` greeting. RTL-TCP and MiriSDR startup fields apply when they lose focus or on Play.
+- SDRIAK Server remote menus:
+  - edits made while the server is answering are queued and sent in order;
+  - "Remote menu busy" appears only when the 16-entry queue is full, and an edit to a control the server no longer shows is dropped with the control named;
+  - a slow server shows "Server not responding" instead of disconnecting;
+  - a rejected startup value is reported beside its field;
+  - an edit to a control the server shows disabled reverts to the server's value.
+- New status lines and messages:
+  - OpenWebRX+: profile changes ask for confirmation and name the listener count;
+  - MiriSDR: band-dependent gain controls and rate hints;
+  - SDRplay: an "In force" gain line and the power overload message;
+  - Airspy HF+: open failures name their reason;
+  - QMX Server: "Server not responding to tuning" and the reconnect attempt number;
+  - rigctl client: the rig's `RPRT` code when it rejects a frequency read.
+- File Source loads and checks a recording in the background. Play stays locked until a valid recording is loaded and says why. File and folder dialogs no longer block the UI.
+- The Debug menu shows the UI dispatcher's queue depth, timings and rejected or failed tasks.
+- Dear ImGui 1.91.9b: on macOS, frequency copy and paste use Cmd, as ImGui now maps Cmd to its Ctrl modifier, and waterfall gestures still use the physical Control key. Debug builds (and CI nightlies) show ImGui's duplicate-ID warnings, release builds do not. Spacing and widget details may differ slightly from 1.87.
+
+### Changed
+
+- **Network source lifecycle.** RTL-TCP, RFspace, SpyServer, UberSDR, OpenWebRX+, QMX Server, SDRIAK Server, Spectran HTTP and Spectran RTSA connect and tear down on a session worker, so the UI no longer waits on the network. A superseded connection is torn down before its replacement is built. Play is confirmed by the first IQ block, or fails after 10 s with the reason. QMX Server reconnects after losing a stream that delivered IQ, with a 1, 2, 4, 8, then 10 s backoff, while Play stays on. The rigctl client uses the same backoff.
+- **WebSocket and HTTP on libcurl.** The WebSocket client now runs on libcurl's WebSocket API instead of its own framing over raw sockets; SDR++Brown's `WSClient` interface is kept. Receivers behind TLS (`wss://`) are reachable: 17 reachable public KiwiSDRs and 74 of 77 UberSDR instances were unreachable before. Redirects to HTTPS are followed, and KiwiSDR's `/VER` and directory fetches use libcurl and the proxy. The user agent is `SDRIAK/<version>` instead of a browser string.
+- **KiwiSDR client:**
+  - it follows the server's real audio rate instead of a fixed 12,000 S/s;
+  - it accepts the SND packet types and sizes it used to drop;
+  - it falls back to the `/kiwi/` path when the server does not answer the other one;
+  - refusals (busy, IP limit, password) are reported in the server's own words;
+  - KiwiSDR and KiwiSDR-compatible servers are told apart by their packets.
+- **SDRIAK Server protocol 2.0:**
+  - a failure of the server's upstream source ends only the current Play and keeps the connection;
+  - every IQ block carries the sample rate it was produced at, so a rate change never relabels queued samples, and the client discards old-rate IQ on a rate change;
+  - a superseded handshake is reported as "server busy";
+  - startup fields (host, port, custom rates) are typed controls that the server validates.
+- **Rigctl client:** on every connection it reads the rig's frequency and moves the panadapter to it, instead of pushing the SDR's frequency to the rig. The session runs on a worker, reconnects after an outage, and each request has a 3 s deadline.
+- **Rigctl server:** `F`, `\start` and `\stop` are applied on the UI thread and answer `RPRT -9` when the UI cannot take them. Idle clients stay connected, and `\set_freq` is implemented.
+- **Scanner:** the search runs on a worker. A VFO moved by hand no longer changes the scan position, and changing the selected VFO or source stops the scan. A hop that keeps the passband inside the view skips the tuning delay.
+- **Spots:** the newest report per callsign is kept, and at most 128 labels are drawn, spread across the view.
+- **Spectran HTTP:** connects on Play, so an idle connection no longer streams IQ at full rate (about 46 MB/s at the default rate). Play waits until the IQ is at the requested centre frequency, and a tune the receiver rejects fails Play with its HTTP error.
+- **Airspy HF+:** libairspyhf updated, and the R6.0 firmware's new rate list is handled. A saved rate the firmware no longer offers falls back to 768 ksps instead of the first listed 1475 ksps. Play retries a receiver that failed to open, and a USB dropout stops playback with a message instead of freezing the waterfall.
+- **Network sink:** TCP sends stay blocking, so a slow client still paces the receiver. A second client is refused at once while the first is healthy, instead of waiting silently in the backlog, and dead clients are detected with keepalive (and `TCP_USER_TIMEOUT` on Linux).
+- **Decoder telemetry** (ATV, RDS, M17, radiosonde, falcon9, VOR) is published as complete records instead of written into UI state from the decoder thread. RDS holds the station's PI with hysteresis and clears the previous station's text when it changes. Radiosonde GPX and CSV logs are written on an ordered worker.
+- **Android:** a rigctl `\start` while the app is in the background now starts playback in the background; the next pause stops it. Network and rigctl state advance while the app has no window.
+- **Logging** uses {fmt}. Format strings are checked at compile time, `{:.2f}`-style specifiers work, floats passed as `{}` print in their shortest form (`1.5`, not `1.500000`), and a malformed format string prints raw with `[log format error: ...]` instead of throwing. Protocol text (rigctl, KiwiSDR, HTTP chunk headers), device labels and frequency labels are formatted with {fmt} too, without fixed buffers or dependence on the C locale.
+
+### Under the hood: changes worth testing
+
+These changes are meant to keep signal behaviour the same, but they touch code that every session runs.
+
+- **DSP buffer sizing** (`doc/design/buffer-size-requirements-current.md`):
+  - Every `dsp::stream` records its capacity. A producer that swaps more samples than the stream holds now aborts with `dsp::stream overflow: swap(n) on a stream of capacity m` in the log, instead of silently corrupting the heap. A bug that went unnoticed before now ends the application: please report such lines with the source, rate and mode.
+  - A failed buffer allocation throws and is fatal by design, with the requested size in the message, instead of passing NULL to `memset`.
+  - On 32-bit Android (armeabi-v7a) streams hold 262,144 samples instead of 1,000,000. HackRF's 131,072-sample blocks fit twice over. SpyServer and SDRIAK Server split their blocks to the stream's capacity, and the SDRIAK wire limit stays 1,000,000 samples, so a 32-bit Android client accepts a desktop server's blocks. A source that writes larger blocks on 32-bit Android would abort.
+  - Sources derive their block size from the stream's capacity. This closes heap overflows at very high sample rates in drivers that take the block size as the buffer size (UHD, SoapySDR, LimeSDR).
+  - Rate-dependent buffers (RDS, CTCSS, VOR, POCSAG, the sub-waterfall) are sized from the resampler's actual plan rather than the nominal rate ratio, which can round up. `RationalResampler` keeps only the stages its plan runs, and a failed reconfiguration emits nothing instead of passing samples through.
+  - The VFO's frequency translation, decimation and filtering are one fused kernel (`RxVFOKernel`). Filters keep their history when their block capacity changes and reset only when the sample rate changes.
+  - The threaded `Reshaper` and `RingBuffer` blocks are removed. The constellation, symbol and scope displays (M17, Meteor, falcon9, RyFi, pager, VOR, RDS and others) are fed by passive frame taps filled inline, with one thread fewer each. Check that they still draw and update as before.
+  - The PortAudio sink converts and buffers in one lock-free single-producer, single-consumer bridge that feeds the audio callback. Watch for changes in latency and underruns.
+  - The counted peak of a WFM radio session is about 294 MB at the desktop buffer size, against about 663 MB in upstream SDR++. About 77 MB is expected on 32-bit Android, but that is not confirmed on a device.
+  - Core and all modules share one exported FFTW planning mutex. Each module DLL used to have its own copy, so planning in the DAB decoder or the noise reducer was not serialized against core. The mutex is deliberately never destroyed, which avoids an abort at exit on libc++ and Android's bionic.
+- **Threading.** One UI dispatcher (`gui::UiDispatcher`) takes short UI state changes from worker threads and runs them on the UI thread, at most 256 tasks and about 1 ms per frame. Network clients run on session workers. The scanner, spots, file pickers and decoder telemetry post their results instead of touching UI state, and the source tick also runs on passes that draw no frame (minimized window, Android in the background). Some changes now take effect one frame later. For example, UberSDR's secondary streams close one frame after Stop.
+- **Waterfall renderer.** The raw FFT history is a ring of separately allocated rows, which survives width and height changes; an FFT size change discards it. Reprojection after zoom or pan is progressive (at most 16 rows and about 1 ms per frame), texture uploads are capped at 512 KiB and four calls per frame, and textures are deleted only after the last frame that drew them. Image displays are triple-buffered.
+- **Sockets.** rigctl, the IQ exporter and the network sink keep each client in its own session object, so a reconnect cannot redirect replies or split a packet between two clients. `close()` only shuts a socket down and wakes blocked threads, and the descriptor is released by the owner. On Windows, `close()` also cancels pending I/O. A partial TCP write resumes at the right offset.
+- **TLS on Windows.** libcurl's Schannel backend uses best-effort revocation checks, so the TLS handshake no longer fails when the revocation service is unreachable (proxies, captive portals, mobile links). A certificate known to be revoked is still rejected.
+- **Dear ImGui 1.87 → 1.91.9b** replaces the vendored ImGui and its GLFW and Android backends. Three local patches are carried forward: the ARM64EC `<intrin.h>` include, 32-bit draw indices, and the Android backend's stylus and mouse handling. Input handling changed most: key modifiers, mouse-wheel ownership of the waterfall sliders, and F11.
+
+### For module developers
+
+- Modules must export `_SDRIAK_MODULE_ABI_`, which `SDRPP_MOD_INFO` now does. Rebuild against this release's headers.
+- Dear ImGui 1.91.9b API changes:
+  - `ImageButton` lost its `frame_padding` overload; `ImGui::ImageButtonPadded()` in `style.h` keeps explicit padding;
+  - `ImTextureID` is an integer (`ImU64`);
+  - `IMGUI_DEFINE_MATH_OPERATORS` is defined in `imconfig.h`, so do not define it yourself;
+  - `SetItemUsingMouseWheel()` is replaced by `SetItemKeyOwner(ImGuiKey_MouseWheelY)`;
+  - `io.KeyMods` uses `ImGuiMod_*`.
+- `flog` takes {fmt} format strings, checked at compile time. {fmt} 12 is a public dependency of `sdrpp_core`. The old `__log__` and `__toString__` entry points remain.
+- `SourceManager::SourceHandler` has new fields:
+  - `info.sourceInterface`, defaulting to `LocalDevice`, which decides the Local or Network group; network sources should declare `NetworkClient`;
+  - `uiTickHandler`, called once per pass and also without a frame, so it must not call ImGui or GL;
+  - `applyStartupControl` and `runStartupAction`, for typed remote startup controls.
+
+  `registerSource()` takes an optional `serverTick` returning `ServerUpdate`. Sources that start asynchronously call `deferPlaybackStart()`, then `confirmPlaybackStarted()` on the first IQ block or `reportPlaybackFailure()`. `sources::PlaybackRequest`, `SourceSession<Client>`, `SessionWorker`, `LatestValue` and `sources::kFirstIqTimeout` are shared helpers for this.
+- Tuning: the `onRetune` panadapter subscription is replaced by `setPanadapter()`, `setPanadapterTuneHandler()` and `reportPanadapterFrequency()`. Receiver-driven sources report frequency changes with `reportCenterFrequency()`. The `txState` event is replaced by `sigpath::setTransmitActive()` and `sigpath::isTransmitting()`.
+- Never write more than `stream.capacity()` samples. Derive source block sizes with `dsp::sourceBlockSize(samplerate, stream)`, and split peer-sized blocks to the capacity. `core::setInputSampleRate(rate, true)` discards IQ queued at the old rate.
+- Post UI changes from worker threads with `gui::uiDispatcher().post()` instead of calling GUI or DSP setters directly.
+- In server mode, SmGui widgets drawn between `BeginDisabled()` and `EndDisabled()` ignore client changes.
+
+### Fixed
+
+- Android startup could block in Mbed TLS entropy initialization on older kernels; Mbed TLS now uses `/dev/urandom` on Android. Fixes [#26](https://github.com/bubnikv/sdriak/issues/26), co-authored by [@lzh173](https://github.com/lzh173).
+- The IQ exporter's input queue held at most 32,768 samples per DSP block. Baseband export lost about 75% of HackRF's samples, and sources sizing blocks at rate/200 lost samples above 6.55 MS/s. A partial TCP send no longer corrupts the byte stream. The listener no longer stops while the menu still shows "Listening", and stopping it no longer hangs on macOS.
+- Socket close races: a descriptor could be closed, reused and then read by another thread. An orderly peer shutdown could be hidden by a stale `EWOULDBLOCK` and spin the select loop.
+- Rigctl server: `stop()` no longer spins forever, clients idle for more than a second are no longer disconnected, a handler exception no longer ends the process, and a line of trailing spaces is no longer read past its end.
+- Device labels written into fixed buffers could overflow: New PortAudio device names (128 bytes), LimeSDR names with serials (256 bytes) and USRP strings (1024 bytes).
+- `flog` printed the first value in every field of a format such as `{:.2f}`.
+- SDRplay: overload events were never acknowledged, so at most the first one was ever delivered.
+- libairspyhf includes upstream's fix for a heap overflow in sample-rate discovery.
+- KiwiSDR: a server that restarted its sequence counter showed about four billion lost packets.
+- RTL-TCP: the saved RTL AGC and tuner AGC settings are restored at startup.
+- RFspace and Spectran HTTP bound every length and header field the peer sends, so a short or oversized value disconnects or rejects the chunk instead of reading out of bounds.
+- The band plan test linked the band plan sources twice and crashed with a double free. The band plan globals are now exported, so modules on Windows share core's single copy.
+- Build fixes for system {fmt} 12.2, Android i686 (DAB SSE4.1 gate), GCC 9, missing headers on Linux and macOS, and 32-bit Android FLAC at API 24. A deps build as a normal user no longer fails, because libiio and libbladeRF no longer install udev rules. A patch no longer reports itself as applied in an unpacked tarball tree without changing anything.
+
+### Libraries and vendored code
+
+- New:
+  - [{fmt}](https://github.com/fmtlib/fmt) 12.1.0 (Victor Zverovich), a core dependency;
+  - [DAB-Radio](https://github.com/williamyang98/DAB-Radio) and [ViterbiDecoderCpp](https://github.com/williamyang98/ViterbiDecoderCpp) (William Yang);
+  - [FAAD2](https://github.com/knik0/faad2) (code from FAAD2 is copyright Nero AG);
+  - [mpg123](https://www.mpg123.de) (Michael Hipp, Thomas Orgis);
+  - [libmirisdr-6](https://github.com/BertoldVdb/libmirisdr-6) and its `msi2500-pps` firmware (Bertold Van den Bergh), replacing ericek111's libmirisdr-5;
+  - UberSDR's `pcm_v4.hpp` (madpsy, GPL-3.0).
+- Updated:
+  - [Dear ImGui](https://github.com/ocornut/imgui) 1.87 → 1.91.9b (Omar Cornut);
+  - libairspyhf to eebf116 (Airspy).
+- Now used:
+  - libcurl's WebSocket API;
+  - zlib in core, to decompress UberSDR's gzip control replies;
+  - WinHTTP, for PAC scripts and WPAD on Windows.
+- Linux distribution builds now also build spdlog 1.15.0 for librfnm, because the distribution's spdlog clashes with {fmt} 12.
+
 ## v1.4.0-rc - 2026-11-07
 
 This release candidate adds RTL-SDR Blog V4L support, hardens HackRF and RTL-SDR USB handling, fixes an Android crash in libcurl, and completes the attribution and license notices of the project.

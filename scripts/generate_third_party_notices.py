@@ -49,7 +49,7 @@ def archive(url, *members):
 # (name, version, homepage, license sources)
 LIBRARIES = [
     # Vendored in this repository
-    ('Dear ImGui', '1.87', 'https://github.com/ocornut/imgui', gh('ocornut/imgui', 'v1.87', 'LICENSE.txt')),
+    ('Dear ImGui', '1.91.9b', 'https://github.com/ocornut/imgui', gh('ocornut/imgui', 'v1.91.9b', 'LICENSE.txt')),
     ('stb_image, stb_image_resize, stb_truetype, stb_rect_pack, stb_textedit', '', 'https://github.com/nothings/stb',
      excerpt('core/src/imgui/stb_image.h', r'^ALTERNATIVE A - MIT License', r'SOFTWARE\.$')),
     ('JSON for Modern C++', '3.9.0', 'https://github.com/nlohmann/json', gh('nlohmann/json', 'v3.9.0', 'LICENSE.MIT')),
@@ -82,7 +82,7 @@ LIBRARIES = [
     ('GLFW', '3.4', 'https://github.com/glfw/glfw', gh('glfw/glfw', '3.4', 'LICENSE.md')),
     ('libad9361-iio', '0.2', 'https://github.com/analogdevicesinc/libad9361-iio', gh('analogdevicesinc/libad9361-iio', 'v0.2', 'LICENSE')),
     ('libairspy', 'c672100', 'https://github.com/airspy/airspyone_host', gh('airspy/airspyone_host', 'c6721000f19601512e9ba6b0340e5d9ced22a900', 'libairspy/LICENSE.md')),
-    ('libairspyhf', '30e0422', 'https://github.com/airspy/airspyhf', gh('airspy/airspyhf', '30e0422ab5eae0fecd429b29e89c6e8699bb5cd6', 'LICENSE.BSD', 'LICENSE.GPL-2.0')),
+    ('libairspyhf', 'eebf116', 'https://github.com/airspy/airspyhf', gh('airspy/airspyhf', 'eebf116c4a1dc52a6978a3a1f7968a5fa7f065f9', 'LICENSE.BSD', 'LICENSE.GPL-2.0')),
     ('libbladeRF', '2.5.0', 'https://github.com/Nuand/bladeRF', gh('Nuand/bladeRF', 'libbladeRF_v2.5.0', 'COPYING')),
     ('curl', '8.22.0', 'https://github.com/curl/curl', gh('curl/curl', 'curl-8_22_0', 'COPYING')),
     ('libfobos', '4cf1676', 'https://github.com/AlexandreRouma/libfobos', gh('AlexandreRouma/libfobos', '4cf1676c94860d24b231edb06743e3efbb26fd74', 'LICENSE')),
@@ -134,6 +134,8 @@ NOTES = [
     ('SDRplay API', 'Proprietary binary distributed by SDRplay Limited under its own license, see https://www.sdrplay.com/api/.'),
     ('librfnm', 'https://github.com/AlexandreRouma/librfnm publishes no license file.'),
     ('Natural Earth', 'The country map data is in the public domain, see https://www.naturalearthdata.com/about/terms-of-use/.'),
+    ('UberSDR pcm_v4.hpp', 'The UberSDR stream decoder, vendored from https://github.com/madpsy/ka9q_ubersdr at 29093cde, '
+     'is licensed under the GNU General Public License, version 3, like SDRIAK itself.'),
 ]
 
 HEADER = """SDRIAK third-party notices

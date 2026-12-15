@@ -3,6 +3,7 @@
 namespace sdrpp_credits {
     const char* contributors[] = {
         "Aang23",
+        "Alexander Bitney",
         "Alexsey Shestacov",
         "Aosync",
         "attah",
@@ -43,6 +44,7 @@ namespace sdrpp_credits {
         "Syne Ardwin (WI9SYN)",
         "Szymon Zakrent",
         "Tamas Meszaros",
+        "William Yang",
         "Youssef Touil",
         "Zaryob",
         "Zimm"
@@ -72,7 +74,7 @@ namespace sdrpp_credits {
         "libhackrf (Great Scott Gadgets)",
         "libhydrasdr (HydraSDR)",
         "libiio (Analog Devices)",
-        "libmirisdr-6 (Bertold Van den Bergh and contributors)",
+        "libmirisdr-6 and msi2500-pps firmware (Bertold Van den Bergh and contributors)",
         "libogg (Xiph.Org)",
         "libperseus-sdr (Microtelecom)",
         "librfnm (RFNM)",
@@ -95,6 +97,7 @@ namespace sdrpp_credits {
         "sondedump (dbdexter-dev)",
         "spdlog (Gabi Melman)",
         "stb (Sean Barrett)",
+        "UberSDR pcm_v4 decoder (madpsy)",
         "ViterbiDecoderCpp (William Yang)",
         "VOLK (libvolk.org)",
         "zlib (Jean-loup Gailly, Mark Adler)",
