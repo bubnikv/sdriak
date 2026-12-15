@@ -52,13 +52,12 @@ is.
 - [buffer-size-requirements.md](design/buffer-size-requirements.md) — what `STREAM_BUFFER_SIZE` costs and must satisfy, overflow risks, the index of rate-sized buffers
 - [input-source.md](design/input-source.md) — every source module's rates, block sizes and driver buffers; the input ring
 - [volk.md](design/volk.md) — VOLK input/output aliasing policy and audit
-- [band-stack.md](design/band-stack.md) — the band stack as built (Part 1) and a proposed extension (Parts 2–7)
+- [band-stack.md](design/band-stack.md) — the band stack as built and its data-layer seam
 - [radio-modes.md](design/radio-modes.md) — the canonical mode table and its mappings
 - [smgui.md](design/smgui.md) — local and remote source menus, startup edits, the SDRIAK menu protocol
 - [config-access.md](design/config-access.md) — config access lifetimes, porting modules from upstream
 - [libcurl-integration.md](design/libcurl-integration.md) — libcurl is core-owned; plugins must not link it
 - [deps-build-system.md](design/deps-build-system.md) — third-party dependency build
-- [ui-control-and-presentation.md](design/ui-control-and-presentation.md) — proposed control and presentation architecture (not built)
 
 **Research**
 - [band-stacking.md](research/band-stacking.md) — what a band-stack register contains, when it is written
@@ -76,6 +75,8 @@ is.
 - [threading-review.md](todo/threading-review.md) — open threading and receiver-lifecycle work, thread census (~22 → ~8), proposals
 - [remote-receiver-browser.md](todo/remote-receiver-browser.md) — the receiver browser: directories, design, open steps and UI findings
 - [openwebrx-bookmarks.md](todo/openwebrx-bookmarks.md) — the receiver's bookmarks on the waterfall
+- [band-stack-model.md](todo/band-stack-model.md) — band stack open findings and the proposed bucket-keyed model
+- [ui-control-and-presentation.md](todo/ui-control-and-presentation.md) — proposed control and presentation architecture
 - [iq-file-formats.md](todo/iq-file-formats.md) — IQ formats: SigMF, raw import/export still to build
 - [android-ui.md](todo/android-ui.md) — Android look-and-feel backlog
 - [eibi-schedules-module.md](todo/eibi-schedules-module.md) — EiBi station schedules overlay module

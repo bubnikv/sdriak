@@ -34,23 +34,12 @@ config-format migration that preserves existing fields. Upstream still only has
 libiio discovery plus an Android-only hardcoded default IP. Easy cherry-pick if a
 Pluto or any network-attached IIO device is used.
 
-### FFT auto-range button
-`core/src/gui/widgets/waterfall.cpp`, ~30 lines of logic. Scans the latest FFT
-line for min/max, snaps to 10 dB increments, clamps to slider limits, applies via
-`gui::mainWindow.setFFTMin/Max()`. Handy QoL. Their version loads a PNG icon with
-stb_image; the logic is trivial to redo in our own style instead of taking the diff.
-
 ### FFT zoom persistence across restarts
 Advertised feature; a few config reads/writes in the display menu. Worth
 reimplementing (~10 lines) rather than taking their diff.
 
-### Squelch delta with hysteresis (port the concept, not the code)
-`decoder_modules/radio/src/radio_module.h`. The one genuinely good *idea* in the
-fork: split squelch into a persisted `userSquelchLevel` and a runtime
-`effectiveSquelchLevel` with a delta, so squelch opens at one threshold and closes
-at a lower one — prevents chatter on fluttering signals. Their implementation is
-tangled up with a custom `PrecisionSlider` widget and their scanner interface;
-porting the concept is ~50 lines.
+Already done here: the FFT auto-range button (from ericek111's fork) and
+squelch hysteresis (from qrp73's fork, in `power_squelch.h`).
 
 ## Possibly interesting, but not as-is
 
@@ -71,10 +60,10 @@ RDS / stereo multiplex spectrum display; +482 lines in
 the radio module. Nice for FM broadcast DX, off-axis for our fork's HF direction.
 
 ### Radio-menu ImGui stack-underflow crash fix (their #27)
-The RAII `DisabledScope` idea is sound and the underlying
-begin/endDisabled-imbalance crash may be real, but their patch drags in tooltips
-and the PrecisionSlider widget. If we ever see that crash, fix it ourselves in ten
-lines.
+The crash is the begin/endDisabled imbalance of upstream #1437, fixed here by
+reading each guard once per frame (`doc/design/threading.md`). Their RAII
+`DisabledScope` idea is still worth having; the patch itself drags in tooltips
+and the PrecisionSlider widget.
 
 ## Skip
 

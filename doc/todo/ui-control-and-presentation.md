@@ -3,8 +3,8 @@
 Date: 2026-08-15
 
 Status: proposal, not built. P0 is done (see below). The concrete first steps
-toward it are in [threading-review.md](../todo/threading-review.md) §4.1; the
-rules in force today are in [threading.md](threading.md).
+toward it are in [threading-review.md](threading-review.md) §4.1; the
+rules in force today are in [threading.md](../design/threading.md).
 
 ## Summary
 
@@ -59,7 +59,7 @@ is a direct candidate for the reported mismatch.
 Radio mode changes, source start/stop, and frequency tuning contain other real
 cross-thread races. The issue does not prove which one triggered every observed
 failure, and the architecture must not depend on that attribution. The current
-threading rules are in [threading.md](threading.md).
+threading rules are in [threading.md](../design/threading.md).
 
 That bug note remains valuable as an investigation and as a reference
 implementation for a compatibility queue. This document deliberately does not
@@ -195,7 +195,7 @@ transaction still captures the owner's latest live radio state when it
 executes; it must not accidentally save the older popup snapshot.
 
 Configuration access follows
-[`config-access.md`](config-access.md): copy values during a short read access,
+[`config-access.md`](../design/config-access.md): copy values during a short read access,
 release the access before invoking external code, and perform a short edit for
 the committed configuration change. A controller must define the recovery
 policy when an external effect fails; a configuration mutex cannot turn a

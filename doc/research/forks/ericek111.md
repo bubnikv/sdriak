@@ -43,12 +43,9 @@ None of these features exist in our tree yet (verified: no
 | Feature | Commit(s) | Notes |
 |---|---|---|
 | **RTL-TCP *server* module** | `cbfe96c1` (+fixes) | Inverse of the rtl_tcp *source*: SDR++ serves its IQ to rtl_tcp clients (gqrx, dump1090, sdrangel). New self-contained module (`misc_modules/rtltcp_server`, ~258 lines). Niche but isolated. Commit trail ("finally fixed?", cross-platform include churn) suggests it was fiddly — vet stability. |
-| **mirisdr_source** | `c8918844`, `8b89faf9` | New source for MiriSDR/MSi2500 (~588 lines) with LNA/mixer gain checkboxes; adds an Android backend hook. Only useful with that hardware — skip unless needed. |
 
 ## Worth porting but higher effort (waterfall conflicts — reimplement)
 
-- **Auto-range button for FFT min/max** (`c05c174f`, `db2add49`) — **DONE**, see
-  below.
 - **Autotune / right-click snap to strongest signal** (`59304cab`, `d2966f3a`) —
   RMB near a peak tunes the VFO to it, via a two-scale peak search (10 % then
   2 % of BW). Clean, self-contained (~50 lines). Good candidate to reimplement.
@@ -75,19 +72,11 @@ None of these features exist in our tree yet (verified: no
 
 ---
 
-## Status / done
+## Done here
 
-- **Auto-range button** — ported in commit `082e73e3`
-  (*waterfall: add auto-range button for FFT min/max*).
-  - Our tree already had upstream's `autoRange()` but it was **dead code** —
-    declared, defined, never called, and structurally broken for a button (it
-    set the waterfall's private `fftMin`/`fftMax`, which `main_window` clobbers
-    every frame via `setFFTMin/setFFTMax`).
-  - Replaced it with `getAutorangeValues(float&, float&)` that returns values to
-    `main_window`'s own `fftMin`/`fftMax`, scans the **middle 60 %** of the FFT
-    (skips band edges / roll-off / DC spike), uses ±10 dB margins, and **persists
-    to config** (ericek111's original did not).
-  - Button sized `20×20` to fit under our Min/Max sliders (vs. their `50×50`).
+- **Auto-range button** (`082e73e3`, later extended to a latching continuous
+  mode): reimplemented on our waterfall, persisted to config.
+- **MiriSDR:** we have our own `mirisdr_source`.
 
 ## Recommended next (in ROI order)
 

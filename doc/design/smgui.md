@@ -248,5 +248,5 @@ ctest --output-on-failure -R '^sdriak_server_session_tests$'
 
 The [typed-controls migration TODO](../todo/smgui-typed-controls.md) tracks
 receiver checks, Android keyboard behavior, and candidates for stable IDs.
-The [UI architecture proposal](ui-control-and-presentation.md) covers the
+The [UI architecture proposal](../todo/ui-control-and-presentation.md) covers the
 broader application control and presentation layers.

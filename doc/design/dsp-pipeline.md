@@ -63,8 +63,8 @@ source stream to `server::setInput()` (compressor, handler sink, network), and
 * **The waterfall is computed locally from the IQ** unless the source
   supplies the server's spectrum. Without one, a network source cannot show
   a wider spectrum than the IQ its link carries: 12 kHz for KiwiSDR.
-  `kiwisdr_source`, `spyserver_source` (VFO+FFT mode) and `ubersdr_source`
-  supply one (§10).
+  `kiwisdr_source`, `spyserver_source` (VFO+FFT mode), `ubersdr_source` and
+  `openwebrx_source` supply one ([network-spectrum.md](network-spectrum.md)).
 
 ---
 
@@ -229,7 +229,7 @@ That is usually one thread; network sources can have more.
   place where a local clock paces the IQ stream.
 * **Network sources deliver one IQ stream** at the rate they report to
   `core::setInputSampleRate()`. The FFT branch (§2.2) computes the waterfall
-  from that stream, unless the source registers a `SpectrumProvider` (§10).
+  from that stream, unless the source registers a `SpectrumProvider` ([network-spectrum.md](network-spectrum.md)).
   `ubersdr_source` can also feed single VFOs from secondary streams of their
   own.
 * **`file_source` has no pacing.** Its worker reads `sampleRate / 200` blocks
@@ -344,9 +344,15 @@ stalls all the others and pushes back upstream.
 `updateFFTPath()` briefly stops `fftSink` and starts the next frame from
 scratch. It does not touch the VFOs.
 
-The waterfall's span (`WaterFall::setBandwidth()`) is always the effective
-input rate: `core::setInputSampleRate()` sets it and resets the zoom. No
-path lets a source supply the spectrum or a span wider than its IQ (§10).
+A network source can supply the waterfall instead (KiwiSDR, UberSDR,
+SpyServer, OpenWebRX+). `fftIn` is then unbound from the splitter, so the FFT
+branch receives nothing and costs nothing, and the IQ may carry only a narrow
+window of the display. See [network-spectrum.md](network-spectrum.md).
+
+The waterfall's span (`WaterFall::setBandwidth()`) is the effective input
+rate: `core::setInputSampleRate()` sets it and resets the zoom. A source with a
+spectrum provider sets a wider span with `core::setDisplaySpan()`
+([network-spectrum.md](network-spectrum.md)).
 
 **5. `RxVFO` (`core/src/dsp/channel/rx_vfo.h`): 1 thread per VFO.**
 
@@ -675,9 +681,8 @@ period.
 ### 3.1 CW, with every block that can be in the path
 
 The same RTL-SDR at 2.4 MS/s, with the radio in CW: 3 kS/s IF, 500 Hz
-bandwidth, 700 Hz tone. Every optional block that can apply to CW is drawn
-with a dashed border. Where Baseband NR changes a packet size, the label gives
-the figure without it, then the figure with it in parentheses.
+bandwidth, 700 Hz tone. Every optional block that can apply to CW is listed
+in italics below.
 
 Selecting CW makes `RadioModule::selectDemod()` switch off every block that
 `demod::CW` does not allow. That covers `nb`, `powerSquelch` and `fmnr` in the
@@ -686,68 +691,24 @@ appears below. The radio interface's `SET_SQUELCH_MODE` and `SET_HIGHPASS`
 handlers do not check those flags, but nothing in the tree sends either
 command.
 
-```mermaid
-flowchart TB
-    DRV[["rtl_sdr worker<br/>librtlsdr async callback<br/>1 thread · stream 16 MB<br/>+ USB 15 × 11.5 KB"]]
+The path is the one drawn in §3 with these differences:
 
-    subgraph FE["IQFrontEnd ≈ 370 MB, + 16 MB with Baseband NR"]
-        direction TB
-        INBUF["inBuf: SampleFrameBuffer<br/>32-slot ring, bypass only with file_source<br/>2 threads · ring 256 MB + out 16 MB"]
-        DECIM["decim: PowerDecimatorBlock<br/>source menu Decimation 2x..64x<br/>1 thread when on · out 16 MB<br/>+ stage delay lines"]
-        DCB["dcBlock: DCBlocker<br/>IQ Correction<br/>1 thread when on · out 16 MB"]
-        CONJ["conjugate<br/>Invert IQ<br/>1 thread when on · out 16 MB"]
-        IFNR["IFNRLogMMSE: Baseband NR<br/>noise_reduction_logmmse<br/>20 ms frames, 10 ms hops<br/>1 thread when on · out 16 MB<br/>+ frame-sized LogMMSE arrays"]
-        SPLIT["split: Splitter<br/>serial fan-out, fftIn first<br/>1 thread · owns no buffer"]
-        FFT["fftSink: FFTSink<br/>frames + window + FFTW, waterfall buf_mtx<br/>1 thread · fftIn 16 MB + 1.25 MB"]
-        OVFO["other VFOs<br/>other radio / decoder instances<br/>1 thread + 32 MB each, plus their chains"]
-        REC["recorder: baseband<br/>Handler, writes to disk<br/>1 thread · bound stream 16 MB"]
-        IQX["iq_exporter<br/>bound stream 16 MB<br/>network worker + up to 256 KiB of queued IQ per peer"]
-        VFO["RxVFO<br/>xlator, power-of-two pre-decimator,<br/>polyphase → 3 kS/s (12.7 ms),<br/>FIR 500 Hz, 456 taps (76 ms)<br/>1 thread · in 16 MB + out 16 MB<br/>+ resampler and FIR delay lines"]
-    end
+| block | where | threads · memory | effect on packets |
+|---|---|---|---|
+| `RxVFO` | front end | 1 · in 16 MB + out 16 MB + delay lines | power-of-two pre-decimator, polyphase to 3 kS/s (12.7 ms), FIR 500 Hz with 456 taps (76 ms); 7–8 complex per packet |
+| `demod::CW` | radio | 1 · out 16 MB + AGC scratch 4 MB | xlator +700 Hz, ComplexToReal, AGC, MonoToStereo; 7–8 stereo |
+| `afChain.resamp` | radio | 1 · out 16 MB + 14 MB | 3 k → 48 k (12.7 ms); 117–118 stereo |
+| `ifChain` | radio | 0 (empty for CW) · `nb`, `powerSquelch`, `fmnr` still allocated, 56 MB | same stream |
+| not allowed in CW | radio | 0 · `ctcss` 16 + 17.5, `hpf` 16 + 8, `deemp` 16, `dummyAudioStream` 16 = 89.5 MB | — |
+| *`decim`* | front end, Decimation 2x..64x | 1 when on · out 16 MB + stage delay lines | 5 888 / N complex |
+| *`dcBlock`*, *`conjugate`* | front end, IQ Correction, Invert IQ | 1 each when on · out 16 MB each | unchanged |
+| *Baseband NR* (`IFNRLogMMSE`) | front end, last in `preproc` | 1 when on · out 16 MB + frame arrays | 0, or 24 000 per 10 ms hop; 0 for 280 ms after a reset; the VFO then emits 0 or 30 and the resampler 0 or 480 |
+| *Audio NR2* (`AFNR_OMLSA_MCRA`) | radio, last in `afChain` | 1 when on · out 16 MB + ~40 KB | 0, or ~4 608 stereo every 96 ms |
+| *other VFOs*, *baseband recorder*, *iq_exporter* | splitter outputs | 1 each · bound stream 16 MB each (+32 MB per VFO; iq_exporter up to 256 KiB queued IQ per peer) | same as the VFO's input |
+| *audio recorder* | stream splitter output | 1 · bound stream 16 MB | same as `volumeInput` |
 
-    subgraph RADIO["radio module (CW) ≈ 196 MB, + 16 MB with Audio NR2"]
-        direction TB
-        IFC["ifChain<br/>empty for CW: no hop<br/>0 threads · nb, powerSquelch, fmnr<br/>still allocated: 56 MB"]
-        DEM["demod::CW<br/>xlator +700 Hz, ComplexToReal,<br/>AGC, MonoToStereo<br/>1 thread · out 16 MB + AGC scratch 4 MB"]
-        RES["afChain.resamp<br/>3 k → 48 k (12.7 ms)<br/>1 thread · out 16 MB + 14 MB"]
-        AFNR["AFNR_OMLSA_MCRA: Audio NR2<br/>noise_reduction_logmmse<br/>4 608-sample blocks (96 ms)<br/>1 thread when on · out 16 MB<br/>+ block vectors (~40 KB)"]
-        IDLE["not allowed in CW, still allocated<br/>ctcss 16 + 17.5, hpf 16 + 8,<br/>deemp 16, dummyAudioStream 16<br/>0 threads · 89.5 MB"]
-    end
+Italic rows are optional.
 
-    subgraph SINK["SinkManager::Stream + audio_sink ≈ 64 MB"]
-        direction TB
-        SSPL["Stream.splitter<br/>1 thread · volumeInput 16 MB"]
-        VOL["volumeAjust<br/>1 thread · out 16 MB"]
-        PACK["stereoPacker<br/>1 thread · out 16 MB<br/>+ unused mono pair 16 MB"]
-        CB[["RtAudio callback<br/>blocking read; ALSA: read_for + silence<br/>1 driver thread · device buffer"]]
-        AREC["recorder: audio<br/>1 thread · bound stream 16 MB"]
-    end
-
-    DRV -- "5 888 complex · 2.45 ms · 408 /s" --> INBUF
-    INBUF -- "5 888 complex" --> DECIM
-    DECIM -- "5 888 / N complex" --> DCB
-    DCB -- "same" --> CONJ
-    CONJ -- "same" --> IFNR
-    IFNR -- "5 888 complex<br/>(0, or 24 000 per 10 ms hop;<br/>0 for 280 ms after a reset)" --> SPLIT
-    SPLIT -- "fftIn: as above<br/>(65 536 windowed · 20 FFT/s)" --> FFT
-    SPLIT -. "as above" .-> OVFO
-    SPLIT -. "as above" .-> REC
-    SPLIT -. "as above" .-> IQX
-    SPLIT -- "as above" --> VFO
-    VFO -- "7–8 complex @ 3 kS/s<br/>(0 or 30)" --> IFC
-    IFC -- "same stream" --> DEM
-    DEM -- "7–8 stereo @ 3 kS/s<br/>(0 or 30)" --> RES
-    RES -- "117–118 stereo @ 48 kS/s<br/>(0 or 480)" --> AFNR
-    AFNR -- "0, or ~4 608 stereo<br/>every 96 ms" --> SSPL
-    SSPL -- "volumeInput: as above" --> VOL
-    SSPL -. "as above" .-> AREC
-    VOL -- "sinkOut: as above" --> PACK
-    PACK -- "800 stereo · 16.7 ms · 60 /s" --> CB
-    AFNR ~~~ IDLE
-
-    classDef opt stroke-dasharray: 4 3
-    class DECIM,DCB,CONJ,IFNR,OVFO,REC,IQX,IFC,AFNR,AREC,IDLE opt
-```
 
 **Threads and memory.** With no optional block on, CW runs **12 threads**
 (the WFM count of §4.1, without the 2-thread RDS branch and `deemp`) and
@@ -816,6 +777,9 @@ autosave thread (`core/src/config.cpp`), which serves every `ConfigManager`;
 and module-specific helpers such as the rigctl server and network clients.
 
 ### 4.2 Synchronisation
+
+Who may touch what, the UI dispatcher and the rules for control writes to
+running blocks are in [threading.md](threading.md).
 
 * **Data flow** uses only the stream mutex/CV pairs. There is no scheduler,
   no thread pool, and no lock-free queue on the desktop path.
@@ -1106,7 +1070,9 @@ Ordered by payoff for the effort.
   `af_nr.h`, `logmmse.h`, `omlsa_mcra/Datablock_Read.cpp`)
 * `source_modules/audio_source`, `file_source`, `kiwisdr_source`,
   `sdriak_server_source`
-* §10: `source_modules/spyserver_source/src/spyserver_protocol.h`,
+* Server-side spectrum: `core/src/signal_path/spectrum_provider.h`,
+  `spectrum_frame.h`, `server_zoom.h`,
+  `source_modules/spyserver_source/src/spyserver_protocol.h`,
   `core/src/utils/proto/kiwisdr.{h,cpp}`, `core/src/server_protocol.h`,
   `source_modules/hermes_source/src/hermes.h`, `core/src/gui/tuner.cpp`
 
@@ -1139,9 +1105,3 @@ Items 1, 2 and 4 cost almost nothing and would confirm or refute §6.4
 directly.
 
 ---
-
-## 10. Server-side spectrum for network sources
-
-KiwiSDR, UberSDR, SpyServer and OpenWebRX+ can replace the local FFT with the
-receiver's own waterfall and carry only a narrow IQ window. The design is in
-[network-spectrum.md](network-spectrum.md).

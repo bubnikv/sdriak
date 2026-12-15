@@ -86,7 +86,7 @@ per packet, and a `TempStop` restart site.
 Every piece of state is changed by one thread. Others read a published
 immutable copy and send changes as messages. Nobody waits. This is the
 concrete first step of the broader
-[ui-control-and-presentation.md](../design/ui-control-and-presentation.md).
+[ui-control-and-presentation.md](ui-control-and-presentation.md).
 
 | Direction | Channel |
 |---|---|

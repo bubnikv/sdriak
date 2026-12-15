@@ -3,7 +3,7 @@
 How work crosses threads in SDRIAK today. Proposals for changing it, and the
 open issues, are in [threading-review.md](../todo/threading-review.md); the
 longer-term control architecture is proposed in
-[ui-control-and-presentation.md](ui-control-and-presentation.md). The DSP
+[ui-control-and-presentation.md](../todo/ui-control-and-presentation.md). The DSP
 threads and their hand-offs are in [dsp-pipeline.md](dsp-pipeline.md).
 
 ## 1. Rules

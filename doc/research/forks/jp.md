@@ -11,7 +11,8 @@ Two detailed windows:
 
 - [`82c7b9c8...9e56994b`](https://github.com/jprincl/SDRPlusPlus-jp/compare/82c7b9c855f6ab2eca1d84a1acafb8154af5078d...9e56994b58f0fd3518c3aca26fa3ef5f4310cfc2)
   (to 2026-08-04): AGC ceiling, FT8/FT4/WSPR, SpyServer VFO+FFT, Android
-  background playback, RS41 fix — sections 1–5 below.
+  background playback, RS41 fix — sections 1–5 below; the RS41 fix and the
+  SpyServer work are taken.
 - [`9e56994b...c48ba994`](https://github.com/jprincl/SDRPlusPlus-jp/compare/9e56994b58f0fd3518c3aca26fa3ef5f4310cfc2...c48ba994)
   (2026-08-05 → 2026-11-04): WEFAX, SSTV and RTTY decoders, the Frequency
   Info (EiBi/Aoki) module, Android GL texture workaround, Linux window identity
@@ -108,7 +109,7 @@ measurements, not from this fork:
 | RTTY decoder | **Candidate; evaluate against F4JTV** | Small (≈850 lines), properly locked modem; no test vectors. |
 | SSTV (analog) decoder | **Watch** | We have only KG-STV; same unsynchronised GUI/DSP settings and DSP-thread rendering pattern as WEFAX. |
 | WEFAX decoder | **Watch; do not port yet** | Now released, but the threading, memory and DSP-thread rendering issues are unchanged. |
-| SpyServer VFO+FFT (server-side waterfall) | **Wanted; port through a general core design** | The fork's only server-side waterfall. Its core hooks support one VFO only and couple the network thread to the UI; see `dsp-pipeline.md` §10. |
+| SpyServer VFO+FFT (server-side waterfall) | **Taken 2026-11** in our own form | Session order, span rules and gain servo; the core design is ours (§4). |
 | SDR# bookmark converter | **Worth taking** | Self-contained Python 3 interoperability tool; add fixtures before adopting. |
 | Android bookmark import/export | **Reimplement the file access** | Export scopes are useful; “All files access” is the wrong picker. |
 | Android background playback | **Take the requirement, not this patch** | Ignoring `APP_CMD_PAUSE` is not durable background playback. |
@@ -120,24 +121,11 @@ measurements, not from this fork:
 
 ## Ported
 
-### 1. RS41 serial-field over-read — **ported 2026-08-05**
-
-Commit [`6d884b0c`](https://github.com/jprincl/SDRPlusPlus-jp/commit/6d884b0c860476d9c61899308ac95d7d31019554)
-fixes `sondedump`'s:
-
-```c
-strncpy(dst->serial, status->serial, sizeof(dst->serial)-1);
-```
-
-`status->serial` is an eight-byte packed RS41 field without a terminator, while
-the destination is 32 bytes. Asking `strncpy` for 31 bytes reads beyond the
-source object; Android's `_FORTIFY_SOURCE` detects that and aborts in
-`rs41_decode`. The fork copies `sizeof(status->serial)` and relies on the
-existing `dst->serial[8] = 0` immediately afterwards.
-
-Our `deps/+sondedump/sondedump.cmake` pins the same revision (`52865556`) and
-carries the fix as a dependency patch (`7d573ccc`), using `memcpy` for the
-fixed-width source field.
+- **RS41 serial-field over-read** (jp `6d884b0c`): `sondedump` read past the
+  eight-byte packed serial field, which Android's `_FORTIFY_SOURCE` aborts on.
+  Carried as a dependency patch in `deps/+sondedump/` (`memcpy` of the fixed
+  field).
+- **SpyServer VFO+FFT** (§4).
 
 ## Worth porting, with adaptation
 
@@ -198,7 +186,7 @@ Do not cherry-pick it unchanged:
    build. The module defines `_GNU_SOURCE`; its comments claim cross-platform
    support, but there is no module-specific CI or Windows/Android decoder test.
 
-### 4. SpyServer VFO+FFT — coherent but specialised
+### 4. SpyServer VFO+FFT — taken in our own form
 
 The initial source module predates the first window. The work in that window
 turns it from a proof of concept into a much more serious remote-Airspy source:
@@ -216,137 +204,31 @@ turns it from a proof of concept into a much more serious remote-Airspy source:
 - remembers recent servers and handles old per-device configs defensively.
 
 No SpyServer changes in the second window. It is the only server-side
-waterfall in the fork: no other jp source uses the external-FFT path, on any
-branch or tag. We want server-side spectrum for our network sources
-generally (KiwiSDR W/F first, then SpyServer, then our own server). The
-integration and its weaknesses follow; our own design, built since, is in
-[network-spectrum.md](../../design/network-spectrum.md).
-Take the SpyServer part as a VFO+FFT mode of our `spyserver_source` (keeping
-our hardened client), with jp's session order, span rules and gain servo,
-rather than as a second module, and test the gain commits together with it,
-not one by one.
+waterfall in the fork.
 
-Before that, replace the fork's core shortcut. It treats the generic
-`IQFrontEnd::externalFFTMode` flag as “the source owns the VFO DSP offset” and
-therefore suppresses normal `VFOManager` offset propagation for *every* future
-external-FFT source. Model that as an explicit source capability instead. Also
-test a matrix of USB/LSB/AM, normal/inverted IQ, positive/negative converter
-offset, center/edge VFO, and capped/uncapped IQ bandwidth. The servo constants
-and HF+ baseline are empirical and should remain per-device policy, not generic
-core behavior.
+**Taken, 2026-11.** Built as the VFO+FFT mode of our `spyserver_source`,
+not as a second module, with jp's session order (streaming mode before the
+gains), span rules and digital-gain servo; both are credited in the source.
+The core design is ours ([network-spectrum.md](../../design/network-spectrum.md))
+and avoids the fork's weak points:
 
-#### jp's SpyServer VFO+FFT source
-
-`spyserver_vfo_source` is a separate module from `spyserver_source`, with
-its own copy of the protocol header and client. It runs the server in
-`SPYSERVER_STREAM_MODE_FFT_IQ`: a narrow IQ channel for demodulation and an
-independently tuned and decimated FFT stream for the waterfall.
-
-**Session setup, in this order** (`start()`):
-
-1. IQ: `IQ_FORMAT`, `IQ_DECIMATION`, `IQ_FREQUENCY`.
-2. FFT: `FFT_FORMAT` = UInt8, `FFT_DB_OFFSET`, `FFT_DB_RANGE`,
-   `FFT_DISPLAY_PIXELS` = 2 048, `FFT_FREQUENCY`, `FFT_DECIMATION`.
-3. `STREAMING_MODE` = FFT_IQ, and only then `GAIN` and `IQ_DIGITAL_GAIN`.
-   jp found that a digital gain sent before the mode change over-drives
-   the IQ; the comment's explanation is that the server re-stages gain when
-   the mode changes.
-4. `STREAMING_ENABLED`.
-
-**Spans.** IQ stages start at `MinimumIQDecimation`, which is how the server
-enforces its `maximum_bandwidth` cap. FFT stages start at 0, because that cap
-limits only the IQ width. The displayed FFT span is taken as
-`MaximumBandwidth / 2^stage`, the alias-free width (0.8 × the sample rate on
-an R2, 0.859 on an HF+). The combo box labels it as
-`MaximumSampleRate / 2^stage`. Both the cap reading and the span rule were
-found by experiment, because the server is closed source.
-
-**Core hooks** (five, all small):
-
-| hook | what it does |
-|------|--------------|
-| `IQFrontEnd::setExternalFFTMode(bool)` | the FFT handler returns at once, so the local FFT of the narrow IQ is skipped (the IQ still flows through the FFT branch) |
-| `IQFrontEnd::pushExternalFFT(data, count)` | takes the waterfall buffer (`buf_mtx`), resamples `count` bins to the local FFT size by nearest neighbour, then `pushFFT()` |
-| `core::setDisplayBandwidth(bw)` | after `setInputSampleRate(iqRate)`, widens the waterfall to the FFT span and resets the zoom |
-| `VFOManager::setDspOffset()` / `getCenterOffset()` | sets the `RxVFO` mixer apart from the waterfall VFO's offset; `updateFromWaterfall()` stops pushing `centerOffset` to the DSP whenever external mode is on |
-| `SourceHandler::supportsPostDecimation` | hides the Source menu's decimation control, which would collapse the widened span by calling `setInputSampleRate()` again |
-
-**Tuning.** There are two frequencies:
-
-* **FFT centre.** `tune()` records the hardware-domain centre in
-  `pendingFftFreq`. The poll thread below sends it as `FFT_FREQUENCY` whenever
-  it differs from the last value sent.
-* **IQ centre.** A poll thread runs every 40 ms. It reads the offset of
-  `gui::waterfall.selectedVFO` and computes the wanted IQ centre, centre ±
-  offset (the sign flips with Invert IQ). It clamps that to
-  ±(`MaximumSampleRate` − IQ rate)/2 around the centre and sends
-  `IQ_FREQUENCY`, at most 8 times a second.
-* **Local mixer.** The same thread sets the mixer to the remainder,
-  `getCenterOffset() + (centre − sentIq)`. That is ±bw/2 for SSB and 0 for
-  symmetric modes when the server reaches the wanted frequency. When it
-  cannot, the remainder covers the shortfall.
-* **Result.** Normal tuning behaves like SDR#: the FFT stays put and the IQ
-  follows the VFO. Center tuning moves both together.
-
-**Data path.**
-
-* **Spectrum.** UInt8 bins become dB as `offset − range·(1 − b/255)`, where
-  `offset` and `range` are the values the client requested. The server does
-  not document this mapping; it was reconstructed. Measured, the offset's
-  sign is the other way round ([spyserver-streams.md](../spyserver-streams.md) §2.3). DINT4 FFT frames are
-  ignored. Invert IQ reverses the bin order.
-* **Waterfall timing.** The waterfall gets one line per server frame. The
-  Display menu's FFT rate and window have no effect, and its FFT size only
-  sets the bin count the server bins are resampled to.
-* **Thread.** `pushExternalFFT()` runs on the client's network read thread,
-  which also decodes the IQ and calls `iqStream.swap()`.
-
-The same module also adds a raw-IQ peak/rail meter and an automatic
-digital-gain servo (fast attack, slow release, rail-fraction step on hard
-clip, ceiling from the per-device formula), described above.
-
-#### Weaknesses of jp's version
-
-1. **One VFO.** Only the selected VFO steers the IQ window and gets a
-   remainder offset. In external mode `updateFromWaterfall()` no longer
-   updates any VFO's DSP offset. So a second radio, or a decoder's helper
-   VFO, keeps a stale mixer offset, and its passband may lie outside the
-   narrow IQ altogether: wrong audio or silence, with nothing in the UI to
-   say so. Wideband consumers on `split` (baseband recorder, `iq_exporter`,
-   the CW skimmer, the scanner) get only the narrow IQ.
-2. **The flag means two things.** "External FFT" also means "the source owns
-   the DSP offset", so any future external-spectrum source inherits the
-   VFO-offset suppression.
-3. **The network thread waits on the UI.** `pushExternalFFT()` takes
-   `buf_mtx` on the thread that also receives IQ. A long UI critical section
-   stalls IQ reception. Going the other way, back-pressure on
-   `iqStream.swap()` delays spectrum lines. This is the coupling of §2.2,
-   moved into the network client.
-4. **Threads race.** The poll thread reads `gui::waterfall.selectedVFO` (a
-   `std::string`) and the `VFOManager` map, which the UI thread mutates, with
-   no lock.
-5. **A transient on each retune.** The remainder is computed from the IQ
-   centre the thread wants to send (`sentIq`), even when the rate limiter
-   holds the send back. It also takes effect at once, while samples at the
-   old centre are still in flight. Each retune is therefore mistuned for up
-   to 125 ms plus one round trip. FFT frames carry no centre frequency
-   either, so the first lines after a retune are drawn at the new centre.
-   `CLIENT_SYNC` reports `IQCenterFrequency` and `FFTCenterFrequency`;
-   whether the server sends it on every change is untested.
-6. **Wasted copying.** The 2 048 server bins are upsampled to the local FFT
-   size, 65 536 by default, then zoomed back down to pixels.
-7. **Zoom is not passed to the server.** The span is a menu combo. Waterfall
-   zoom just magnifies the 2 048 bins instead of asking for a narrower
-   `FFT_DECIMATION`.
-8. **The span depends on call order.** A later `setInputSampleRate()` from
-   any path collapses the span to the IQ rate. Re-selecting the source and
-   `setDecimation()` are patched by ordering and by hiding the control.
-9. **Levels don't match.** Server dB has no relation to our dBFS
-   normalisation (§2.2), so the waterfall's min/max and the VFO SNR readout
-   change meaning when the source is switched.
-10. **No body-size check.** The forked client reads `BodySize` straight off
-    the wire into a 1 MB buffer. Our `spyserver_client.cpp` checks this
-    bound; jp's copy does not.
+- its `IQFrontEnd::externalFFTMode` flag meant both "the source supplies the
+  FFT" and "the source owns the VFO DSP offset"; ours has an explicit
+  `SpectrumProvider` and a separate IQ window in `VFOManager`;
+- only the selected VFO steered its IQ window; ours marks and mutes every
+  VFO outside the window;
+- its network thread waited on the UI in `pushExternalFFT()`, and its poll
+  thread read GUI state; ours pushes frames to a non-blocking queue and does
+  GUI work in the UI tick;
+- it retuned without a stream-position marker, so each retune left a
+  transient; ours commits the window at the sample where it takes effect;
+- it upsampled the 2 048 server bins to the local FFT size, took the span
+  from a menu combo instead of server zoom, depended on call order for the
+  span, and shared waterfall levels with local dBFS; ours resamples to the
+  provider's bin count, steps server zoom, sets the span from the server and
+  keeps levels per provider;
+- its forked client did not check `BodySize`; ours rejects oversized
+  messages.
 
 ### 6. Linux window identity and AppImage packaging — port both
 
@@ -593,6 +475,3 @@ jprincl's other public repositories, none of which carries SDR++ code:
    rather than through jp: FT8/FT4/WSPR first (known-slot tests, shared-state
    and provenance fixes), RTTY second; SSTV and WEFAX only after a
    worker/snapshot rewrite.
-6. Server-side spectrum for network sources, built on the core design in
-   `dsp-pipeline.md` §10.5: KiwiSDR W/F first, then SpyServer VFO+FFT
-   (jp's series) as a mode of `spyserver_source`.

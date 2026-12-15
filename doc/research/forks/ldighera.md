@@ -253,25 +253,15 @@ Larry's replies carry an unmistakable LLM signature, with both edges visible:
   and we carry those plus our own 47 lines. Worth re-reading their strictness rules if RDS
   ever misbehaves again; not worth merging.
 
-## Worth taking — real bugs we still have
+## Bugs it found that are fixed here
 
-### 1. Rational resampler upsampling UB — 3 lines
-`core/src/dsp/multirate/rational_resampler.h:122`. When `_inSamplerate < _outSamplerate`,
-`floor(log2(ratio))` is negative and `1 << predecPower` is undefined behaviour. Their fix
-clamps `predecRatio` to 1 when `predecPower <= 0`. **We still have this bug verbatim.**
-Smallest, highest-confidence win in the whole fork.
-
-### 2. SNR meter NaN freeze
-`core/src/gui/widgets/waterfall.cpp:715` — `avg /= (double)(avgCount)` with no guard. When
-the VFO is wide enough or close enough to an FFT edge that no bins fall in the noise
-window, `avgCount == 0`, `avg` becomes NaN and the meter freezes permanently. **We still
-have this.** Their fix falls back to a guard-banded side-bin estimate around the passband;
-even a plain `avgCount > 0` guard would fix the freeze.
-
-### 3. `WaterFall::selectFirstVFO()`
-Ours picks the first VFO in the map regardless of `inputEnabled`, and sets
-`selectedVFOChanged = true` even when clearing an already-empty selection. Their version
-skips disabled VFOs and only signals on an actual change. ~5 lines. **We still have this.**
+- **Rational resampler upsampling UB** (`1 << predecPower` with a negative
+  power): the pre-decimator is now planned only when the input rate is above
+  the output rate.
+- **SNR meter NaN freeze:** `calculateVFOSignalInfo()` returns no reading when
+  no noise bins fall in the window.
+- **`WaterFall::selectFirstVFO()`** signals only on an actual change. Still
+  open from their version: skipping VFOs with input disabled.
 
 ## Worth taking — features that fit our direction
 
