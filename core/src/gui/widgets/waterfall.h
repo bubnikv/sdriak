@@ -297,7 +297,9 @@ namespace ImGui {
         int vfoRef = REF_CENTER;
 
         // Absolute values
-        double centerFreq;
+        // Written on the UI thread only. Atomic because getCenterFrequency()
+        // is also read off it (rigctl's network thread).
+        std::atomic<double> centerFreq{0.0};
         double wholeBandwidth;
 
         // Ranges

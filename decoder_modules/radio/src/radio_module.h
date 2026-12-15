@@ -128,7 +128,7 @@ public:
         sigpath::sinkManager.registerStream(name, &stream);
 
         // Select the demodulator
-        selectDemodByID((DemodID)selectedDemodID);
+        selectDemodByID((DemodID)selectedDemodID.load());
 
         // Start IF chain
         ifChain.start();
@@ -166,7 +166,7 @@ public:
         }
         ifChain.setInput(vfo->output, [=](dsp::stream<dsp::complex_t>* out){ ifChainOutputChangeHandler(out, this); });
         ifChain.start();
-        selectDemodByID((DemodID)selectedDemodID);
+        selectDemodByID((DemodID)selectedDemodID.load());
         afChain.start();
     }
 
@@ -231,7 +231,7 @@ private:
             for (DemodID id : modeIDs) { l.push_back(radioModeName(id)); }
             return l;
         }();
-        auto modeIt = std::find(modeIDs.begin(), modeIDs.end(), (DemodID)_this->selectedDemodID);
+        auto modeIt = std::find(modeIDs.begin(), modeIDs.end(), (DemodID)_this->selectedDemodID.load());
         int modeIdx = (modeIt != modeIDs.end()) ? (int)std::distance(modeIDs.begin(), modeIt) : 0;
         if (doToggleButtonGrid("##_radio_mode_" + _this->name, modeIdx, modeLabels)) {
             _this->selectDemodByID(modeIDs[modeIdx]);
@@ -453,6 +453,7 @@ private:
             delete selectedDemod;
         }
         selectedDemod = demod;
+        demodSelected = true;
 
         // Give the demodulator the most recent audio SR
         selectedDemod->AFSampRateChanged(audioSampleRate);
@@ -782,6 +783,14 @@ private:
     static void moduleInterfaceHandler(int code, void* in, void* out, void* ctx) {
         RadioModule* _this = (RadioModule*)ctx;
 
+        // Any thread: rigctl asks on its network thread. Answered from the
+        // atomics alone, without touching selectedDemod, which the UI thread
+        // replaces. Leaves the output untouched until a demodulator exists.
+        if (code == RADIO_IFACE_CMD_GET_MODE) {
+            if (out && _this->demodSelected) { *(int*)out = _this->selectedDemodID; }
+            return;
+        }
+
         // AF chain injection commands don't require a selected demodulator.
         // Introduced in SDRPPBrown for baseband noise suppression.
         if (in) {
@@ -805,11 +814,7 @@ private:
         if (!_this->selectedDemod) { return; }
 
         // Execute commands
-        if (code == RADIO_IFACE_CMD_GET_MODE && out) {
-            int* _out = (int*)out;
-            *_out = _this->selectedDemodID;
-        }
-        else if (code == RADIO_IFACE_CMD_SET_MODE && in && _this->enabled) {
+        if (code == RADIO_IFACE_CMD_SET_MODE && in && _this->enabled) {
             int* _in = (int*)in;
             _this->selectDemodByID((DemodID)*_in);
         }
@@ -899,7 +904,9 @@ private:
     float bandwidth;
     bool bandwidthLocked;
     int snapInterval;
-    int selectedDemodID = 1;
+    // Written on the UI thread; read by GET_MODE from any thread.
+    std::atomic<int> selectedDemodID{1};
+    std::atomic<bool> demodSelected{false};
     bool postProcEnabled;
 
     int squelchModeId = 0;

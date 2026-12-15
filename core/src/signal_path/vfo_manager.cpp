@@ -142,11 +142,15 @@ void VFOManager::setOffset(std::string name, double offset) {
     vfos[name]->setOffset(offset);
 }
 
+// The read-only getters below may be called off the UI thread (rigctl's
+// network thread). deleteVFO() erases a VFO from the map under m_vfoMtx before
+// deleting it, so holding the lock keeps the VFO alive for the read. The
+// values themselves are written by the UI thread without the lock; an aligned
+// double or int read is not torn.
 double VFOManager::getOffset(std::string name) {
-    if (vfos.find(name) == vfos.end()) {
-        return 0;
-    }
-    return vfos[name]->getOffset();
+    std::lock_guard<std::mutex> lck(m_vfoMtx);
+    const auto it = vfos.find(name);
+    return (it == vfos.end()) ? 0.0 : it->second->getOffset();
 }
 
 void VFOManager::setCenterOffset(std::string name, double offset) {
@@ -192,17 +196,15 @@ bool VFOManager::getBandwidthChanged(std::string name, bool erase) {
 }
 
 double VFOManager::getBandwidth(std::string name) {
-    if (vfos.find(name) == vfos.end()) {
-        return NAN;
-    }
-    return vfos[name]->getBandwidth();
+    std::lock_guard<std::mutex> lck(m_vfoMtx);
+    const auto it = vfos.find(name);
+    return (it == vfos.end()) ? NAN : it->second->getBandwidth();
 }
 
 int VFOManager::getReference(std::string name) {
-    if (vfos.find(name) == vfos.end()) {
-        return -1;
-    }
-    return vfos[name]->getReference();
+    std::lock_guard<std::mutex> lck(m_vfoMtx);
+    const auto it = vfos.find(name);
+    return (it == vfos.end()) ? -1 : it->second->getReference();
 }
 
 void VFOManager::setColor(std::string name, ImU32 color) {
@@ -213,6 +215,7 @@ void VFOManager::setColor(std::string name, ImU32 color) {
 }
 
 bool VFOManager::vfoExists(std::string name) {
+    std::lock_guard<std::mutex> lck(m_vfoMtx);
     return (vfos.find(name) != vfos.end());
 }
 

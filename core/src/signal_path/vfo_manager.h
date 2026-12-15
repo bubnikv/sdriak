@@ -120,8 +120,9 @@ private:
     // UI thread: recompute vfo's out-of-window mark and mute.
     void updateOutOfWindow(VFO* vfo);
 
-    // Written by the UI thread only; m_vfoMtx guards it against the
-    // off-thread commit, which is its only other reader.
+    // Written by the UI thread only; m_vfoMtx guards it against its off-thread
+    // readers: the window commits and the getters getOffset(), getBandwidth(),
+    // getReference() and vfoExists().
     std::map<std::string, VFO*> vfos;
     // Map guard, and serialises DSP offset writes so a centre change and a
     // window commit cannot interleave into a stale sum.

@@ -301,7 +301,7 @@ namespace ImGui {
             // See normalTuningLocked()
             // Tune the radio while maintaining the view offset and view bandwidth.
             //FIXME respectCenterFrequencyLock is ignored on purpose.
-            centerFreq += viewDelta;
+            centerFreq = centerFreq + viewDelta;
             centerFreqMoved = true;
         } else {
             viewOffset += viewDelta;
@@ -309,7 +309,7 @@ namespace ImGui {
                 double freqOffset = (viewOffset + (viewBandwidth / 2.0)) - (wholeBandwidth / 2.0);
                 viewOffset = (wholeBandwidth / 2.0) - (viewBandwidth / 2.0);
                 if (!respectCenterFrequencyLock || !centerFrequencyLocked) {
-                    centerFreq += freqOffset;
+                    centerFreq = centerFreq + freqOffset;
                     centerFreqMoved = true;
                 }
             }
@@ -317,7 +317,7 @@ namespace ImGui {
                 double freqOffset = (viewOffset - (viewBandwidth / 2.0)) + (wholeBandwidth / 2.0);
                 viewOffset = (viewBandwidth / 2.0) - (wholeBandwidth / 2.0);
                 if (!respectCenterFrequencyLock || !centerFrequencyLocked) {
-                    centerFreq += freqOffset;
+                    centerFreq = centerFreq + freqOffset;
                     centerFreqMoved = true;
                 }
             }
