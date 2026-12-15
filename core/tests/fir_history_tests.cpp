@@ -5,6 +5,7 @@
 #include <dsp/taps/from_array.h>
 
 #include <cmath>
+#include <vector>
 
 namespace {
 
@@ -179,6 +180,44 @@ void testUnchangedOutputRateIsANoOp() {
                "unchanged output rate changed FIR history");
 }
 
+// A VFO whose output rate is above its input rate (WFM on a 12 kS/s KiwiSDR)
+// used to size its post-filter from the full input block times the expansion,
+// and to write past an output stream of the input's size. With an output
+// capacity the kernel accepts smaller chunks instead.
+void testInterpolatingKernelIsBoundedByOutputCapacity() {
+    using Resampler = dsp::multirate::RationalResampler<dsp::complex_t>;
+    const int block = 4096;
+    const int capacity = 4096;
+
+    InspectableRxVFO up;
+    up.init(12000.0, 250000.0, 150000.0, 0.0, block, capacity);
+    const int chunk = up.maxInputChunk();
+    expect(chunk > 0 && chunk < block, "interpolating kernel did not reduce its input chunk");
+    expect(Resampler::maxOutputBufferForRates(12000.0, 250000.0, chunk) <= capacity,
+           "interpolating kernel chunk overruns its output capacity");
+    expect(Resampler::maxOutputBufferForRates(12000.0, 250000.0, chunk + 1) > capacity,
+           "interpolating kernel chunk is not the largest that fits");
+    expect(up.filterCapacity() <= capacity, "interpolating kernel filter exceeds its output capacity");
+
+    std::vector<dsp::complex_t> buffer(capacity);
+    const int produced = up.process(chunk, buffer.data(), buffer.data());
+    expect(produced <= capacity, "interpolating kernel produced more than its output capacity");
+
+    InspectableRxVFO down;
+    down.init(2400000.0, 250000.0, 150000.0, 0.0, block, capacity);
+    expect(down.maxInputChunk() == block, "decimating kernel lost its full input block");
+
+    // A rate change recomputes the chunk: the same kernel moved to a
+    // low-rate input must start splitting.
+    down.setInSamplerate(12000.0);
+    expect(down.maxInputChunk() == chunk, "input rate change did not recompute the input chunk");
+    expect(down.filterCapacity() <= capacity, "input rate change grew the filter past its output capacity");
+
+    InspectableRxVFO unbounded;
+    unbounded.init(12000.0, 250000.0, 150000.0, 0.0, block);
+    expect(unbounded.maxInputChunk() == block, "a kernel without output capacity changed its input bound");
+}
+
 } // namespace
 
 int main() {
@@ -189,5 +228,6 @@ int main() {
         testOutputRateChangeClearsPostResamplerHistory();
         testBandwidthOnlyChangePreservesHistory();
         testUnchangedOutputRateIsANoOp();
+        testInterpolatingKernelIsBoundedByOutputCapacity();
     });
 }

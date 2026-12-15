@@ -219,6 +219,16 @@ an `assert` in debug builds. Everything that interpolates goes through it:
 `RationalResampler`, `RRCInterpolator` and any `RxVFO` asked for an output
 rate above its input rate, which nothing rejects.
 
+`RxVFO` now splits its input (working tree, 2026-12-15). `RxVFOKernel` takes
+the output stream's capacity and accepts at most `maxInputChunk()` samples per
+call, the largest count whose full-rate copy and resampled output both fit, and
+sizes its post-filter for that chunk. `RxVFO::run()` publishes one packet per
+chunk. Before, a WFM VFO on a 12 kS/s KiwiSDR sized that filter's delay line at
+~167 MB (about 44 MB on 32-bit Android), and an iq_exporter VFO at 20 MS/s on a
+HackRF at 2 MS/s wrote 1.31 M samples into a 1 M stream. A decimating VFO keeps
+its full block, so nothing changes there. The radio's AF resampler below is
+still unsplit.
+
 The live case is the radio's audio resampler (`radio_module.h`). At a 192 kHz
 sink:
 
