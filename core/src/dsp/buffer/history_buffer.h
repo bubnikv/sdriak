@@ -36,7 +36,7 @@ namespace dsp::buffer {
         // [RATE-SIZED] maxBlock is the largest count push() will ever be
         // given; callers derive it from their rate arithmetic. An overrun is
         // heap corruption, caught by the assert in push() in debug builds.
-        // see doc/design/buffer-size-requirements.md 2.6
+        // see doc/design/buffer-size-requirements.md §6.1
         // Allocates exactly maxBlock + history and zeroes the history.
         void init(int maxBlock, int history) {
             assert(maxBlock >= 0 && history >= 0);

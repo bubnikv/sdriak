@@ -1,4 +1,4 @@
-"""SpyServer protocol probe (doc/todo/network-sources/spyserver/0-measurements.md).
+"""SpyServer protocol probe (measurements in doc/research/spyserver-streams.md).
 
 One session per run against a public SpyServer, about a minute long:
 

@@ -36,7 +36,7 @@ namespace dsp::clock_recovery {
             pcl.init(_muGain, _omegaGain, 0.0, 0.0, 1.0, _omega, _omega * (1.0 - omegaRelLimit), _omega * (1.0 + omegaRelLimit));
             interpBank = buildInterpBank(_interpPhaseCount, _interpTapCount);
             // [RATE-SIZED] RDSDemod and POCSAGDSP pass a rate-derived maxBlock
-            // here rather than STREAM_BUFFER_SIZE. see doc/design/buffer-size-requirements.md 2.6
+            // here rather than STREAM_BUFFER_SIZE. see doc/design/buffer-size-requirements.md §6.1
             // Layout: [ history: taps-1 | input: count ]. volk_malloc does not
             // zero, and the first block convolves over the history.
             hist.init(_maxBlock, _interpTapCount - 1);

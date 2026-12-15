@@ -1,10 +1,11 @@
 # Plan: a remote-receiver browser for all networked sources
 
-Date: 2026-11-25. Status: current. Steps 1–7 implemented, not committed:
-built on Windows (bench tree), `remote_directory_tests` passes and the
-parsers read the real documents of 2026-11-25; the GUI, live probes and
-Connect are untested. Step 8 is open. Steps 10–15 (receiver quality, the
-tabular view for desktop and phone) are planned, not built.
+Date: 2026-11-25. Status: the browser is built (map, list, filters,
+search, favourites, probes and Connect for KiwiSDR, Web-888,
+sdr-list.xyz, UberSDR, SpyServer and Receiverbook, plus direct entries for
+the SDRIAK server, rtl_tcp and RFspace). The Design section describes it.
+Open: LAN discovery (step 8), receiver quality and the tabular views
+(steps 10–15), and the UI findings below.
 
 **Idea.** One browser for every networked source, grown out of the
 KiwiSDR map selector of the SDRPPBrown port:
@@ -14,7 +15,7 @@ KiwiSDR map selector of the SDRPPBrown port:
 * **one map + list UI** in core shows them all, with filters, testing and
   connecting.
 
-## Why now
+## Directories
 
 * **Six public directories serve the sources we have:**
 
@@ -34,20 +35,6 @@ KiwiSDR map selector of the SDRPPBrown port:
   `active` status is not current: of three `active` receivers tried on
   2026-11-25, one timed out and one had no backend behind
   `proxy.rx-888.com`.
-
-* **The KiwiSDR map selector was KiwiSDR-only,** while its `GeoMap` (pan,
-  zoom, hit-test, tooltips) was generic. Two users shared it:
-  `kiwisdr_source` (pick a server) and `websdr_view` (add a receiver to
-  its list).
-* **Every source with a directory exists and has a client usable from a
-  worker thread:** `KiwiSDRClient` (core, http only), `UberSDRClient`
-  (`admit()` is the blocking `POST /connection`, then IQ over wss),
-  `spyserver::connect` + `waitForDevInfo` + `canControl()`, and
-  `OpenWebRxClient` (handshake, `versionSupportsIq`). libcurl gives every
-  HTTP fetch TLS and the proxy setting.
-* **KiwiSDR TLS hosts** are still out of reach: the Kiwi client takes
-  `host:port` over plain http
-  ([kiwisdr-streams.md](../research/kiwisdr-streams.md) §7).
 
 ## Design
 
@@ -503,42 +490,10 @@ one click away.
 
 ## Steps
 
-Steps 1–7, 9 and the Web-888 provider are implemented as described; steps
-8 and 10–15 are open.
+Open steps, in order:
 
-1. **Extract, behaviour-neutral.** Move `GeoMap` and `earcut.hpp` to
-   `core/src/gui/remote/`; add the model, the directory service with its
-   cache, and a `KiwiSDRProvider` with the moved parser; build
-   `RemoteBrowser` from the map selector's markers, cluster picker and
-   panel. `kiwisdr_source` and `websdr_view` keep working, filtered to
-   KiwiSDR.
-2. **Registry and handoff.** Add `RemoteHandler`, the probe runner and the
-   Connect flow; the Source-menu entry point. Move `KiwiSDRTester` into
-   `kiwisdr_source` as its probe; register its connect.
-3. **SpyServer provider and handler.** 220 receivers. The probe shows
-   `canControl`, because many servers are shared.
-4. **UberSDR provider and handler.** 77 receivers, nearly all over TLS,
-   which `UberSDRClient` handles.
-5. **Receiverbook provider and OpenWebRX+ handler.** 430 receivers, 205
-   with IQ; older ones greyed as audio-only.
-6. **List view, filters and favourites/recent** for every kind, including
-   handlers for `sdriak_server_source`, `rtl_tcp_source` (probe: the
-   12-byte `RTL0` header) and `rfspace_source`, which have no directory.
-   These three register only in the GUI, not on a headless server.
-7. **De-duplication across directories** and native-first connect
-   options.
 8. **Optional:** LAN discovery providers, and `hermes_source` through
    them.
-9. **sdr-list.xyz provider** (`GET https://sdr-list.xyz/api/v1/receivers`,
-   [phantomsdr-family.md](../research/phantomsdr-family.md) §2). It emits
-   only `software == "PhantomSDR+"` entries, as KiwiSDR kind, for the
-   KiwiSDR bridge (§5); the UberSDR entries are the instances.ubersdr.org
-   set, and NovaSDR, FernSDR and the rest have no source. Entries not seen
-   for a day are dropped. The KiwiSDR probe tells IQ from audio-only (the
-   operator's `[server] iq`). Port 443 entries are https, which the
-   KiwiSDR handler greys. The bridge labels every waterfall line zoom 0,
-   so `kiwisdr_source` detects a server whose headers never follow a zoom
-   request and keeps that session at zoom 0.
 10. **Quality model.** `RemoteQuality` replaces `snrDb`. KiwiSDR and
     Web-888 take the HF value; the UberSDR provider fetches
     `?conditions=true` and fills `Ft8Bands`; `antennaConnected` and
@@ -564,6 +519,27 @@ Steps 1–7, 9 and the Web-888 provider are implemented as described; steps
 15. **Day / night filter and band chips:** solar elevation at the
     receiver, and the FT8 per-band chips in the Bands column and the
     detail page.
+
+## UI findings carried over from the KiwiSDR map review
+
+Found on the KiwiSDR map selector (2026-07) and still true of `RemoteBrowser`
+and `GeoMap`:
+
+- **No marker legend.** Colour encodes SNR, full servers and VHF capability,
+  and nothing on screen explains it. Green "good SNR" against red "full" is
+  the common red/green confusion pair: give "full" a shape or border cue too.
+- **Selection fires on press** (`IsMouseClicked`), so a mis-tap cannot be
+  aborted by sliding off. A small drag threshold would be more forgiving.
+- **No double-tap zoom on the map**, the usual touch idiom; pinch and the
+  buttons work.
+- **Marker tap target follows the font size**, not a physical minimum
+  (~9 mm / 48 dp); on a high-DPI phone with small font scaling it can fall
+  below a comfortable finger size.
+- **The fullscreen popup has no title bar**, so Cancel in the footer is the
+  only exit; make sure it stays visible on the shortest supported screen.
+- **To verify on a phone:** whether the map button row (Zoom In, Zoom Out,
+  Reset Map) still fits a narrow portrait screen, and whether a two-finger
+  pinch also starts a pan.
 
 ## Open questions
 

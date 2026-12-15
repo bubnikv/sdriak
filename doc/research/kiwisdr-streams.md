@@ -5,9 +5,8 @@ Date: 2026-11-24.
 This note covers how a KiwiSDR delivers IQ audio and its waterfall: how the
 connections pair, how frames are laid out, how the server-side zoom works,
 and what the server gives a client to keep the two streams in step. It also
-covers what that means for the server-side spectrum design in
-[dsp-pipeline.md §10](../design/dsp-pipeline.md#10-server-side-spectrum-for-network-sources)
-and [todo/network-sources/](../todo/network-sources/README.md).
+covers what that means for the server-side spectrum design, built as
+[network-spectrum.md](../design/network-spectrum.md).
 
 **Sources.** Everything below is read from code, not from documentation:
 
@@ -250,7 +249,7 @@ geometry. None is needed, because each frame describes itself.
 
 ## 5. KiwiSDR compared with SpyServer
 
-| aspect | SpyServer (`todo/network-sources/spyserver/`) | KiwiSDR |
+| aspect | SpyServer | KiwiSDR |
 |--------|------------------------------------------|---------|
 | connections | one TCP connection, mode `FFT_IQ` | two websockets paired by `ts`; **W/F must open first**; W/F can be refused while SND succeeds |
 | spectrum width | `MaximumBandwidth / 2^stage`, centred where the client asks | `ui_srate / 2^zoom`, **clamped inside 0 … `ui_srate`**, so not always centred |
@@ -266,9 +265,8 @@ geometry. None is needed, because each frame describes itself.
 
 ## 6. What the architecture must provide
 
-These requirements go into the core pieces of
-[todo/network-sources/core-spectrum/](../todo/network-sources/core-spectrum/README.md), so that
-the KiwiSDR adapter fits them without changing core again.
+These requirements shaped the core pieces in
+[network-spectrum.md](../design/network-spectrum.md), so the KiwiSDR adapter fits them without changing core.
 
 1. **A frame states its own geometry.** A `SpectrumFrame` carries `startHz`
    and `spanHz` (equivalently a centre), measured, not requested. The pump

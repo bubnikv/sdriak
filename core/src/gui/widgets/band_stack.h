@@ -125,7 +125,7 @@ BandRegisterPopupPreparation prepareBandRegisterPopup(
 //
 // Threading contract:
 //   - UI thread only. Nothing here is called from the tune path, so rigctl's
-//     network thread (doc/bugs/ui-thread-sync.md) never reaches this state:
+//     network thread (doc/design/threading.md §3) never reaches this state:
 //     the current frequency is sampled, never pushed in.
 //
 // The config is the store. Each stable band_id owns three rotating optional

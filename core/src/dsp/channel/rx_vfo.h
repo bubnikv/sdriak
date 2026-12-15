@@ -58,7 +58,7 @@ namespace dsp::channel {
             resamp.init(_inSamplerate, _outSamplerate, _maxBlock);
             _inChunk = inputChunkFor(_inSamplerate, _outSamplerate);
             _filterMax = filterMaxFor(_inSamplerate, _outSamplerate, _inChunk);
-            // [RATE-SIZED] see doc/design/buffer-size-requirements.md 2.6
+            // [RATE-SIZED] see doc/design/buffer-size-requirements.md §6.1
             filter.init(generateTaps(), filterMaxBlock());
 
             _ratesValid = true;
@@ -75,7 +75,7 @@ namespace dsp::channel {
             // containing worker is stopped, and unlike a stream this delay
             // line has no external reader. While bypassed, resizing is deferred
             // until setBandwidth() enables the filter again.
-            // [RATE-SIZED] see doc/design/buffer-size-requirements.md 2.6
+            // [RATE-SIZED] see doc/design/buffer-size-requirements.md §6.1
             const int wantedChunk = inputChunkFor(inSamplerate, _outSamplerate);
             const int wantedFilterMax = filterMaxFor(inSamplerate, _outSamplerate, wantedChunk);
             if (filterNeeded && wantedFilterMax != filter.maxBlock()) {
@@ -144,7 +144,7 @@ namespace dsp::channel {
                 // bypassed; otherwise the setters above kept it current.
                 // filterMtx keeps process() out while it reallocates, and a
                 // failed allocation leaves the filter on its old taps.
-                // [RATE-SIZED] see doc/design/buffer-size-requirements.md 2.6
+                // [RATE-SIZED] see doc/design/buffer-size-requirements.md §6.1
                 filter.setTaps(generateTaps(), filterMaxBlock());
             }
             // A bypassed filter does not consume samples, so any history it
@@ -262,7 +262,7 @@ namespace dsp::channel {
         // process() accepts. Using the requested rates is unsafe because the
         // capped rational approximation can round upward or select
         // passthrough for a near-unity ratio.
-        // [RATE-SIZED] see doc/design/buffer-size-requirements.md 2.6
+        // [RATE-SIZED] see doc/design/buffer-size-requirements.md §6.1
         int filterMaxBlock() const {
             return _filterMax;
         }

@@ -108,7 +108,7 @@ namespace dsp::filter {
         void initTaps(TapView<T> taps, int maxBlock) {
             // [RATE-SIZED] Callers may pass a maxBlock derived from a rate
             // ratio rather than STREAM_BUFFER_SIZE; process() then relies on
-            // count <= maxBlock. see doc/design/buffer-size-requirements.md 2.6
+            // count <= maxBlock. see doc/design/buffer-size-requirements.md §6.1
             // Allocate first, so a throw commits nothing.
             m_hist.init(maxBlock, taps.size() - 1);
             m_taps = taps;
@@ -132,7 +132,7 @@ namespace dsp::filter {
                 // [RATE-SIZED] Same contract as init(): the new bound comes
                 // from the caller's rate arithmetic. This changes capacity,
                 // not the sample domain, so keep the retained samples.
-                // see doc/design/buffer-size-requirements.md 2.6
+                // see doc/design/buffer-size-requirements.md §6.1
                 m_hist.reshape(maxBlock, taps.size() - 1);
             }
             else {

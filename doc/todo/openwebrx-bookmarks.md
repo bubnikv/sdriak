@@ -1,7 +1,8 @@
 # OpenWebRX+ 4: the receiver's bookmarks on the waterfall
 
-Date: 2026-11-25. Status: current. Nothing implemented. Part of
-[README.md](README.md). Prerequisite: OpenWebRX+ 2.
+Date: 2026-11-25. Status: planned, not to be built until asked. Builds on
+the `openwebrx_source` module; the protocol is in
+[../research/openwebrx.md](../research/openwebrx.md).
 
 Each profile change, the server sends the receiver socket three lists for
 the profile's span (`owrx/connection.py`, `sendBookmarks` and

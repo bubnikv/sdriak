@@ -101,7 +101,7 @@ Much of this release is not visible directly: the DSP chain sizes its buffers di
 
 These changes are meant to keep signal behaviour the same, but they touch code that every session runs.
 
-- **DSP buffer sizing** (`doc/design/buffer-size-requirements-current.md`):
+- **DSP buffer sizing** (`doc/design/buffer-size-requirements.md`):
   - Every `dsp::stream` records its capacity. A producer that swaps more samples than the stream holds now aborts with `dsp::stream overflow: swap(n) on a stream of capacity m` in the log, instead of silently corrupting the heap. A bug that went unnoticed before now ends the application: please report such lines with the source, rate and mode.
   - A failed buffer allocation throws and is fatal by design, with the requested size in the message, instead of passing NULL to `memset`.
   - On 32-bit Android (armeabi-v7a) streams hold 262,144 samples instead of 1,000,000. HackRF's 131,072-sample blocks fit twice over. SpyServer and SDRIAK Server split their blocks to the stream's capacity, and the SDRIAK wire limit stays 1,000,000 samples, so a 32-bit Android client accepts a desktop server's blocks. A source that writes larger blocks on 32-bit Android would abort.

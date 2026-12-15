@@ -96,3 +96,23 @@ to have a runtime-initialised static: for `modeLabels` specifically that would
 mean a `constexpr` array of `const char*` and changing `doToggleButtonGrid()` to
 take a pointer and a count rather than `const std::vector<std::string>&`. Worth
 doing only if that signature is being touched anyway.
+
+## Small defects left from the 2026-07 whole-app review
+
+Each is a contained patch; none has a known trigger in normal use.
+
+- **`std::stoi`/`std::stod` on peer text** in the rigctl client
+  (`core/src/utils/proto/rigctl.cpp`, `RPRT` status, `getInt()`,
+  `getFloat()`). A peer replying with a non-number throws out of the read
+  path. Parse with `std::from_chars` and report a protocol error.
+- **`vfos[selectedVFO]`** with `operator[]` in `WaterFall::processInputs()`
+  and the signal-info update (`core/src/gui/widgets/waterfall.cpp`), and in
+  the frequency manager's snap lookup. A stale `selectedVFO` would insert a
+  null entry that later iteration dereferences. Safe today only because
+  deleting a VFO reselects first; use `find()`.
+- **`strcpy` from config or user strings into fixed buffers**, about 20
+  sites (`hostname[1024]` in the network sources and rigctl, `nameTemplate`
+  in the recorder). An oversized config value overruns the stack buffer.
+  Bound the copy or hold a `std::string`.
+- **`throw std::exception("...")`** in `core/src/utils/net.cpp` is an MSVC
+  extension; use `std::runtime_error`.

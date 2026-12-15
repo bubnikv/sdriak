@@ -15,7 +15,7 @@
 // block. Everything else keeps 1000000. Remote sources whose block size is set
 // by the server (SpyServer, the SDRIAK server client) split their output to
 // the stream's capacity() rather than assuming this value.
-// see doc/design/buffer-size-requirements-current.md
+// see doc/design/buffer-size-requirements.md
 #if defined(__ANDROID__) && !defined(__LP64__)
 #define STREAM_BUFFER_SIZE 262144
 #else

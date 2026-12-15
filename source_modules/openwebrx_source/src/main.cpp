@@ -1,7 +1,7 @@
 // OpenWebRX+ source: 48 kS/s IQ from an OpenWebRX+ receiver (1.2.129 and
 // later, the "iq" mode), with the profile's FFT as the waterfall. Protocol
-// facts: doc/research/openwebrx.md. The plan this follows:
-// doc/todo/network-sources/openwebrx/.
+// facts: doc/research/openwebrx.md. The core design it plugs into:
+// doc/design/network-spectrum.md.
 //
 // The receiver's band is its current profile: centre C and span S, fixed by
 // the server and shared by every listener on that SDR. Within it the client

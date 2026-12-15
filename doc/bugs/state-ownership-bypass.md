@@ -122,7 +122,7 @@ where a subsystem writes an object that another subsystem treats as its state.
 - external-control paths (rigctl, scheduler, frequency manager, bookmarks and
   band stack) that bypass the same APIs used by the owning module's UI;
 - writes from non-GUI threads, cross-referenced with
-  `doc/bugs/ui-thread-sync.md`.
+  `doc/design/threading.md`.
 
 ### Initial locations requiring classification
 
@@ -171,4 +171,4 @@ where a subsystem writes an object that another subsystem treats as its state.
 - Tests cover same-mode band changes, cross-mode changes, channelized to
   non-channelized changes, user snap edits, VFO recreation and restart.
 - Thread-affinity findings are transferred to or cross-linked with
-  `doc/bugs/ui-thread-sync.md` rather than being hidden inside state fixes.
+  `doc/design/threading.md` rather than being hidden inside state fixes.

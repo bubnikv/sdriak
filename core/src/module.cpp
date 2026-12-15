@@ -124,7 +124,7 @@ int ModuleManager::createInstance(std::string name, std::string module) {
     // gets no destructor call, so none of that is ever unregistered. Continuing
     // would leave the managers holding pointers into freed memory. Log the
     // context the bare exception lacks, then let it terminate the process.
-    // See doc/design/buffer-size-requirements.md §5.
+    // See doc/design/buffer-size-requirements.md §2.
     try {
         inst.instance = inst.module.createInstance(name);
     }

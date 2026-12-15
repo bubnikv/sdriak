@@ -42,7 +42,7 @@ public:
         // [RATE-SIZED] Every buffer and the output stream below are sized from
         // `maxBlock`, which the caller derived from BroadcastFM's RDS
         // decimation ratio, not from STREAM_BUFFER_SIZE, and process()
-        // bound-checks none of them. see doc/design/buffer-size-requirements.md 2.6
+        // bound-checks none of them. see doc/design/buffer-size-requirements.md §6.1
         // One complex scratch: the AGC copies out of the input stream, and every
         // later complex stage (costas, fir, costas2) runs in place on it.
         scratch.allocate(maxBlock);

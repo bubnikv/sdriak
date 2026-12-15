@@ -1,6 +1,6 @@
 // UberSDR source: wide IQ from an UberSDR receiver (madpsy/ka9q_ubersdr)
-// over its native API. Protocol facts: doc/research/ubersdr.md. The plan
-// this follows: doc/todo/network-sources/ubersdr/.
+// over its native API. Protocol facts: doc/research/ubersdr.md. The core
+// design it plugs into: doc/design/network-spectrum.md.
 #include <imgui.h>
 #include <module.h>
 #include <config.h>

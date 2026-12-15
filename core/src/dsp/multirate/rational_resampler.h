@@ -35,7 +35,7 @@ namespace dsp::multirate {
             // Start both stages empty; reconfigure() builds only what the
             // selected plan uses, so a skipped stage never holds a full-block
             // delay line (8 MB for complex at the default bound).
-            // see doc/design/buffer-size-requirements.md 2.2
+            // see doc/design/buffer-size-requirements.md §6
             decim.init(1, _maxBlock);   // ratio 1: no stages, nothing allocated
             resamp.release();
 
@@ -362,7 +362,7 @@ namespace dsp::multirate {
             // front of it emits, so its delay line is sized for that and not
             // for the block the owner was configured with.
             // [RATE-SIZED] Exact: predecRatio is a power of two applied by
-            // the decimator above, so this is its true output bound. see doc/design/buffer-size-requirements.md 2.6
+            // the decimator above, so this is its true output bound. see doc/design/buffer-size-requirements.md §6.1
             resamp.setRatio(plan.resampInterp, plan.resampDecim, rtaps, plan.resampMax);
 
             flog::debug("[Resamp] predec: {0}, interp: {1}, decim: {2}, inacc: {3}%, taps: {4}",

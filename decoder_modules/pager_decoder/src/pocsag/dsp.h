@@ -40,7 +40,7 @@ public:
         // worst-case bound rather than the nominal baud/sample ratio: its
         // frequency and phase-error terms can legally make it emit faster than
         // one sample per nominal symbol. Sized before anything is started, so
-        // no reader can be holding the old buffer. see doc/design/buffer-size-requirements.md 2.6
+        // no reader can be holding the old buffer. see doc/design/buffer-size-requirements.md §6.1
         _symbolMaxBlock = recov.maxOutputBlock();
         softBuf.allocate(_symbolMaxBlock);
         base_type::out.setBufferSize(_symbolMaxBlock);

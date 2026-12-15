@@ -1,5 +1,10 @@
 # SDRIAK IQ File I/O Format Plan
 
+Status: partly built. WAV IQ (int16, float32), RF64 and FLAC IQ are
+recorded by the recorder (`core/src/utils/wav.h`) and played by the file
+source. SigMF, raw IQ import/export, and the SDRangel and GNU Radio imports
+are not built.
+
 ## Purpose
 
 This document proposes the IQ/baseband file formats that SDRIAK should support for recording, playback, import, and export. The main goal is interoperability with other desktop SDR applications and analysis tools while keeping the implementation maintainable.

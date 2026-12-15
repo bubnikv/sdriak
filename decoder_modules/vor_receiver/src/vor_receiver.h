@@ -57,7 +57,7 @@ namespace vor {
             fmv.init(VOR_IN_SR, VOR_OUT_SR, 30, 30, _maxBlock);
             // [RATE-SIZED] The published output holds about 1/25 of a block;
             // the two internal workspaces follow the producers' exact maximum
-            // write spans. see doc/design/buffer-size-requirements.md 2.6
+            // write spans. see doc/design/buffer-size-requirements.md §6.1
             _outMaxBlock = (std::max)(amv.maxOutputBlock(), fmv.maxOutputBlock());
             _workMaxBlock = (std::max)(amv.maxOutputBuffer(), fmv.maxOutputBuffer());
             amvOut.allocate(_workMaxBlock);

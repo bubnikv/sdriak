@@ -155,7 +155,7 @@ namespace dsp::multirate {
                 // samples, delay lines of 8 + 1 + 0.5 MB rather than 3 x 8.
                 // [RATE-SIZED] Exact: the decimations come from the plan, so
                 // stage i sees at most ceil(prev / decimation). Wrong only if
-                // DecimatingFIR ever emits more than that. see doc/design/buffer-size-requirements.md 2.6
+                // DecimatingFIR ever emits more than that. see doc/design/buffer-size-requirements.md §6.1
                 int stageMax = _maxBlock;
                 for (int i = 0; i < newStageCount; i++) {
                     const int dec = plan.stages[i].decimation;

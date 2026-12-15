@@ -95,10 +95,10 @@ live sessions (§5).
   * **Passband.** The mode's default is `Bandpass(0, 48000)`, but the IQ
     measured two-sided (§5).
 
-## 4. Fit with our network-sources design
+## 4. Fit with our server-spectrum design
 
 * **It fits** the server-waterfall model built for KiwiSDR, SpyServer and
-  UberSDR (`doc/todo/network-sources/`):
+  UberSDR ([network-spectrum.md](../design/network-spectrum.md)):
   * the profile's FFT is a `SpectrumProvider` with one fixed span (a
     single-step zoom ladder);
   * the 48 kHz IQ is the IQ window at C + `offset_freq`;

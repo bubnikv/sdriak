@@ -88,7 +88,7 @@ from the Kiwi emulation.
   ms and the centre frequency, and no sequence number.
 
 **How it fits our server-side spectrum design**
-([dsp-pipeline.md §10](../design/dsp-pipeline.md#10-server-side-spectrum-for-network-sources)):
+([network-spectrum.md](../design/network-spectrum.md)):
 
 * **Geometry.** Every frame states its centre frequency, and the span
   follows from the last status (`binCount × binBandwidth`). The pump can

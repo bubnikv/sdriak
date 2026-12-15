@@ -51,7 +51,7 @@ namespace dsp::multirate {
             // committed: a throw here leaves the resampler on its existing bank
             // and delay line, and `fresh` is released on the way out.
             // [RATE-SIZED] maxBlock is what the stage in front of this one
-            // emits, not a constant. see doc/design/buffer-size-requirements.md 2.6
+            // emits, not a constant. see doc/design/buffer-size-requirements.md §6.1
             // The history is discarded (the phase arithmetic restarts), and
             // resize() reallocates only if the bound or the room changed.
             hist.resize((maxBlock > 0) ? maxBlock : hist.maxBlock(), fresh.tapsPerPhase() - 1);

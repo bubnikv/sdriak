@@ -69,7 +69,7 @@ namespace demod {
             // the WFM chain, for the slowest branch in it.
             // [RATE-SIZED] The bound crosses a module boundary here: it is
             // computed inside BroadcastFM from its RDS decimation ratio and
-            // sizes every buffer and stream in RDSDemod. see doc/design/buffer-size-requirements.md 2.6
+            // sizes every buffer and stream in RDSDemod. see doc/design/buffer-size-requirements.md §6.1
             rdsDemod.init(&demod.rdsOut, _rdsInfo, demod.getRDSMaxBlock());
             hs.init(&rdsDemod.out, rdsHandler, this);
             // Sliding 4096-symbol window, refreshed every ~39 symbols (30 fps

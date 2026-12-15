@@ -509,10 +509,10 @@ everything else. It does **not** hook `tuner::tune()` or any tuning call site.
 
 Three reasons, in order of importance:
 
-1. **Thread safety.** `tuner::tune()` is called from the rigctl network thread —
-   the known, *postponed* bug in `doc/bugs/ui-thread-sync.md` (issue #1437). Hooking the tune path would put band-stack mutation and config writes
-   on that thread. Polling from the draw loop keeps everything on the UI thread
-   by construction, and does not depend on #1437 ever being fixed.
+1. **Thread safety.** rigctl now reaches `tuner::tune()` through the UI
+   dispatcher (`doc/design/threading.md` §3), but other callers need not.
+   Polling from the draw loop keeps band-stack mutation and config writes on
+   the UI thread by construction, whichever thread tunes.
 2. **Coverage.** One function catches digit steps, the mouse wheel, keypad ENT,
    waterfall drag, VFO drag, frequency-manager bookmarks, rigctl, and the QMX
    `FreqModeSync` rig-knob path — including future callers that would never know
@@ -735,7 +735,7 @@ threading contract in the style of
 //   - Every public method is UI-thread only, called from MainWindow::draw()
 //     or from FrequencySelect's modal (which draws on the same thread).
 //   - Nothing here is called from the tune path, so rigctl's network thread
-//     (see doc/bugs/ui-thread-sync.md) never touches this state. Frequency is
+//     (see doc/design/threading.md §3) never touches this state. Frequency is
 //     sampled, not pushed.
 //   - migrateConfig() is a free function, called once from core.cpp before the
 //     config-repair pass and before any thread exists.
@@ -1014,7 +1014,7 @@ table in `radio_interface.h` (`radioModeName()` / `radioModeFromName()`); see
 `BandRegisterPopupSnapshot` and the pure `prepareBandRegisterPopup()`
 transition that `band_register_set_tests` covers, and the `BandStack` class
 with an explicit UI-thread-only threading contract: nothing in it is called
-from the tune path, so rigctl's network thread (`doc/bugs/ui-thread-sync.md`)
+from the tune path, so rigctl's network thread (`doc/design/threading.md` §3)
 never reaches this state — the current frequency is sampled, never pushed in.
 
 **Why a class rather than free functions,** given the config is the store: the
@@ -1042,10 +1042,9 @@ Both the band grid and the data layer read `gui::waterfall.bandplan`, the app's
 resolved plan, set by `bandplanmenu::init()` (`menus/bandplan.cpp`) and updated
 by the plan combo. So the grid and the waterfall ruler always show the same
 plan, including when `conf["bandPlan"]` names a plan that is not loaded (both
-fall back to `bandplanNames[0]`), and no call threads the plan through. The
-"independent of the `bandPlanEnabled` toggle" requirement in
-`doc/todo/band-picker.md` holds — that flag controls visibility, not the
-pointer.
+fall back to `bandplanNames[0]`), and no call threads the plan through. The band
+grid is independent of the `bandPlanEnabled` toggle: that flag controls
+visibility, not the pointer.
 
 ### 8.8 Where P1 lands
 

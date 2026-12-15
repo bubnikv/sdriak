@@ -1,8 +1,7 @@
 # SpyServer streams: measurements
 
 Date: 2026-11-24. Measured with `scripts/probes/spyserver/` (`spyprobe.py`,
-`spyanalyze.py`) for
-[../todo/network-sources/spyserver/0-measurements.md](../todo/network-sources/spyserver/0-measurements.md).
+`spyanalyze.py`) before the SpyServer VFO+FFT mode was built.
 The protocol constants are those of our `spyserver_protocol.h`
 (protocol 2.0.1700). The servers ran SpyServer 2.0.1921–2.0.1922. jp's
 earlier reconstruction is in [../design/dsp-pipeline.md](../design/dsp-pipeline.md)

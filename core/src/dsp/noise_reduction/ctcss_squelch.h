@@ -164,7 +164,7 @@ namespace dsp::noise_reduction {
             // Query both bounds from the producer rather than the requested
             // rate ratio, since the capped approximation may round upward or
             // choose passthrough.
-            // see doc/design/buffer-size-requirements.md 2.6
+            // see doc/design/buffer-size-requirements.md §6.1
             _decodeMaxBlock = ddc.maxOutputBlock();
             _ddcWorkMaxBlock = ddc.maxOutputBuffer();
             ddcOut.allocate(_ddcWorkMaxBlock);
@@ -183,7 +183,7 @@ namespace dsp::noise_reduction {
             // ddcOut is sized for the largest write made anywhere in the fused
             // VFO (including its full-rate xlator); fmOut only needs the final
             // returned sample count.
-            // [RATE-SIZED] see doc/design/buffer-size-requirements.md 2.6
+            // [RATE-SIZED] see doc/design/buffer-size-requirements.md §6.1
             //
             // Grow every destination before mutating the DDC, and never shrink
             // it here. This covers every failure point: a preview/allocation

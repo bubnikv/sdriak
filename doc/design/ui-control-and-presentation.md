@@ -2,7 +2,9 @@
 
 Date: 2026-08-15
 
-Status: Proposal
+Status: proposal, not built. P0 is done (see below). The concrete first steps
+toward it are in [threading-review.md](../todo/threading-review.md) §4.1; the
+rules in force today are in [threading.md](threading.md).
 
 ## Summary
 
@@ -56,9 +58,8 @@ is a direct candidate for the reported mismatch.
 
 Radio mode changes, source start/stop, and frequency tuning contain other real
 cross-thread races. The issue does not prove which one triggered every observed
-failure, and the architecture must not depend on that attribution. The broader
-investigation is recorded in
-[`../bugs/ui-thread-sync.md`](../bugs/ui-thread-sync.md).
+failure, and the architecture must not depend on that attribution. The current
+threading rules are in [threading.md](threading.md).
 
 That bug note remains valuable as an investigation and as a reference
 implementation for a compatibility queue. This document deliberately does not
@@ -420,17 +421,13 @@ themselves.
 
 ## Migration plan
 
-### P0 — reproduce and contain issue #1437
+### P0 — contain issue #1437 (done)
 
-- Add a repeatable debug stress scenario combining rigctl `AOS`/`LOS`, `F`,
-  `M`, and play start/stop while the relevant menus are visible.
-- Snapshot Recorder's `recording` state once per frame using a data-race-free
-  mechanism and use that value consistently for every rendering branch.
-- Replace vulnerable manual disabled pairs with scoped guards.
-- Audit remaining twice-read ImGui guard conditions.
-
-P0 reduces immediate crash risk but is not considered closure of the ownership
-problem.
+rigctl's state changes run on the UI thread, its reads use atomics and locked
+getters, and the menus whose guards another thread could change read them once
+per frame. Still worth adding: a repeatable debug stress scenario combining
+rigctl `AOS`/`LOS`, `F`, `M` and play start/stop with the menus visible, and
+scoped guards in place of manual disabled pairs.
 
 ### P1 — establish the command and lifetime boundary
 

@@ -70,7 +70,7 @@ namespace dsp::demod {
             // producer rather than recomputing the requested rate ratio:
             // MAX_INTERP approximation can round upward or select passthrough.
             // Nothing is started yet, so no reader can hold the old buffer.
-            // see doc/design/buffer-size-requirements.md 2.6
+            // see doc/design/buffer-size-requirements.md §6.1
             _rdsMaxBlock = rdsResamp.maxOutputBlock();
             _rdsWorkMaxBlock = rdsResamp.maxOutputBuffer();
             // this-> because init()'s `bool rdsOut` parameter shadows the
@@ -112,7 +112,7 @@ namespace dsp::demod {
             // Grow-only, so a rate that needs less keeps the larger buffer
             // until the next init() -- memory, never correctness. (No caller
             // today: WFM's IF rate is the constant 250 kHz.)
-            // [RATE-SIZED] see doc/design/buffer-size-requirements.md 2.6
+            // [RATE-SIZED] see doc/design/buffer-size-requirements.md §6.1
             const int wantedOutput = multirate::RationalResampler<complex_t>::maxOutputBlockForRates(
                 samplerate, RDS_SAMPLERATE, _maxBlock);
             const int wantedWork = multirate::RationalResampler<complex_t>::maxOutputBufferForRates(

@@ -1,60 +1,21 @@
 # Desktop module teardown causes stale source-handler access
 
-**Date: 2026-08-09. Status: POSTPONED FOR POST-RELEASE FIX.**
+**Date: 2026-08-09. Status: open; instance deletion at exit is disabled until this is fixed.**
 
-## Release decision
+## Current state
 
-For the imminent release, restore the previously exercised desktop shutdown
-behavior by removing the explicit loop that deletes every module instance from
-`sdrpp_main()`. Module instances will intentionally remain allocated until
-process termination, when the operating system reclaims them.
+`sdrpp_main()` does not delete module instances at exit
+(`core/src/core.cpp`, the commented-out `deleteInstance` loop). Instances stay
+allocated until the process ends, so module destructors and their event
+callbacks never run at shutdown. This hides the registration and teardown
+defects below. Deleting instances at exit needs those fixed first.
 
-This is a release-risk workaround, not the final lifecycle design. It avoids
-running largely unaudited module destructors during application shutdown. Keep
-the config-access refactor and its terminal config persistence.
-
-The known registration imbalances listed below are also left for post-release.
-A correct destructor must stop the device before unregistering, and the six
-affected modules cannot be tested without their hardware. An untested
-destructor change on a hardware path is a larger release risk than a defect
-that has been reachable, and unreported, in every prior release and that no
-longer has an automatic trigger. Restoring instance deletion requires the same
-audit, so the destructor fixes are exercised by the testing that validates the
-new shutdown phase.
-
-One residual risk is that module `_END_()` functions now call
-`ConfigManager::shutdown()` while their instances still exist. The lifecycle
-state is terminal, so `ConfigManager::acquire()` throws `std::logic_error` from
-that point on. On the GUI thread that would propagate out of `sdrpp_main()`; on
-a module worker thread it is an uncaught exception and therefore
-`std::terminate`. The exposure is bounded because module config access is
-confined to constructors, `postInit()` and menu handlers, all of which run on
-the GUI thread that the render loop has already retired. Sampling the
-thread-bearing modules (`scanner`, `spots`, `iq_exporter`,
-`discord_integration`, `recorder`, `rigctl_server`, `rigctl_client`,
-`websdr_view`, `frequency_manager`, and the networked sources) found no config
-access on a worker thread. Process exit follows immediately, and the ordering
-is otherwise the previously released one, so this bounded risk is accepted for
-this release.
-
-## Regression origin
-
-Commit `b257d8957f968244ce153b540cbe6dc9cdbccf29` (`config: enforce
-scoped access and reliable persistence`, 2026-08-04) added this desktop
-teardown before calling the modules' `_END_()` entry points:
-
-```cpp
-while (!core::moduleManager.instances.empty()) {
-    core::moduleManager.deleteInstance(
-        core::moduleManager.instances.begin()->first);
-}
-```
-
-Its intent was sound: join instance-owned workers before `_END_()` shuts down
-the module-global `ConfigManager`. The parent revision did not delete module
-instances at application exit. Consequently, source destructors and their
-event callbacks were not exercised during normal desktop shutdown, hiding
-existing registration and teardown defects.
+One residual risk: module `_END_()` functions call
+`ConfigManager::shutdown()` while their instances still exist, and config
+access after that throws `std::logic_error`. Module config access is
+confined to constructors, `postInit()` and menu handlers, all on the GUI
+thread, which the render loop has already left; a sample of the
+thread-bearing modules found no config access on a worker thread.
 
 ## Confirmed crash
 
