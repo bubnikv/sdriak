@@ -1,3 +1,4 @@
+#include <atomic>
 #include <imgui.h>
 #include <module.h>
 #include <dsp/types.h>
@@ -256,9 +257,13 @@ public:
 private:
     static void menuHandler(void* ctx) {
         RecorderModule* _this = (RecorderModule*)ctx;
+        // Read once: the disabled scopes below are opened and closed on it, and
+        // each pair must agree even if recording starts or stops during the
+        // frame (the #1437 pattern).
+        const bool recording = _this->recording;
 
         // Recording mode
-        if (_this->recording) { style::beginDisabled(); }
+        if (recording) { style::beginDisabled(); }
         ImGui::BeginGroup();
         ImGui::Columns(2, CONCAT("RecorderModeColumns##_", _this->name), false);
         if (ImGui::RadioButton(CONCAT("Baseband##_recorder_mode_", _this->name), _this->recMode == RECORDER_MODE_BASEBAND)) {
@@ -322,18 +327,18 @@ private:
             }
         }
 
-        if (_this->recording) { style::endDisabled(); }
+        if (recording) { style::endDisabled(); }
 
         // Show additional audio options
         if (_this->recMode == RECORDER_MODE_AUDIO) {
-            if (_this->recording) { style::beginDisabled(); }
+            if (recording) { style::beginDisabled(); }
             ImGui::LeftLabel("Stream");
             ImGui::FillWidth();
             if (ImGui::Combo(CONCAT("##_recorder_stream_", _this->name), &_this->streamId, _this->audioStreams.txt)) {
                 _this->selectStream(_this->audioStreams.value(_this->streamId));
                 config.edit().section(_this->name).set("audioStream", _this->audioStreams.key(_this->streamId));
             }
-            if (_this->recording) { style::endDisabled(); }
+            if (recording) { style::endDisabled(); }
 
             _this->updateAudioMeter(_this->audioLvl);
             ImGui::FillWidth();
@@ -347,11 +352,11 @@ private:
                 config.edit().section(_this->name).set("audioVolume", _this->audioVolume);
             }
 
-            if (_this->recording) { style::beginDisabled(); }
+            if (recording) { style::beginDisabled(); }
             if (ImGui::Checkbox(CONCAT("Stereo##_recorder_stereo_", _this->name), &_this->stereo)) {
                 config.edit().section(_this->name).set("stereo", _this->stereo);
             }
-            if (_this->recording) { style::endDisabled(); }
+            if (recording) { style::endDisabled(); }
 
             if (ImGui::Checkbox(CONCAT("Ignore silence##_recorder_ignore_silence_", _this->name), &_this->ignoreSilence)) {
                 config.edit().section(_this->name).set("ignoreSilence", _this->ignoreSilence);
@@ -364,7 +369,7 @@ private:
 
         // Opus is audio-only and needs an Opus-native sample rate; block the
         // record button (with a reason) rather than let start() fail.
-        if (_this->containers[_this->containerId] == wav::FORMAT_OPUS && !_this->recording) {
+        if (_this->containers[_this->containerId] == wav::FORMAT_OPUS && !recording) {
             if (_this->recMode != RECORDER_MODE_AUDIO) {
                 canRecord = false;
                 ImGui::TextColored(ImVec4(1.0f, 1.0f, 0.0f, 1.0f), "Opus records audio only");
@@ -376,7 +381,7 @@ private:
             }
         }
 
-        if (!_this->recording) {
+        if (!recording) {
             if (!canRecord) { style::beginDisabled(); }
             if (ImGui::ActionButton(CONCAT("Record##_recorder_rec_", _this->name))) {
                 _this->start();
@@ -639,7 +644,8 @@ private:
     dsp::stereo_t audioLvl = { -100.0f, -100.0f };
 
     bool recording = false;
-    bool ignoringSilence = false;
+    // Written by the DSP handlers, shown by the menu.
+    std::atomic<bool> ignoringSilence{false};
     wav::Writer writer;
     std::recursive_mutex recMtx;
     dsp::stream<dsp::complex_t>* basebandStream = NULL;

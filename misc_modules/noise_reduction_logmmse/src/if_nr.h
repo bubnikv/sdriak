@@ -101,7 +101,8 @@ namespace dsp {
 
         long long lastReport = currentTimeMillis();
         long long cpuUsed = 0;
-        int percentUsage = 0;
+        // Written by the DSP thread, shown by the menu.
+        std::atomic<int> percentUsage{0};
         int prevPercentUsage = 0;
 
         int runMMSE(stream<complex_t>* _in, stream<complex_t>& out) {
@@ -122,7 +123,7 @@ namespace dsp {
                 cpuUsed = 0;
                 lastReport = ctm;
                 prevPercentUsage = percentUsage;
-                percentUsage = (usedSinceLastReport * 100) / timeSinceLastReport;
+                percentUsage = (int)((usedSinceLastReport * 100) / timeSinceLastReport);
                 if (prevPercentUsage >= 95 && percentUsage >= 95 && !disableCpuDeactivation) {
                     stopReason = "Slow CPU. Reduce sample rate.";
                 }
@@ -143,7 +144,8 @@ namespace dsp {
         // Written by the DSP thread, read by the UI thread every frame; points
         // to a string literal (or nullptr) so the load is a single atomic read.
         std::atomic<const char*> stopReason { nullptr };
-        bool disableCpuDeactivation = false;
+        // Written by the menu, read by the DSP thread.
+        std::atomic<bool> disableCpuDeactivation{false};
     };
 
 

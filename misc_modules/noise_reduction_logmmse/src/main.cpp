@@ -190,12 +190,14 @@ private:
             ImGui::PopStyleColor(1);
         }
         else {
-            // show cpu usage
-            if (ifnrProcessor.percentUsage >= 0) {
-                if (ifnrProcessor.percentUsage > 80) {
+            // show cpu usage. The DSP thread updates the load every 400 ms,
+            // so read it once: the style push and pop below must agree.
+            const int percentUsage = ifnrProcessor.percentUsage;
+            if (percentUsage >= 0) {
+                if (percentUsage > 80) {
                     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0, 0, 1.0f));
                 }
-                std::string cpuText = std::to_string((int)ifnrProcessor.percentUsage) + "% cpu";
+                std::string cpuText = std::to_string(percentUsage) + "% cpu";
                 ImVec2 textSize = ImGui::CalcTextSize(cpuText.c_str());
                 std::string cpuLabel = cpuText + "##_sdrpp_ifnr_cpu_load";
                 bool clicked = ImGui::Selectable(cpuLabel.c_str(), false, ImGuiSelectableFlags_None, textSize);
@@ -215,7 +217,7 @@ private:
                     ImVec2 max = ImGui::GetItemRectMax();
                     drawList->AddLine(ImVec2(min.x, (min.y + max.y) / 2), ImVec2(max.x, (min.y + max.y) / 2), ImGui::GetColorU32(ImGuiCol_Text), 1.0f);
                 }
-                if (ifnrProcessor.percentUsage > 80) {
+                if (percentUsage > 80) {
                     ImGui::PopStyleColor(1);
                 }
             }

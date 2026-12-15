@@ -1,3 +1,4 @@
+#include <atomic>
 #include <imgui.h>
 #include <config.h>
 #include <core.h>
@@ -221,7 +222,8 @@ private:
 
     std::mutex recMtx;
     bool recording = false;
-    uint64_t dataWritten = 0;
+    // Written by the DSP thread, shown by the menu.
+    std::atomic<uint64_t> dataWritten{0};
     std::ofstream recFile;
     bool brokenModulation = false;
     bool oqpsk = false;

@@ -4,6 +4,7 @@
 #include <fstream>
 #include <stdint.h>
 #include <mutex>
+#include <atomic>
 #include "riff.h"
 
 namespace wav {
@@ -61,7 +62,7 @@ namespace wav {
         // accept any rate.
         static bool isOpusSamplerateSupported(uint64_t samplerate);
 
-        size_t getSamplesWritten() { return samplesWritten; }
+        uint64_t getSamplesWritten() { return samplesWritten; }
 
         void write(float* samples, int count);
 
@@ -97,7 +98,8 @@ namespace wav {
         int16_t* bufI16 = NULL;
         uint8_t* bufI24 = NULL;
         int32_t* bufI32 = NULL;
-        size_t samplesWritten = 0;
+        // Written by the writing thread, read by a menu without the lock.
+        std::atomic<uint64_t> samplesWritten{0};
         bool writeErrorLogged = false;
     };
 }
