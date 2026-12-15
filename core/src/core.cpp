@@ -131,7 +131,6 @@ namespace core {
     }
 };
 
-#ifdef SDRIAK_HAS_DAB_DECODER
 static void addDefaultModuleInstance(ConfigManager::EditSection& instances,
                                      const std::string& defaultName, const json& defaultInstance) {
     const json* entries = instances.peek();
@@ -152,7 +151,6 @@ static void addDefaultModuleInstance(ConfigManager::EditSection& instances,
     }
     instances.set(name, defaultInstance);
 }
-#endif
 
 // main
 int sdrpp_main(int argc, char* argv[]) {
@@ -211,7 +209,8 @@ int sdrpp_main(int argc, char* argv[]) {
 #ifdef SDRIAK_HAS_DAB_DECODER
     constexpr int DEFAULT_CONFIG_VERSION = CURRENT_CONFIG_VERSION;
 #else
-    // Defer the version 2 migration until a build with DAB opens this config.
+    // Defer the version 2 migration, which adds the modules new in version 2,
+    // until a build with DAB opens this config.
     constexpr int DEFAULT_CONFIG_VERSION = 1;
 #endif
     json defConfig;
@@ -502,13 +501,23 @@ int sdrpp_main(int argc, char* argv[]) {
             flog::info("Migrating core config schema from version {0} to {1}",
                        storedConfigVersion,
                        DEFAULT_CONFIG_VERSION);
-#ifdef SDRIAK_HAS_DAB_DECODER
             if (storedConfigVersion < 2) {
+                // Modules added in version 2 join existing configs once, as on a fresh install.
+                const auto& defaults = defConfig.at("moduleInstances");
                 auto instances = configAccess.section("moduleInstances");
-                addDefaultModuleInstance(instances, "DAB Decoder",
-                                         defConfig.at("moduleInstances").at("DAB Decoder"));
-            }
+                for (const char* name : {
+#ifdef SDRIAK_HAS_DAB_DECODER
+                         "DAB Decoder",
 #endif
+#ifdef SDRIAK_HAS_MIRISDR_SOURCE
+                         "MiriSDR Source",
+#endif
+                         "UberSDR Source",
+                         "OpenWebRX+ Source",
+                     }) {
+                    addDefaultModuleInstance(instances, name, defaults.at(name));
+                }
+            }
             configAccess.set("configVersion", DEFAULT_CONFIG_VERSION);
         }
         else if (storedConfigVersion > CURRENT_CONFIG_VERSION) {
