@@ -518,6 +518,7 @@ one session at a time.
 | retune latency, UberSDR | `websdr.heppen.be` (UberSDR, 50 users, 240-sample packets, TDF) | the switch packet arrived **60–122 ms** after the command in five of six retunes and 384 ms once (RTT 67–422 ms). The switch was abrupt (24 samples). **Flags were `0x08` only: no `NEW_FREQ` at any point.** |
 | waterfall ADPCM | `df6dbf.ddns.net`, `ams.dedyn.io` | compressed frames are **517 bytes against 1 024** (−50 %). **Drop the first 10 decoded samples:** the pad precedes the data (`ADPCM_PAD` in `wf_pkt_t`). Decoded values are the byte values: mean absolute difference from plain frames 0.85–1.1 dB, RMS 2.1 dB, against 1.45–1.49 dB between two plain runs. kiwiclient's `samples[:len-10]` drops the **last** 10 instead, which shifts every bin by 10 (RMS 3.9–4.1 dB) and looks like a kiwiclient bug. |
 | waterfall ADPCM in SDRIAK, 2026-12-22 | `sdr.mimosys.net:8074`, 7 074 kHz | zoom 0: 25 frames, none compressed; zoom 8: 39 of 39 compressed and decoded by `KiwiWaterfallClient`, mean −98.0 dBm against −99.2 dBm in a plain run 20 s later, peaks −53 and −52 dBm |
+| manual gain step, mono USB, AGC off, 2026-12-22 | `sdr.mimosys.net:8074`, 7 000 and 10 130 kHz | a new `manGain` takes effect at sample 0 of a 512-sample packet, no glitch, with or without `SET reinit`; after `reinit` RESTART (0x20) is on that packet in 2 of 4 steps, one packet later in the other 2; 12 dB commanded, 11.7–12.7 dB measured; noise about 180 LSB rms at `manGain=50` |
 
 ### 8.7 Fourth batch: the server waterfall client
 

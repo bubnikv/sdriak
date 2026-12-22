@@ -74,6 +74,7 @@ is.
 **Todo**
 - [threading-review.md](todo/threading-review.md) — open threading and receiver-lifecycle work, thread census (~22 → ~8), proposals
 - [network-sources.md](todo/network-sources.md) — integration work per network source; stream-quality defaults from iq_waterfall_compression
+- [kiwisdr-narrow-mode.md](todo/kiwisdr-narrow-mode.md) — KiwiSDR mono SSB as a 4.8 kHz IQ window (design)
 - [remote-receiver-browser.md](todo/remote-receiver-browser.md) — the receiver browser: directories, design, open steps and UI findings
 - [openwebrx-bookmarks.md](todo/openwebrx-bookmarks.md) — the receiver's bookmarks on the waterfall
 - [band-stack-model.md](todo/band-stack-model.md) — band stack open findings and the proposed bucket-keyed model

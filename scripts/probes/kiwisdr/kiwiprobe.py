@@ -136,6 +136,7 @@ class Kiwi:
         self.keepalive = keepalive
         self.snd = []                   # (t, flags, seq, rssi, gps tuple, nsamp, offset into iq)
         self.iq = []                    # list of complex arrays
+        self.mono = []                  # per SND packet: float32 mono samples (empty for IQ packets)
         self.wf = []                    # (t, x_bin, zoom, flags, seq, bins array)
         self.sample_rate = None
         self.audio_rate = None
@@ -225,8 +226,14 @@ class Kiwi:
             dt = "<i2" if flags & 0x80 else ">i2"
             s = np.frombuffer(data, dtype=dt).astype(np.float32) / 32768.0
             c = s[0::2] + 1j * s[1::2]
+            self.mono.append(np.zeros(0, dtype=np.float32))
         else:
             c = np.zeros(0, dtype=np.complex64)
+            if not flags & 0x10:        # ADPCM is not decoded here
+                dt = "<i2" if flags & 0x80 else ">i2"
+                self.mono.append(np.frombuffer(data[:len(data) // 2 * 2], dtype=dt).astype(np.float32))
+            else:
+                self.mono.append(np.zeros(0, dtype=np.float32))
         off = sum(len(x) for x in self.iq)
         self.iq.append(c.astype(np.complex64))
         self.snd.append((t, flags, seq, rssi, gps, len(c), off, len(m)))
@@ -682,6 +689,65 @@ def t_bins():
                                "neighbour_dB": [int(b[pk - 1] - 255), int(b[pk] - 255), int(b[pk + 1] - 255)]}
     summary("bin_convention", out)
     w.close()
+
+
+def t_gain():
+    """Mono USB, AGC off: step manGain (50 -> 62 -> 50 with SET reinit, then 62 without) and report, per step, which
+    packet carries RESTART (0x20), where the level really changes (to 64 samples) and any glitch around it."""
+    fkhz = float(os.environ.get("GAIN_FREQ_KHZ", "7000"))
+    k = Kiwi("SND", get_ts())
+
+    def setup(kk):
+        kk.send("SET compression=0")
+        kk.send("SET agc=0 hang=0 thresh=-100 slope=6 decay=1000 manGain=50")
+        kk.send(f"SET mod=usb low_cut=100 high_cut=4900 freq={fkhz - 2.5:.3f}")
+        kk.send("SET keepalive")
+    k.on_setup = setup
+    wait_for(lambda: len(k.snd) > 60 or k.closed, 15)
+    time.sleep(3)
+    marks = []
+    for gain, reinit in ((62, True), (50, True), (62, False)):
+        marks.append((len(k.snd), gain, reinit))
+        k.send(f"SET agc=0 hang=0 thresh=-100 slope=6 decay=1000 manGain={gain}")
+        if reinit:
+            k.send("SET reinit")
+        time.sleep(4)
+    k.close()
+
+    def db(x):
+        return float(20 * np.log10(np.sqrt(np.mean(x.astype(np.float64) ** 2)) + 1e-9))
+    pk = [(i, s[1], k.mono[i]) for i, s in enumerate(k.snd) if len(k.mono[i])]
+    out = {"freq_khz": fkhz, "packets": len(pk), "samples_per_packet": int(np.median([len(x) for _, _, x in pk])) if pk else 0,
+           "audio_rate": k.audio_rate, "steps": []}
+    for start, gain, reinit in marks:
+        before = [db(x) for i, _, x in pk if start - 12 <= i < start]
+        ref = float(np.median(before)) if before else None
+        restart = next((i for i, f, _ in pk if i >= start and f & 0x20), None)
+        step_pkt, step_sample, glitch = None, None, []
+        for i, f, x in pk:
+            if i < start or ref is None:
+                continue
+            if step_pkt is None and abs(db(x) - ref) > 6:
+                step_pkt = i
+                prev = next(y for j, _, y in reversed(pk) if j < i)
+                seg = np.concatenate([prev, x])
+                lv = [db(seg[a:a + 64]) for a in range(0, len(seg) - 63, 64)]
+                jump = next((n for n in range(len(lv)) if abs(lv[n] - ref) > 6), None)
+                step_sample = None if jump is None else jump * 64 - len(prev)
+            if step_pkt is not None and i <= step_pkt + 3:
+                if np.max(np.abs(x)) > 30000:
+                    glitch.append(f"packet {i}: near full scale")
+                if np.count_nonzero(x == 0) > len(x) // 4:
+                    glitch.append(f"packet {i}: {np.count_nonzero(x == 0)} zero samples")
+        after = [db(x) for i, _, x in pk if step_pkt is not None and step_pkt + 2 <= i < step_pkt + 14]
+        out["steps"].append({"to_gain": gain, "reinit": reinit, "sent_after_packet": start,
+                             "restart_packet": restart, "level_step_packet": step_pkt,
+                             "step_at_sample_in_packet": step_sample,
+                             "level_before_db": None if ref is None else round(ref, 1),
+                             "level_after_db": round(float(np.median(after)), 1) if after else None,
+                             "glitches": glitch,
+                             "flags_around": {i: hex(f) for i, f, _ in pk if start - 1 <= i <= start + 6}})
+    summary("gain_steps", out)
 
 
 if __name__ == "__main__" and not os.environ.get("KIWIPROBE_LIB"):

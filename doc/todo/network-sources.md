@@ -56,7 +56,7 @@ Checked live on `sdr.mimosys.net`.
 
 Open, in order:
 
-1. **Narrow mode: mono SSB as a DDC substitute.** One SND socket, `SET mod=usb`, low_cut ≥ 100 Hz, high_cut about
+1. **Narrow mode: mono SSB as a DDC substitute.** Design: [kiwisdr-narrow-mode.md](kiwisdr-narrow-mode.md). One SND socket, `SET mod=usb`, low_cut ≥ 100 Hz, high_cut about
    5 000 Hz, station 1–4 kHz above the dial; convert the mono back to true IQ (shift −3 kHz, low-pass, 6 kS/s), so no
    mirror image. `SET agc=0 … manGain=G` (a plain multiply), `SET compression=0`. 24 kB/s instead of 49 + waterfall,
    one app slot, works with `ext_api` 1, local FFT for the waterfall. Rule: if every active VFO fits one 4.8 kHz span,
