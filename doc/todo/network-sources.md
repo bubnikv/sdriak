@@ -49,6 +49,11 @@ Android.
 
 The probe scripts `connect_one.py` and `kiwiprobe.py` (test K1) use the app path only.
 
+The server waterfall arrives ADPCM-compressed (`SET wf_comp=1`, the Kiwi's default) and `KiwiWaterfallClient` decodes
+it (`utils/proto/ima_adpcm.h`): half the receiver's upload above zoom 0, which the server sends plain. "Compressed
+waterfall" in the source menu (on by default, saved as `kiwisdr_wf_compression`) asks for exact levels instead.
+Checked live on `sdr.mimosys.net`.
+
 Open, in order:
 
 1. **Narrow mode: mono SSB as a DDC substitute.** One SND socket, `SET mod=usb`, low_cut ≥ 100 Hz, high_cut about

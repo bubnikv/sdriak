@@ -9,14 +9,17 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "utils/proto/websock.h"
 
 // KiwiSDR waterfall (W/F) client, the krec form of the protocol: a second
 // websocket /<ts>/W/F with the SND connection's ts, which the server pairs
 // with it on one receiver channel. Opened before SND, so it claims a
-// waterfall-capable channel that SND then joins. Uncompressed frames only
-// (wf_comp=0). Protocol facts from jks-prv/Beagle_SDR_GPS (rx_waterfall.cpp)
+// waterfall-capable channel that SND then joins. Frames come ADPCM-compressed
+// by default (wf_comp=1, half the bytes; the server sends zoom 0 plain) and are
+// decoded here; setCompression(false) asks for plain bins, whose levels are
+// exact. Protocol facts from jks-prv/Beagle_SDR_GPS (rx_waterfall.cpp)
 // and kiwiclient; see doc/research/kiwisdr-streams.md section 3.
 class KiwiWaterfallClient {
 public:
@@ -26,8 +29,8 @@ public:
     // wf_speed: 1, 5, 13 and 23 frames/s.
     static constexpr int kMinSpeed = 1;
     static constexpr int kMaxSpeed = 4;
-    // 5 frames/s, about 5 kB/s; the fastest takes about 22 kB/s of the
-    // owner's uplink.
+    // 5 frames/s, about 5 kB/s uncompressed and half that with ADPCM; the
+    // fastest takes about 22 kB/s of the owner's uplink uncompressed.
     static constexpr int kDefaultSpeed = 2;
 
     // The wf_setup message.
@@ -52,9 +55,16 @@ public:
     };
 
     static constexpr uint32_t kFlagCompressed = 0x10000;
+    // A compressed line codes this many copies of its first bin ahead of the
+    // bins, so the ADPCM predictor has settled when they start.
+    static constexpr int kAdpcmPad = 10;
 
     // "W/F", pad, x_bin (LE32), flags|zoom (LE32), seq (LE32), bins.
     static bool parseFrame(const std::string& msg, Frame& frame);
+    // Decodes a compressed line (`bytes` packed bytes) into bins, without the
+    // pad. Returns the number of bins, 0 when the payload is too short or
+    // capacity is below 2 * bytes.
+    static int decompress(const uint8_t* payload, int bytes, uint8_t* bins, int capacity);
 
     // Display geometry of a frame: start of bin 0 and the span, baseband Hz.
     static double frameStartHz(const Setup& setup, uint32_t xBin);
@@ -88,8 +98,11 @@ public:
     // Any thread; dropped while the connection is not set up.
     void setView(int zoom, double cfKhz);
     void setSpeed(int speed);
+    // ADPCM frames (true, the default) or plain bins. Kept across start().
+    void setCompression(bool compressed);
+    bool compression() const { return m_compression.load(); }
 
-    // Receive thread: every uncompressed frame, after wf_setup.
+    // Receive thread: every frame after wf_setup, compressed ones decoded.
     std::function<void(const Frame&)> onFrame = [](const Frame&) {};
 
 private:
@@ -115,10 +128,12 @@ private:
     std::string m_reason;
 
     std::atomic<int> m_speed{kDefaultSpeed};
+    std::atomic<bool> m_compression{true};
     std::atomic<int> m_zoom{0};
     std::atomic<double> m_cfKhz{15000.0};
 
     // Receive thread only.
     std::map<std::string, std::string> m_keyValues;
+    std::vector<uint8_t> m_decoded;
     Clock::time_point m_lastPing;
 };

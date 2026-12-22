@@ -201,7 +201,7 @@ the deepest zoom actually served (§8.3).
 | `SET zoom=<z> cf=<kHz>` | zoom level 0…`zoom_max`, centre frequency; server v1.329 and later |
 | `SET zoom=<z> start=<counter>` | the older form; `start` in units of `HZperStart` = `ui_srate / (1024 << MAX_ZOOM)`, about 1.79 Hz on a 30 MHz Kiwi |
 | `SET wf_speed=<0…4>` | 0 off, then 1, 5, 13, 23 frames/s (odd rates, chosen so periodic signals do not beat with the frame rate) |
-| `SET wf_comp=<0/1>` | IMA ADPCM, about 2:1 |
+| `SET wf_comp=<0/1>` | IMA ADPCM, about 2:1; on by default. Never applied at zoom 0 (`use_compression = compression && zoom != 0` in `rx_waterfall.cpp`, because of narrow strong carriers), so each frame's flag decides |
 | `SET interp=<n>` | how FFT bins are reduced to 1 024 pixels: max, min, last, drop, CMA, +10 for CIC compensation; the Kiwi UI default is 13 (drop + CIC) |
 | `SET maxdb=<n> mindb=<n>` | the client's colour range; used for auto-aperture reports, does **not** change the encoding (§3.2) |
 | `SET aper=… algo=… param=…` | server-side auto-scaling; the server answers `MSG maxdb=…`, `MSG mindb=…` |
@@ -364,9 +364,10 @@ These requirements shaped the core pieces in
 1. **A W/F client.** It is a second `WSClient` with its own receive thread.
    * **Connect:** the same `ts` as SND, opened **before** SND; auth, ident,
      keepalive.
-   * **Setup:** `SET wf_speed=4`, `SET interp=13`, `SET wf_comp=0`
-     (compression can follow later). Then `SET zoom=<z> cf=<kHz>`, minus
-     `freq_offset`, as SND does.
+   * **Setup:** `SET wf_speed=2` (5 frames/s), `SET interp=13`,
+     `SET wf_comp=1` (ADPCM, decoded per frame; "Compressed waterfall" in the
+     source menu turns it off for exact levels). Then `SET zoom=<z> cf=<kHz>`,
+     minus `freq_offset`, as SND does.
    * **Each frame:** decode `byte − 255 + wf_cal` and call
      `pushSpectrum()` with startHz/spanHz from `x_bin_server` and the zoom,
      plus `seq`.
@@ -378,7 +379,7 @@ These requirements shaped the core pieces in
    * The IQ window policy, with a 12 kHz usable width set by the passband.
    * Commit on `NEW_FREQ`.
    * Presentation delay from the prebuffer fill.
-3. **Later:** `wf_comp` ADPCM decoding; server auto-aperture as an
+3. **Later:** server auto-aperture as an
    auto-range hint; history resampling on zoom; sample-exact window
    switching (the plan's Phase 4).
 
@@ -516,6 +517,7 @@ one session at a time.
 | retune latency on a real Kiwi | same | `NEW_FREQ` packet arrived 102–435 ms after the command (RTT 61–667 ms at the time) |
 | retune latency, UberSDR | `websdr.heppen.be` (UberSDR, 50 users, 240-sample packets, TDF) | the switch packet arrived **60–122 ms** after the command in five of six retunes and 384 ms once (RTT 67–422 ms). The switch was abrupt (24 samples). **Flags were `0x08` only: no `NEW_FREQ` at any point.** |
 | waterfall ADPCM | `df6dbf.ddns.net`, `ams.dedyn.io` | compressed frames are **517 bytes against 1 024** (−50 %). **Drop the first 10 decoded samples:** the pad precedes the data (`ADPCM_PAD` in `wf_pkt_t`). Decoded values are the byte values: mean absolute difference from plain frames 0.85–1.1 dB, RMS 2.1 dB, against 1.45–1.49 dB between two plain runs. kiwiclient's `samples[:len-10]` drops the **last** 10 instead, which shifts every bin by 10 (RMS 3.9–4.1 dB) and looks like a kiwiclient bug. |
+| waterfall ADPCM in SDRIAK, 2026-12-22 | `sdr.mimosys.net:8074`, 7 074 kHz | zoom 0: 25 frames, none compressed; zoom 8: 39 of 39 compressed and decoded by `KiwiWaterfallClient`, mean −98.0 dBm against −99.2 dBm in a plain run 20 s later, peaks −53 and −52 dBm |
 
 ### 8.7 Fourth batch: the server waterfall client
 

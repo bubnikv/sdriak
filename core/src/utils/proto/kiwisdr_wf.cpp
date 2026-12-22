@@ -4,10 +4,12 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <locale>
 #include <sstream>
 
 #include "utils/flog.h"
+#include "utils/proto/ima_adpcm.h"
 #include "utils/proto/kiwisdr.h"
 #include "utils/url.h"
 
@@ -40,6 +42,14 @@ bool KiwiWaterfallClient::parseFrame(const std::string& msg, Frame& frame) {
     frame.bins = b + kHeader;
     frame.count = (int)(msg.size() - kHeader);
     return true;
+}
+
+int KiwiWaterfallClient::decompress(const uint8_t* payload, int bytes, uint8_t* bins, int capacity) {
+    if (bytes <= 0 || 2 * bytes <= kAdpcmPad || capacity < 2 * bytes) { return 0; }
+    ima_adpcm::decodeU8(payload, (size_t)bytes, bins);
+    const int n = 2 * bytes - kAdpcmPad;
+    std::memmove(bins, bins + kAdpcmPad, (size_t)n);
+    return n;
 }
 
 double KiwiWaterfallClient::frameStartHz(const Setup& setup, uint32_t xBin) {
@@ -160,6 +170,12 @@ void KiwiWaterfallClient::setSpeed(int speed) {
     m_ws.queueString("SET wf_speed=" + std::to_string(m_speed.load()), "speed");
 }
 
+void KiwiWaterfallClient::setCompression(bool compressed) {
+    m_compression = compressed;
+    if (!available()) { return; }
+    m_ws.queueString(compressed ? "SET wf_comp=1" : "SET wf_comp=0", "compression");
+}
+
 bool KiwiWaterfallClient::trySend(const std::string& cmd) {
     try {
         m_ws.sendString(cmd);
@@ -176,7 +192,14 @@ void KiwiWaterfallClient::onMessage(const std::string& msg) {
     if (msg.compare(0, 3, "W/F") == 0) {
         if (!m_ready.load()) { return; }
         Frame frame;
-        if (!parseFrame(msg, frame) || (frame.flags & kFlagCompressed)) { return; }
+        if (!parseFrame(msg, frame)) { return; }
+        if (frame.flags & kFlagCompressed) {
+            m_decoded.resize((size_t)frame.count * 2);
+            const int n = decompress(frame.bins, frame.count, m_decoded.data(), (int)m_decoded.size());
+            if (n <= 0) { return; }
+            frame.bins = m_decoded.data();
+            frame.count = n;
+        }
         onFrame(frame);
         return;
     }
@@ -235,7 +258,7 @@ void KiwiWaterfallClient::becomeReady() {
     }
     trySend("SET wf_speed=" + std::to_string(m_speed.load()));
     trySend("SET interp=13");
-    trySend("SET wf_comp=0");
+    trySend(m_compression.load() ? "SET wf_comp=1" : "SET wf_comp=0");
     // As kiwiclient and the web UI send it; the range does not change the
     // bin encoding (research section 3.2).
     trySend("SET maxdb=-10 mindb=-110");

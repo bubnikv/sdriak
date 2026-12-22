@@ -16,10 +16,10 @@
 // `websock_tests --kiwi-client host:port` runs KiwiSDRClient's whole connect
 // path once: the /VER scheme probe, then the websocket, until IQ arrives;
 // with --via-test-proxy after it, through the in-process authenticating proxy.
-// `websock_tests --kiwi-waterfall host:port [kHz]` runs one session with the
+// `websock_tests --kiwi-waterfall host:port [kHz [plain]]` runs one session with the
 // server waterfall: W/F first, then SND; zoom 0, then zoom 8 around the
 // tuned frequency (default 10 000 kHz); prints the setup and each zoom's
-// frames.
+// frames. `plain` asks for uncompressed frames (wf_comp=0).
 #include <utils/base64.h>
 #include <utils/networking.h>
 #include <utils/proto/picohash.h>
@@ -1230,6 +1230,68 @@ namespace {
         return m;
     }
 
+    // KiwiSDR's waterfall encoder (rx/csdr/ima_adpcm.cpp, encode_ima_adpcm_u8_e8)
+    // written out again: kKiwiPad copies of the first bin, then the bins, fresh
+    // state per line. recon receives what a correct decoder must reproduce.
+    std::string kiwiAdpcmLine(const std::vector<uint8_t>& bins, std::vector<uint8_t>& recon) {
+        static const int step[89] = { 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50,
+            55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449,
+            494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749,
+            3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
+            15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767 };
+        static const int adjust[16] = { -1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8 };
+        std::vector<uint8_t> in((size_t)KiwiWaterfallClient::kAdpcmPad, bins[0]);
+        in.insert(in.end(), bins.begin(), bins.end());
+        int prev = 0, index = 0;
+        auto encode = [&](int sample) {
+            int diff = sample - prev, st = step[index], code = 0;
+            if (diff < 0) { code = 8; diff = -diff; }
+            if (diff >= st) { code |= 4; diff -= st; }
+            st >>= 1;
+            if (diff >= st) { code |= 2; diff -= st; }
+            st >>= 1;
+            if (diff >= st) { code |= 1; }
+            const int s0 = step[index];
+            int d = s0 >> 3;
+            if (code & 1) { d += s0 >> 2; }
+            if (code & 2) { d += s0 >> 1; }
+            if (code & 4) { d += s0; }
+            prev = std::clamp(prev + ((code & 8) ? -d : d), 0, 255);
+            index = std::clamp(index + adjust[code], 0, 88);
+            return code;
+        };
+        std::string out;
+        recon.clear();
+        for (size_t i = 0; i + 1 < in.size(); i += 2) {
+            const int lo = encode(in[i]);
+            const int loValue = prev;
+            const int hi = encode(in[i + 1]);
+            out.push_back((char)(lo | (hi << 4)));
+            if (i >= (size_t)KiwiWaterfallClient::kAdpcmPad) { recon.push_back((uint8_t)loValue); recon.push_back((uint8_t)prev); }
+        }
+        return out;
+    }
+
+    void kiwiDecompressWf() {
+        // A noise floor with a strong carrier: the case ADPCM handles worst.
+        std::vector<uint8_t> bins(KiwiWaterfallClient::kBins), recon;
+        for (int i = 0; i < KiwiWaterfallClient::kBins; i++) {
+            bins[(size_t)i] = (uint8_t)(140 + (i * 7919) % 9 + (std::abs(i - 600) < 3 ? 60 : 0));
+        }
+        const std::string packed = kiwiAdpcmLine(bins, recon);
+        require(packed.size() == 517, "ADPCM line of 517 bytes, as live Kiwis send");
+        std::vector<uint8_t> out(packed.size() * 2);
+        const int n = KiwiWaterfallClient::decompress(reinterpret_cast<const uint8_t*>(packed.data()), (int)packed.size(), out.data(), (int)out.size());
+        require(n == KiwiWaterfallClient::kBins, "1024 bins after the pad, got " + std::to_string(n));
+        require(std::equal(recon.begin(), recon.end(), out.begin()), "decoded bins equal the encoder's reconstruction");
+        int worst = 0;
+        for (int i = 0; i < 590; i++) { worst = std::max(worst, std::abs((int)out[(size_t)i] - (int)bins[(size_t)i])); }
+        require(worst <= 6, "noise floor within 6 dB before the carrier, worst " + std::to_string(worst));
+        require(KiwiWaterfallClient::decompress(out.data(), 5, out.data(), (int)out.size()) == 0, "line shorter than the pad");
+        require(KiwiWaterfallClient::decompress(reinterpret_cast<const uint8_t*>(packed.data()), (int)packed.size(), out.data(), 100) == 0,
+                "capacity below 2 * bytes");
+    }
+
     void kiwiParseWf() {
         KiwiWaterfallClient::Frame f;
         const std::string msg = wfPacket(82399, 10 | KiwiWaterfallClient::kFlagCompressed, 77, 200);
@@ -1268,7 +1330,12 @@ namespace {
             p.send(frame(2, "MSG center_freq=15000000 bandwidth=30000000 adc_clk_nom=66666600"));
             p.send(frame(2, "MSG wf_fft_size=1024 wf_fps=23 wf_fps_max=23 zoom_max=14 zoom_cap=11 rx_chans=4 wf_chans=4 wf_chans_real=4 wf_cal=-13 wf_setup"));
             if (!k.waitCommand(p, "SET zoom=")) { return; }
-            for (uint32_t i = 0; i < 3; i++) { p.send(frame(2, wfPacket(82399, 10, 5 + i, 200))); }
+            for (uint32_t i = 0; i < 2; i++) { p.send(frame(2, wfPacket(82399, 10, 5 + i, 200))); }
+            // One line as the server compresses it: header, then 517 ADPCM bytes.
+            std::string m = wfPacket(82399, 10 | KiwiWaterfallClient::kFlagCompressed, 7, 200).substr(0, 16);
+            std::vector<uint8_t> recon;
+            m += kiwiAdpcmLine(std::vector<uint8_t>(KiwiWaterfallClient::kBins, 200), recon);
+            p.send(frame(2, m));
             k.drain(p);
         };
         kiwi.session = [](Peer& p, FakeKiwi& k, const std::string&) { fakeSndSession(p, k); };
@@ -1278,7 +1345,11 @@ namespace {
         std::atomic<int> frames{0};
         std::atomic<bool> frameOk{true};
         wf.onFrame = [&](const KiwiWaterfallClient::Frame& f) {
-            if (f.zoom != 10 || f.xBin != 82399 || f.count != 1024 || f.bins[0] != 200) { frameOk = false; }
+            // The compressed line decodes to values near 200 (the predictor
+            // climbs from 0 through the pad).
+            if (f.zoom != 10 || f.xBin != 82399 || f.count != 1024 || std::abs((int)f.bins[0] - 200) > 8 || std::abs((int)f.bins[1023] - 200) > 8) {
+                frameOk = false;
+            }
             frames++;
         };
         KiwiSDRClient client;
@@ -1307,7 +1378,7 @@ namespace {
         require(setup.zoomMax == 14 && setup.zoomCap == 11 && setup.wfChans == 4 && setup.wfCalDb == -13.0 && setup.bandwidthHz == 30e6,
                 "waterfall: setup fields");
         require(kiwi.sent("SET auth t=kiwi p=") && kiwi.sent("SET wf_speed=3") && kiwi.sent("SET interp=13") &&
-                kiwi.sent("SET wf_comp=0") && kiwi.sent("SET zoom=0 cf=14074.000"), "waterfall: setup commands");
+                kiwi.sent("SET wf_comp=1") && kiwi.sent("SET zoom=0 cf=14074.000"), "waterfall: setup commands");
         require(!wf.available(), "waterfall: still available after stop");
     }
 
@@ -1601,9 +1672,10 @@ namespace {
 }
 
 namespace {
-    int kiwiWaterfall(const std::string& hostPort, double tuneKhz) {
+    int kiwiWaterfall(const std::string& hostPort, double tuneKhz, bool plain) {
         struct ZoomStats {
             int frames = 0;
+            int compressed = 0;
             uint32_t xBin = 0;
             int peakBin = 0;
             float peakDbm = -999.0f;
@@ -1617,6 +1689,7 @@ namespace {
             std::lock_guard<std::mutex> lock(mtx);
             ZoomStats& z = stats[f.zoom];
             z.frames++;
+            if (f.flags & KiwiWaterfallClient::kFlagCompressed) { z.compressed++; }
             z.xBin = f.xBin;
             double sum = 0.0;
             for (int i = 0; i < f.count; i++) {
@@ -1626,6 +1699,7 @@ namespace {
             }
             z.meanDbm = sum / f.count;
         };
+        wf.setCompression(!plain);
         KiwiSDRClient client;
         std::atomic<int> samples{0};
         std::atomic<bool> connected{false};
@@ -1660,8 +1734,8 @@ namespace {
             for (const auto& [zoom, z] : stats) {
                 const double start = KiwiWaterfallClient::frameStartHz(setup, z.xBin);
                 const double span = KiwiWaterfallClient::zoomSpanHz(setup, zoom);
-                std::printf("zoom %2d:   %d frames, start %.3f kHz span %.3f kHz, mean %.1f dBm, peak %.1f dBm at %.3f kHz\n",
-                            zoom, z.frames, start / 1e3, span / 1e3, z.meanDbm, z.peakDbm,
+                std::printf("zoom %2d:   %d frames (%d compressed), start %.3f kHz span %.3f kHz, mean %.1f dBm, peak %.1f dBm at %.3f kHz\n",
+                            zoom, z.frames, z.compressed, start / 1e3, span / 1e3, z.meanDbm, z.peakDbm,
                             (start + (z.peakBin + 0.5) * span / KiwiWaterfallClient::kBins) / 1e3);
             }
         }
@@ -1687,7 +1761,7 @@ int main(int argc, char** argv) {
         return kiwiClient(argv[2]);
     }
     if (argc >= 3 && std::string(argv[1]) == "--kiwi-waterfall") {
-        return kiwiWaterfall(argv[2], argc >= 4 ? std::atof(argv[3]) : 10000.0);
+        return kiwiWaterfall(argv[2], argc >= 4 ? std::atof(argv[3]) : 10000.0, argc >= 5 && std::string(argv[4]) == "plain");
     }
     if (argc >= 3 && std::string(argv[1]) == "--live") {
         return live(argv[2], argc >= 4 && std::string(argv[3]) == "--kiwi");
@@ -1738,6 +1812,7 @@ int main(int argc, char** argv) {
         { "kiwi: no app slot is a refusal", kiwiNoAppSlot },
         { "kiwi: one app slot goes to SND", kiwiOneAppSlot },
         { "kiwi: parse W/F frame", kiwiParseWf },
+        { "kiwi: decode an ADPCM W/F line", kiwiDecompressWf },
         { "kiwi: fake server waterfall", kiwiFakeWaterfall },
         { "kiwi: waterfall-only bridge and constant zoom headers", kiwiFakeWaterfallOnly },
         { "kiwi: fake server waterfall busy", kiwiFakeWaterfallBusy },

@@ -167,6 +167,7 @@ struct KiwiSDRSourceModule : public ModuleManager::Instance {
             serverWaterfall = configAccess.value("kiwisdr_server_waterfall", true);
             wfSpeed = std::clamp<int>(configAccess.value("kiwisdr_wf_speed", KiwiWaterfallClient::kDefaultSpeed),
                                       KiwiWaterfallClient::kMinSpeed, KiwiWaterfallClient::kMaxSpeed);
+            wfCompression = configAccess.value("kiwisdr_wf_compression", true);
             recent = configAccess.value("kiwisdr_recent", json());
         }
         // Parsed outside the access: loadRecent() walks the whole list and
@@ -754,6 +755,7 @@ struct KiwiSDRSourceModule : public ModuleManager::Instance {
         }
         _this->kiwiSdrClient.waterfall = _this->serverWaterfall ? &_this->wfClient : nullptr;
         _this->kiwiSdrClient.waterfallSpeed = _this->wfSpeed;
+        _this->wfClient.setCompression(_this->wfCompression);
         _this->kiwiSdrClient.waterfallCfKhz = _this->lastTuneFrequency / 1e3;
         _this->kiwiSdrClient.start();
         flog::info("KiwiSDRSourceModule '{0}': Start!", _this->name);
@@ -946,6 +948,15 @@ struct KiwiSDRSourceModule : public ModuleManager::Instance {
                 _this->wfClient.setSpeed(_this->wfSpeed);
                 config.edit().set("kiwisdr_wf_speed", _this->wfSpeed);
             }
+            // ADPCM halves the receiver's upload; its levels can be off by
+            // several dB just after a strong, narrow carrier.
+            if (ImGui::Checkbox(("Compressed waterfall##_kiwisdr_wf_comp_" + _this->name).c_str(), &_this->wfCompression)) {
+                _this->wfClient.setCompression(_this->wfCompression);
+                config.edit().set("kiwisdr_wf_compression", _this->wfCompression);
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Half the receiver's upload. Off: exact levels, for measuring.");
+            }
             if (playing && _this->connected.load()) {
                 if (_this->providerRegistered) {
                     const auto setup = _this->wfClient.setup();
@@ -1018,6 +1029,7 @@ struct KiwiSDRSourceModule : public ModuleManager::Instance {
     // Server waterfall settings (config), UI thread.
     bool serverWaterfall = true;
     int wfSpeed = KiwiWaterfallClient::kDefaultSpeed;
+    bool wfCompression = true;
     // UI thread.
     Provider provider;
     // Written on the UI thread; the tune path reads it on any thread.
