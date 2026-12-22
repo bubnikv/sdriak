@@ -5,6 +5,7 @@
 #include "imgui_impl_opengl3.h"
 #include <GLFW/glfw3.h>
 #include <utils/flog.h>
+#include <utils/web_link.h>
 #include <utils/opengl_include_code.h>
 #include <version.h>
 #include <core.h>
@@ -180,6 +181,8 @@ namespace backend {
         // Setup Dear ImGui context
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
+        // Links (ImGui::TextLinkOpenURL) open through the checked, non-blocking path.
+        ImGui::GetPlatformIO().Platform_OpenInShellFn = [](ImGuiContext*, const char* url) { return url && weblink::open(url); };
         common::configureImGuiIO();
 
         // Setup Platform/Renderer bindings

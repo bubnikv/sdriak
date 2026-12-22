@@ -63,6 +63,7 @@ namespace remote {
         // Cached by updateVisibility() for entries in m_entries.
         bool entryVisible(const RemoteEntry& e) const;
         bool entryConnectable(const RemoteEntry& e) const;
+        bool entryWebOnly(const RemoteEntry& e) const;
         bool computeVisible(const RemoteEntry& e, const std::string& searchText, const std::string& needle) const;
         void updateVisibility();
         // First visible member, or -1.
@@ -100,6 +101,7 @@ namespace remote {
         std::vector<RemoteEntry> m_entries;
         std::vector<uint8_t> m_visible;
         std::vector<std::string> m_searchText;
+        std::vector<uint8_t> m_webOnly; // per m_entries index, webOnlyReason() cached by rebuild()
         std::map<RemoteKind, bool> m_tlsSupport;
         uint64_t m_handlerGeneration = 0;
         uint64_t m_filterFrequency = 0;

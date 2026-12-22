@@ -576,6 +576,22 @@ class MainActivity : NativeActivity() {
     }
 
     /**
+     * Shows url in the default browser (backend::openUrl, from a worker
+     * thread). False when no app on the device can show web pages.
+     */
+    fun openUrl(url: String): Boolean {
+        return try {
+            val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            true
+        } catch (e: Exception) {
+            Log.w("SDRIAK", "openUrl failed: " + e)
+            false
+        }
+    }
+
+    /**
      * The system HTTP proxy as "host:port\nexclusion,exclusion", or "" when
      * there is none. Read by net::proxy (core/src/utils/proxy.cpp) in system
      * mode, from any native thread via JNI. A PAC-only setup has no

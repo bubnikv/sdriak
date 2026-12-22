@@ -167,6 +167,10 @@ if (OPT_BUILD_TESTS AND NOT ANDROID)
     target_link_libraries(remote_directory_tests PRIVATE sdrpp_core)
     add_test(NAME remote_directory_tests COMMAND remote_directory_tests)
 
+    add_executable(web_link_tests tests/web_link_tests.cpp)
+    target_link_libraries(web_link_tests PRIVATE sdrpp_core)
+    add_test(NAME web_link_tests COMMAND web_link_tests)
+
     add_executable(proxy_socket_tests tests/proxy_socket_tests.cpp tests/proxy_socket_tests_proxy.cpp)
     target_link_libraries(proxy_socket_tests PRIVATE sdrpp_core)
     add_test(NAME proxy_socket_tests COMMAND proxy_socket_tests)

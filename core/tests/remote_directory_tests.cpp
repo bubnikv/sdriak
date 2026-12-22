@@ -51,6 +51,40 @@ namespace {
         require(d > 980 && d < 1050, "Prague-London distance " + std::to_string(d));
     }
 
+    void webOnly() {
+        auto kiwi = [](const std::string& host, const char* extApi) {
+            remote::RemoteEntry e;
+            e.kind = remote::RemoteKind::KiwiSDR;
+            e.target.scheme = "http";
+            e.target.host = host;
+            e.target.port = 8073;
+            if (extApi) { e.details.emplace_back("EXT API", extApi); }
+            return e;
+        };
+#ifndef SDRIAK_KIWISDR_ALLOW_PROXY
+        require(!remote::webOnlyReason(kiwi("abc123.proxy.kiwisdr.com", "3")).empty(), "proxied host is web only");
+        require(!remote::webOnlyReason(kiwi("Kiwi.Proxy2.KiwiSDR.com.", nullptr)).empty(), "proxy2, any case, absolute name");
+        require(!remote::webOnlyReason(kiwi("kiwisdr.com", nullptr)).empty(), "kiwisdr.com itself");
+#else
+        require(remote::webOnlyReason(kiwi("abc123.proxy.kiwisdr.com", "3")).empty(), "proxy allowed by the build option");
+#endif
+        require(remote::webOnlyReason(kiwi("notkiwisdr.com", "3")).empty(), "a look-alike domain is not the proxy");
+        require(!remote::webOnlyReason(kiwi("kiwi.example.org", "0")).empty(), "ext_api 0 is web only");
+        require(remote::webOnlyReason(kiwi("kiwi.example.org", "1")).empty(), "ext_api 1 may be tried");
+        require(remote::webOnlyReason(kiwi("kiwi.example.org", nullptr)).empty(), "no ext_api listed (Web-888, Receiverbook)");
+        auto owrx = kiwi("abc123.proxy.kiwisdr.com", "0");
+        owrx.kind = remote::RemoteKind::OpenWebRX;
+        require(remote::webOnlyReason(owrx).empty(), "other kinds are never web only");
+        const auto parsed = remote::parseKiwiSDRDirectory(
+            "var kiwisdr_com =\n[\n"
+            "{\"name\":\"Closed\",\"url\":\"http://kiwi.example.org:8073\",\"loc\":\"Here\",\"gps\":\"(50.0, 14.0)\","
+            "\"snr\":\"20,15\",\"users\":\"0\",\"users_max\":\"4\",\"offline\":\"no\",\"ext_api\":\"0\"},\n"
+            "]\n;");
+        require(parsed.size() == 1 && !remote::webOnlyReason(parsed[0]).empty(), "directory ext_api 0 marks the entry");
+        const auto back = remote::entryFromJson(remote::entryToJson(parsed[0]));
+        require(back && !remote::webOnlyReason(*back).empty(), "a saved favourite or recent keeps the marking");
+    }
+
     void owrxVersions() {
         require(remote::owrxVersionHasIq("1.2.129"), "1.2.129");
         require(remote::owrxVersionHasIq("1.2.130"), "1.2.130");
@@ -289,6 +323,7 @@ int main(int argc, char** argv) {
         { "targets", targets },
         { "maidenhead", maidenhead },
         { "openwebrx versions", owrxVersions },
+        { "web only", webOnly },
         { "kiwisdr parser", kiwiParser },
         { "rx-888 parser", rx888Parser },
         { "sdr-list parser", sdrListParser },

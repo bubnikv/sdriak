@@ -144,6 +144,10 @@ MSG
     exit 1
 fi
 
+# SDRIAK hands the originals back to programs it starts (the web browser),
+# so they do not load the libraries bundled here.
+export SDRIAK_ORIG_LD_LIBRARY_PATH="${LD_LIBRARY_PATH-}"
+export SDRIAK_ORIG_PATH="${PATH}"
 export LD_LIBRARY_PATH="${HERE}/usr/lib:${LD_LIBRARY_PATH}"
 export PATH="${HERE}/usr/bin:${PATH}"
 exec "${HERE}/usr/bin/sdriak" "$@"

@@ -77,6 +77,12 @@ namespace remote {
         std::string detail(const std::string& key) const;
     };
 
+    // Why a receiver can only be used from a web browser, empty when an app
+    // may try it. KiwiSDR only: one reached through the kiwisdr.com proxies,
+    // which refuse apps (KiwiSDRClient::isBlockedHost), or one whose owner
+    // admits no apps (ext_api 0 in the directory).
+    std::string webOnlyReason(const RemoteEntry& entry);
+
     nlohmann::json entryToJson(const RemoteEntry& entry);
     std::optional<RemoteEntry> entryFromJson(const nlohmann::json& j);
 

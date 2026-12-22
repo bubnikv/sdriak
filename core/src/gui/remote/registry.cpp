@@ -42,6 +42,7 @@ namespace remote {
     }
 
     std::string Registry::unavailableReason(const RemoteEntry& entry) const {
+        if (std::string web = webOnlyReason(entry); !web.empty()) { return web; }
         std::lock_guard lck(m_mtx);
         auto it = m_handlers.find(entry.kind);
         if (it == m_handlers.end()) { return std::string("The ") + kindName(entry.kind) + " source is not loaded"; }

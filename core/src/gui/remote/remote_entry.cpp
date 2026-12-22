@@ -1,5 +1,7 @@
 #include "remote_entry.h"
 
+#include <utils/proto/kiwisdr.h>
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -136,6 +138,15 @@ namespace remote {
         for (const auto& [k, v] : details) {
             if (k == key) { return v; }
         }
+        return {};
+    }
+
+    std::string webOnlyReason(const RemoteEntry& entry) {
+        if (entry.kind != RemoteKind::KiwiSDR) { return {}; }
+        if (KiwiSDRClient::isBlockedHost(entry.target.host)) {
+            return "Web only: reached through the kiwisdr.com proxy, which does not admit apps";
+        }
+        if (entry.detail("EXT API") == "0") { return "Web only: the owner admits no apps (ext_api 0)"; }
         return {};
     }
 

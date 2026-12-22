@@ -45,6 +45,7 @@
 #include <gui/widgets/simple_widgets.h>
 #include <signal_path/signal_path.h>
 #include <utils/flog.h>
+#include <utils/web_link.h>
 
 namespace remote {
 
@@ -203,8 +204,11 @@ namespace remote {
         m_entries = std::move(merged);
         m_searchText.clear();
         m_searchText.reserve(m_entries.size());
+        m_webOnly.clear();
+        m_webOnly.reserve(m_entries.size());
         for (const auto& e : m_entries) {
             m_searchText.push_back(lower(e.name + " " + e.location + " " + e.target.host + " " + kindName(e.kind)));
+            m_webOnly.push_back(webOnlyReason(e).empty() ? 0 : 1);
         }
         m_visibilityDirty = true;
 
@@ -255,7 +259,14 @@ namespace remote {
         return m_visible[&e - m_entries.data()] != 0;
     }
 
+    bool RemoteBrowser::entryWebOnly(const RemoteEntry& e) const {
+        const ptrdiff_t i = &e - m_entries.data();
+        if (i >= 0 && (size_t)i < m_webOnly.size()) { return m_webOnly[(size_t)i] != 0; }
+        return !webOnlyReason(e).empty();
+    }
+
     bool RemoteBrowser::entryConnectable(const RemoteEntry& e) const {
+        if (entryWebOnly(e)) { return false; }
         const auto it = m_tlsSupport.find(e.kind);
         return it != m_tlsSupport.end() && (!e.tlsRequired || it->second);
     }
@@ -468,7 +479,7 @@ namespace remote {
         changed |= ImGui::Checkbox(covers, &m_filters.coversFrequency);
         changed |= ImGui::Checkbox("Free slots only", &m_filters.freeOnly);
         changed |= ImGui::Checkbox("Hide full receivers", &m_filters.hideFull);
-        changed |= ImGui::Checkbox("Connectable only (source loaded, TLS supported, IQ)", &m_filters.hideUnconnectable);
+        changed |= ImGui::Checkbox("Connectable only (source loaded, TLS supported, IQ, not web only)", &m_filters.hideUnconnectable);
         changed |= ImGui::Checkbox("SpyServer: owner allows full control", &m_filters.fullControlOnly);
         changed |= ImGui::Checkbox("OpenWebRX+: IQ capable (1.2.129+)", &m_filters.iqOnly);
         changed |= ImGui::Checkbox("Server waterfall available", &m_filters.waterfallOnly);
@@ -494,6 +505,7 @@ namespace remote {
 
     ImU32 RemoteBrowser::stateColor(const RemoteEntry& e) const {
         if (!entryConnectable(e)) {
+            if (entryWebOnly(e)) { return IM_COL32(90, 90, 90, 255); } // web only
             if (e.tlsRequired && m_tlsSupport.count(e.kind)) { return IM_COL32(70, 110, 200, 255); } // needs TLS
             return IM_COL32(90, 90, 90, 255); // not connectable
         }
@@ -826,6 +838,7 @@ namespace remote {
     }
 
     void RemoteBrowser::doPick(const RemoteEntry& e) {
+        if (!webOnlyReason(e).empty()) { return; }
         if (m_pickAction) {
             m_pickAction(e);
         }
@@ -887,12 +900,15 @@ namespace remote {
         // websdr_view adds KiwiSDR receivers itself and needs no handler.
         const std::string blocked = !m_pickAction && handler && handler->connectBlockedReason
             ? handler->connectBlockedReason() : std::string();
-        const bool pickable = m_pickAction ? (e.kind == RemoteKind::KiwiSDR && !e.tlsRequired) : reason.empty() && blocked.empty();
+        // Web-only receivers refuse apps, websdr_view included.
+        const bool pickable = m_pickAction ? (e.kind == RemoteKind::KiwiSDR && !e.tlsRequired && webOnlyReason(e).empty())
+                                           : reason.empty() && blocked.empty();
         ImGui::BeginDisabled(!pickable);
         const bool pick = ImGui::Button((m_pickLabel + "##remote_pick").c_str());
         ImGui::EndDisabled();
-        if (!blocked.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip("%s", blocked.c_str());
+        if (!pickable && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            const std::string& why = !reason.empty() ? reason : blocked;
+            if (!why.empty()) { ImGui::SetTooltip("%s", why.c_str()); }
         }
 
         ImGui::SameLine();
@@ -901,6 +917,25 @@ namespace remote {
         if (e.provider == "recent" && !fav) {
             ImGui::SameLine();
             if (ImGui::Button("Forget")) { forgetRecent(e); }
+        }
+
+        // The receiver's own web page. Web-only receivers can be used only this
+        // way; opening a page in the user's browser is ordinary web use.
+        const std::string page = weblink::pageUrl(e.target.scheme, e.target.host, e.target.port);
+        if (!page.empty()) {
+            ImGui::SameLine();
+            const bool opening = weblink::state() == weblink::State::Opening;
+            ImGui::BeginDisabled(opening);
+            if (ImGui::Button("Open in browser")) { weblink::open(page); }
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) { ImGui::SetTooltip("%s", page.c_str()); }
+            if (weblink::state() == weblink::State::Failed && weblink::lastUrl() == page) {
+                ImGui::TextUnformatted("No web browser could be started.");
+                ImGui::SameLine();
+                if (ImGui::Button("Copy link")) { ImGui::SetClipboardText(page.c_str()); }
+                ImGui::SameLine();
+                ImGui::TextDisabled("%s", page.c_str());
+            }
         }
 
         if (toggleFav) { setFavourite(e, !fav); }

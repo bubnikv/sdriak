@@ -1,4 +1,5 @@
 #include <backend.h>
+#include <utils/web_link.h>
 #include <backend_common.h>
 #include "android_backend.h"
 #include <core.h>
@@ -771,6 +772,8 @@ namespace backend {
         // Setup Dear ImGui context
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
+        // Links (ImGui::TextLinkOpenURL) open through the checked, non-blocking path.
+        ImGui::GetPlatformIO().Platform_OpenInShellFn = [](ImGuiContext*, const char* url) { return url && weblink::open(url); };
         common::configureImGuiIO();
 
         // Setup Platform/Renderer backends
@@ -1121,6 +1124,26 @@ namespace backend {
             io.AddInputCharacter(unicode_character);
 
         return 0;
+    }
+
+    bool openUrl(const std::string& url) {
+        JniSession jni;
+        if (!jni.valid()) { return false; }
+        jmethodID method = jni.env->GetMethodID(jni.clazz, "openUrl", "(Ljava/lang/String;)Z");
+        if (!method) {
+            jni.env->ExceptionClear();
+            jni.env->DeleteLocalRef(jni.clazz);
+            return false;
+        }
+        jstring jurl = jni.env->NewStringUTF(url.c_str());
+        jboolean ok = jni.env->CallBooleanMethod(app->activity->clazz, method, jurl);
+        if (jni.env->ExceptionCheck()) {
+            jni.env->ExceptionClear();
+            ok = JNI_FALSE;
+        }
+        jni.env->DeleteLocalRef(jurl);
+        jni.env->DeleteLocalRef(jni.clazz);
+        return ok == JNI_TRUE;
     }
 
     std::string getSystemProxy() {
