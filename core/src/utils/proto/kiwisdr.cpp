@@ -15,6 +15,7 @@
 #include "utils/flog.h"
 #include "utils/proto/curl_http.h"
 #include "utils/proto/kiwisdr_wf.h"
+#include "utils/proto/kiwisdr_narrow.h"
 #include "utils/url.h"
 
 namespace {
@@ -364,7 +365,7 @@ void KiwiSDRClient::init(const std::string& hostport, bool tls) {
     };
 }
 
-void KiwiSDRClient::handlePacket(const SndPacket& packet) {
+void KiwiSDRClient::handlePacket(SndPacket packet) {
     if (haveSeq) {
         // Forward gaps only (mod 2^32); a repeated or older seq is no loss.
         const uint32_t step = packet.seq - lastSeq;
@@ -400,6 +401,21 @@ void KiwiSDRClient::handlePacket(const SndPacket& packet) {
 
     // Packets of the other mode arrive while a mode switch takes effect.
     if (packet.iq != (currentModulation.load() == TUNE_IQ)) { return; }
+    if (!packet.iq && currentModulation.load() == TUNE_NARROW) {
+        // Narrow: the mono samples sit in the real parts; convert them to the
+        // complex window, undoing the manual gain against the IQ reference.
+        const double rate = (double)audioRate();
+        if (narrowReset.exchange(false) || !monoToIq || monoToIq->sampleRate() != rate) {
+            monoToIq = std::make_unique<KiwiMonoToIq>(rate);
+            narrowDelay = monoToIq->delay();
+        }
+        monoScratch.resize((size_t)packet.count);
+        for (int i = 0; i < packet.count; i++) { monoScratch[(size_t)i] = packet.samples[i].re; }
+        narrowOut.resize((size_t)packet.count);
+        const float gain = (float)std::pow(10.0, (kNarrowReferenceGainDb - narrowGainDb.load()) / 20.0);
+        monoToIq->process(monoScratch.data(), packet.count, narrowOut.data(), gain);
+        packet.samples = narrowOut.data();
+    }
     onPacket(packet);
     onSamples(packet.samples, packet.count);
 }
@@ -433,8 +449,10 @@ void KiwiSDRClient::refuse(const std::string& reason) {
 
 void KiwiSDRClient::tune(double freq, Modulation mod) {
     currentFrequency.store(freq);
-    currentModulation.store(mod);
+    const bool switched = currentModulation.exchange(mod) != mod;
+    if (switched && mod == TUNE_NARROW) { narrowReset = true; }
     if (connected.load()) {
+        if (switched) { sendAgcLine(); }
         sendTuneCommand(freq, mod);
     }
 }
@@ -481,6 +499,10 @@ void KiwiSDRClient::sendTuneCommand(double freq, Modulation mod) {
     case Modulation::TUNE_REAL:
         command = fmt::format("SET mod=usb low_cut=0 high_cut=8000 freq={:.3f}", (serverFreq - 3000) / 1000.0);
         break;
+    case Modulation::TUNE_NARROW:
+        command = fmt::format("SET mod=usb low_cut={:.0f} high_cut={:.0f} freq={:.3f}", KiwiMonoToIq::kLowCutHz,
+                              KiwiMonoToIq::kHighCutHz, (serverFreq - KiwiMonoToIq::kCentreHz) / 1000.0);
+        break;
     }
     newFreqSinceTune = false;
     tuneSentTicks.store(Clock::now().time_since_epoch().count());
@@ -492,6 +514,13 @@ void KiwiSDRClient::sendAgcLine() {
     // always reflects a single, coherent setAgc() — never a mix of
     // before/after values from an in-flight update on another thread.
     AgcSettings snap = getAgc();
+    if (currentModulation.load() == TUNE_NARROW) {
+        // AGC off at the narrow gain: the output is compensated for it, so the
+        // stream keeps one scale (doc/todo/kiwisdr-narrow-mode.md).
+        snap.enabled = false;
+        snap.hang = false;
+        snap.manualGainDb = narrowGainDb.load();
+    }
     wsClient.queueString(fmt::format("SET agc={} hang={} thresh={} slope={} decay={} manGain={}",
                                      snap.enabled ? 1 : 0,
                                      snap.hang ? 1 : 0,

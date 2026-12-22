@@ -37,6 +37,7 @@
 #include <dsp/buffer/prebuffer.h>
 #include "utils/proto/kiwisdr.h"
 #include "utils/proto/kiwisdr_wf.h"
+#include "utils/proto/kiwisdr_narrow.h"
 #include <signal_path/spectrum_provider.h>
 #include <signal_path/iq_window_policy.h>
 #include "utils/url.h"
@@ -168,6 +169,7 @@ struct KiwiSDRSourceModule : public ModuleManager::Instance {
             wfSpeed = std::clamp<int>(configAccess.value("kiwisdr_wf_speed", KiwiWaterfallClient::kDefaultSpeed),
                                       KiwiWaterfallClient::kMinSpeed, KiwiWaterfallClient::kMaxSpeed);
             wfCompression = configAccess.value("kiwisdr_wf_compression", true);
+            narrowStream = configAccess.value("kiwisdr_stream", std::string("iq")) == "narrow";
             recent = configAccess.value("kiwisdr_recent", json());
         }
         // Parsed outside the access: loadRecent() walks the whole list and
@@ -516,7 +518,10 @@ struct KiwiSDRSourceModule : public ModuleManager::Instance {
     // Usable window: +-5 kHz at 12 kS/s. The receiver's decimation filter
     // is 1.8 dB down at +-5.1 kHz and 21 dB at +-5.7 kHz, and it scales
     // with the rate (doc/research/kiwisdr-streams.md, section 1).
-    double iqWindowWidth() const { return (double)appliedRate * 10.0 / 12.0; }
+    // Narrow mode: the converted mono window, the same at any rate.
+    double iqWindowWidth() const {
+        return narrowStream.load() ? 2.0 * KiwiMonoToIq::kHalfWidthHz : (double)appliedRate * 10.0 / 12.0;
+    }
 
     // W in hardware Hz: Invert IQ mirrors the display.
     double hardwareOffset(double w) const { return uiInvertIQ.load() ? -w : w; }
@@ -563,7 +568,7 @@ struct KiwiSDRSourceModule : public ModuleManager::Instance {
             pendingSinceTicks = now.time_since_epoch().count();
             pendingActive = true;
         }
-        kiwiSdrClient.tune(freq, KiwiSDRClient::TUNE_IQ);
+        kiwiSdrClient.tune(freq, narrowStream.load() ? KiwiSDRClient::TUNE_NARROW : KiwiSDRClient::TUNE_IQ);
         sentIqFreq = freq;
         sentHwW = hw;
         sentIqValid = true;
@@ -584,7 +589,9 @@ struct KiwiSDRSourceModule : public ModuleManager::Instance {
         const bool compatible = kiwiSdrClient.flavour() == KiwiSDRClient::Flavour::KiwiCompatible;
         if (packet.newFreq && !compatible) {
             pendingActive = false;
-            scheduleCommit(firstSample + (uint64_t)std::llround(0.024 * sr), pendingW.load(), 0.006, packet.count);
+            // The narrow converter delays the stream by its filter.
+            const uint64_t delay = (uint64_t)kiwiSdrClient.outputDelaySamples();
+            scheduleCommit(firstSample + (uint64_t)std::llround(0.024 * sr) + delay, pendingW.load(), 0.006, packet.count);
             return;
         }
         const bool noFlag = compatible || since > std::chrono::milliseconds(400);
@@ -920,6 +927,23 @@ struct KiwiSDRSourceModule : public ModuleManager::Instance {
         strftime(streamTime, sizeof(streamTime), "%Y-%m-%d %H:%M:%S", &tmm);
         SmGui::TextF("Stream pos: %s", streamTime);
 
+        // IQ: the 10 kHz window. Narrow: mono SSB turned into a 4.7 kHz
+        // window, half the receiver's upload (doc/todo/kiwisdr-narrow-mode.md).
+        // Takes effect live: the next tune switches the stream.
+        int streamId = _this->narrowStream.load() ? 1 : 0;
+        SmGui::LeftLabel("Stream");
+        SmGui::FillWidth();
+        if (SmGui::Combo(("##_kiwisdr_stream_" + _this->name).c_str(), &streamId, "IQ (10 kHz)\0Narrow (4.7 kHz)\0")) {
+            _this->narrowStream = streamId == 1;
+            config.edit().set("kiwisdr_stream", std::string(streamId == 1 ? "narrow" : "iq"));
+            if (_this->providerRegistered) { sigpath::vfoManager.setIQWindow(_this->intendedW.load(), _this->iqWindowWidth()); }
+            {
+                std::lock_guard lck(_this->iqTuneMtx);
+                _this->sentIqValid = false;
+            }
+            if (_this->running.load() && _this->connected.load()) { _this->sendIQTune(false); }
+        }
+
         // Network prebuffer: trades latency for immunity against connection
         // jitter (mobile links). Takes effect live, including while playing.
         int bufMs = _this->bufferMs.load();
@@ -1030,6 +1054,7 @@ struct KiwiSDRSourceModule : public ModuleManager::Instance {
     bool serverWaterfall = true;
     int wfSpeed = KiwiWaterfallClient::kDefaultSpeed;
     bool wfCompression = true;
+    std::atomic<bool> narrowStream{false};
     // UI thread.
     Provider provider;
     // Written on the UI thread; the tune path reads it on any thread.

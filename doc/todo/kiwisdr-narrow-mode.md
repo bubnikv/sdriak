@@ -1,6 +1,7 @@
 # KiwiSDR narrow mode: mono SSB as a narrow IQ window
 
-Date: 2026-12-22. Status: current, design only; nothing built. Part of [network-sources.md](network-sources.md),
+Date: 2026-12-22. Status: current. Built: the converter, the client's `TUNE_NARROW` and the module's "Stream" choice
+(IQ / Narrow) with a fixed gain of 30; open: the range-keeper, Auto, ADPCM. Part of [network-sources.md](network-sources.md),
 KiwiSDR item 1.
 
 ## Why
@@ -73,6 +74,11 @@ skimming and anything spanning more than 4.8 kHz.
   `T`; a mode switch drops the other kind's packets and commits the new window; the gain line is sent with AGC off.
 * Live, on direct-address Kiwis only: one steady carrier at equal level in IQ and narrow; the image-free spectrum
   around it; then CW decoding against IQ on the same station.
+* Done 2026-12-22: `kiwi_narrow_tests` (converter) and `websock_tests` "narrow mode, mono USB to IQ" (tune and AGC
+  lines, a tone at the right offset and level, mirror at least 60 dB down, IQ AGC restored). Live,
+  `websock_tests --kiwi-narrow sdr.mimosys.net:8074 162` (TDF carrier, tuned 1 kHz below, one session): carrier
+  41.2 dB in IQ and 41.1 dB in narrow, both at +996 Hz; carrier over noise 51.2 and 52.1 dB. The gain compensation
+  (30 against 50) matches IQ levels within 0.1 dB.
 
 ## Decisions (2026-12-22)
 

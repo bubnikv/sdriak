@@ -20,6 +20,8 @@
 // server waterfall: W/F first, then SND; zoom 0, then zoom 8 around the
 // tuned frequency (default 10 000 kHz); prints the setup and each zoom's
 // frames. `plain` asks for uncompressed frames (wf_comp=0).
+// `websock_tests --kiwi-narrow host:port carrier_kHz` compares IQ and narrow
+// mode on one steady carrier (levels must agree).
 #include <utils/base64.h>
 #include <utils/networking.h>
 #include <utils/proto/picohash.h>
@@ -35,6 +37,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <complex>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -1182,6 +1185,87 @@ namespace {
         require(kiwi.sent(wanted), "late audio_rate: the passband was not corrected");
     }
 
+    // Narrow mode against a fake Kiwi: mono USB packets carrying a 1 700 Hz
+    // tone (1 000 LSB) must come out as a complex tone at -800 Hz, scaled by
+    // the gain compensation (30 against the reference 50: x10), mirror-free.
+    void kiwiNarrowSession() {
+        constexpr double kPi = 3.14159265358979323846;
+        FakeKiwi kiwi;
+        kiwi.session = [kPi](Peer& p, FakeKiwi& k, const std::string&) {
+            if (!k.waitCommand(p, "SET compression=0")) { return; }
+            p.send(frame(2, "MSG audio_init=0 audio_rate=12000"));
+            if (!k.waitCommand(p, "SET AR OK")) { return; }
+            p.send(frame(2, "MSG sample_rate=12000.000000 bandwidth=30000000"));
+            if (!k.waitCommand(p, "SET mod=usb")) { return; }
+            int n = 0;
+            for (uint32_t seq = 0; seq < 40; seq++) {
+                std::string m = "SND";
+                m.push_back((char)0);   // mono, big-endian, uncompressed
+                putLE32(m, seq);
+                m.push_back((char)0x05);
+                m.push_back((char)0xdc);
+                for (int i = 0; i < 512; i++, n++) {
+                    const auto v = (uint16_t)(int16_t)std::lround(1000.0 * std::cos(2.0 * kPi * 1700.0 * n / 12000.0));
+                    m.push_back((char)(v >> 8));
+                    m.push_back((char)(v & 0xff));
+                }
+                p.send(frame(2, m));
+            }
+            k.drain(p);
+        };
+        Server srv(kiwi.handler());
+        KiwiSDRClient client;
+        std::mutex mtx;
+        std::vector<dsp::complex_t> got;
+        client.init("127.0.0.1:" + std::to_string(srv.port()));
+        client.onConnected = [&] { client.tune(14074000.0, KiwiSDRClient::TUNE_NARROW); };
+        client.onSamples = [&](const dsp::complex_t* s, int n) {
+            std::lock_guard<std::mutex> lock(mtx);
+            got.insert(got.end(), s, s + n);
+        };
+        client.start();
+        const auto t0 = Clock::now();
+        auto count = [&] { std::lock_guard<std::mutex> lock(mtx); return got.size(); };
+        while (msSince(t0) < 6000 && count() < 40 * 512) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+        const int delay = client.outputDelaySamples();
+        client.tune(14074000.0, KiwiSDRClient::TUNE_IQ);
+        const auto t1 = Clock::now();
+        const std::string iqAgc = "SET agc=0 hang=0 thresh=-100 slope=6 decay=1000 manGain=50";
+        const std::string narrowAgc = "SET agc=0 hang=0 thresh=-100 slope=6 decay=1000 manGain=30";
+        // Commands queue by key, so the connect-time AGC line can be replaced
+        // by the narrow one before it is sent; what matters is that the IQ
+        // line follows the narrow one.
+        auto restored = [&] {
+            std::lock_guard<std::mutex> lock(kiwi.mtx);
+            const auto narrow = std::find(kiwi.commands.begin(), kiwi.commands.end(), narrowAgc);
+            return narrow != kiwi.commands.end() && std::find(narrow, kiwi.commands.end(), iqAgc) != kiwi.commands.end();
+        };
+        while (msSince(t1) < 3000 && (kiwi.indexOf("SET mod=iq") < 0 || !restored())) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        client.stop();
+
+        require(kiwi.sent("SET mod=usb low_cut=100 high_cut=4900 freq=14071.500"), "narrow: tune line with the dial 2 500 Hz below");
+        require(kiwi.sent(narrowAgc), "narrow: AGC off at manGain 30");
+        require(kiwi.indexOf("SET mod=iq") >= 0 && restored(), "narrow: back to IQ restores the user's AGC line");
+        require(delay > 0, "narrow: converter delay reported");
+        std::lock_guard<std::mutex> lock(mtx);
+        require(got.size() >= 40 * 512, "narrow: samples " + std::to_string(got.size()));
+        auto amplitudeAt = [&](double hz) {
+            const int n = 12000, start = (int)got.size() - n;
+            std::complex<double> acc = 0.0;
+            for (int i = start; i < (int)got.size(); i++) {
+                acc += std::complex<double>(got[(size_t)i].re, got[(size_t)i].im) * std::polar(1.0, -2.0 * kPi * hz * i / 12000.0);
+            }
+            return std::abs(acc) / n;
+        };
+        const double expected = 10.0 * 1000.0 / 32767.0;
+        const double main = amplitudeAt(-800.0), mirror = amplitudeAt(-4200.0);
+        require(std::fabs(20.0 * std::log10(main / expected)) < 0.2,
+                "narrow: tone at -800 Hz, " + std::to_string(20.0 * std::log10(main / expected)) + " dB off");
+        require(20.0 * std::log10(mirror / main) < -60.0, "narrow: mirror " + std::to_string(20.0 * std::log10(mirror / main)) + " dB");
+    }
+
     void kiwiFakeTooBusy() {
         FakeKiwi kiwi;
         kiwi.session = [](Peer& p, FakeKiwi& k, const std::string&) {
@@ -1672,6 +1756,82 @@ namespace {
 }
 
 namespace {
+    // Live: one session, 7 s IQ then 7 s narrow, tuned 1 kHz below a steady
+    // carrier; prints the carrier and noise levels of both, which must agree
+    // when the narrow gain compensation is right.
+    int kiwiNarrowLive(const std::string& hostPort, double carrierKhz) {
+        constexpr double kPi = 3.14159265358979323846;
+        KiwiSDRClient client;
+        std::mutex mtx;
+        std::vector<dsp::complex_t> iq, narrow;
+        std::atomic<bool> connected{false}, inNarrow{false};
+        const double tune = (carrierKhz - 1.0) * 1e3;
+        client.init(hostPort);
+        client.onConnected = [&] { connected = true; client.tune(tune, KiwiSDRClient::TUNE_IQ); };
+        client.onSamples = [&](const dsp::complex_t* x, int n) {
+            std::lock_guard<std::mutex> lock(mtx);
+            (inNarrow ? narrow : iq).insert((inNarrow ? narrow : iq).end(), x, x + n);
+        };
+        client.start();
+        const auto t0 = Clock::now();
+        bool switched = false;
+        while (msSince(t0) < 16000) {
+            if (connected && !switched && msSince(t0) > 8000) {
+                { std::lock_guard<std::mutex> lock(mtx); inNarrow = true; }
+                client.tune(tune, KiwiSDRClient::TUNE_NARROW);
+                switched = true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        const double fs = client.audioRate();
+        client.stop();
+        // 1 024-point Hann DFT averaged over the last 4 s of each part.
+        auto spectrum = [&](const std::vector<dsp::complex_t>& x, std::vector<double>& p) {
+            constexpr int N = 1024;
+            p.assign(N, 0.0);
+            const int blocks = std::min((int)(4.0 * fs) / N, (int)x.size() / N - 1);
+            if (blocks < 4) { return false; }
+            std::vector<std::complex<double>> tw(N);
+            for (int k = 0; k < N; k++) { tw[(size_t)k] = std::polar(1.0, -2.0 * kPi * k / N); }
+            for (int b = 0; b < blocks; b++) {
+                const size_t off = x.size() - (size_t)(blocks - b) * N;
+                for (int k = 0; k < N; k++) {
+                    std::complex<double> acc = 0.0;
+                    for (int i = 0; i < N; i++) {
+                        const double w = 0.5 - 0.5 * std::cos(2.0 * kPi * i / N);
+                        acc += std::complex<double>(x[off + (size_t)i].re, x[off + (size_t)i].im) * w * tw[(size_t)((size_t)k * (size_t)i % N)];
+                    }
+                    p[(size_t)k] += std::norm(acc) / blocks;
+                }
+            }
+            return true;
+        };
+        auto report = [&](const char* name, const std::vector<dsp::complex_t>& x) {
+            std::vector<double> p;
+            if (!spectrum(x, p)) { std::printf("%s: too few samples (%zu)\n", name, x.size()); return; }
+            const int N = (int)p.size();
+            auto bin = [&](double hz) { return ((int)std::lround(hz / fs * N) + N) % N; };
+            int peak = bin(1000.0);
+            for (int d = -8; d <= 8; d++) { if (p[(size_t)bin(1000.0 + d * fs / N)] > p[(size_t)peak]) { peak = bin(1000.0 + d * fs / N); } }
+            double carrier = 0.0;
+            for (int d = -2; d <= 2; d++) { carrier += p[(size_t)((peak + d + N) % N)]; }
+            std::vector<double> floor;
+            for (double hz = -2000.0; hz <= 2000.0; hz += fs / N) {
+                if (std::fabs(hz - 1000.0) > 150.0) { floor.push_back(p[(size_t)bin(hz)]); }
+            }
+            std::nth_element(floor.begin(), floor.begin() + floor.size() / 2, floor.end());
+            const double noise = floor[floor.size() / 2];
+            std::printf("%-7s %zu samples: carrier %.1f dB at %+.0f Hz, noise floor %.1f dB per bin, carrier over noise %.1f dB\n", name, x.size(),
+                        10.0 * std::log10(carrier), ((peak > N / 2 ? peak - N : peak) * fs / N), 10.0 * std::log10(noise),
+                        10.0 * std::log10(carrier / noise));
+        };
+        std::lock_guard<std::mutex> lock(mtx);
+        std::printf("host %s, carrier %.3f kHz, tuned %.3f kHz, %.0f S/s\n", hostPort.c_str(), carrierKhz, tune / 1e3, fs);
+        report("IQ", iq);
+        report("narrow", narrow);
+        return (iq.empty() || narrow.empty()) ? 1 : 0;
+    }
+
     int kiwiWaterfall(const std::string& hostPort, double tuneKhz, bool plain) {
         struct ZoomStats {
             int frames = 0;
@@ -1760,6 +1920,9 @@ int main(int argc, char** argv) {
         }
         return kiwiClient(argv[2]);
     }
+    if (argc >= 4 && std::string(argv[1]) == "--kiwi-narrow") {
+        return kiwiNarrowLive(argv[2], std::atof(argv[3]));
+    }
     if (argc >= 3 && std::string(argv[1]) == "--kiwi-waterfall") {
         return kiwiWaterfall(argv[2], argc >= 4 ? std::atof(argv[3]) : 10000.0, argc >= 5 && std::string(argv[4]) == "plain");
     }
@@ -1806,6 +1969,7 @@ int main(int argc, char** argv) {
         { "kiwi: /VER redirect followed", kiwiFollowsVerRedirect },
         { "kiwi: fake server session", kiwiFakeSession },
         { "kiwi: audio_rate after sample_rate", kiwiLateAudioRate },
+        { "kiwi: narrow mode, mono USB to IQ", kiwiNarrowSession },
         { "kiwi: fake server too_busy", kiwiFakeTooBusy },
         { "kiwi: status page and local addresses", kiwiStatusPage },
         { "kiwi: status page read before a channel is taken", kiwiStatusBeforeSocket },

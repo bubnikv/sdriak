@@ -25,6 +25,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -33,6 +34,7 @@
 
 #include "dsp/types.h"
 
+#include "utils/proto/kiwisdr_narrow.h"
 #include "utils/proto/websock.h"
 
 class KiwiWaterfallClient;
@@ -48,8 +50,18 @@ struct KiwiSDRClient {
 
     enum Modulation {
         TUNE_IQ = 1,
-        TUNE_REAL = 2,           // only real data, -3 .. +3 kHz
+        TUNE_REAL = 2,           // mono audio as it comes, -3 .. +3 kHz (websdr_view)
+        // Mono USB (100..4 900 Hz above a dial 2 500 Hz below the tuned
+        // frequency), turned back into a complex window of +-2 350 Hz around
+        // it (KiwiMonoToIq). Half the traffic of IQ, AGC off.
+        TUNE_NARROW = 3,
     };
+    // Narrow mode runs AGC off at this manual gain; its output is scaled by
+    // 10^((kNarrowReferenceGainDb - gain) / 20), so its levels match IQ at the
+    // default manual gain. Live: noise about 180 LSB rms at 50, so 30 keeps
+    // it near 18 LSB, inside the 5..50 LSB a 16-bit stream needs.
+    static constexpr int kNarrowStartGainDb = 30;
+    static constexpr int kNarrowReferenceGainDb = 50;
 
     // Who serves the protocol. KiwiCompatible is a server that emulates it,
     // like UberSDR: 240-sample packets, no NEW_FREQ flag, an unrelated
@@ -158,6 +170,14 @@ private:
     uint32_t lastSeq = 0;
     Clock::time_point wsUpAt;
     std::vector<dsp::complex_t> sndBuffer;
+    // Narrow mode, receive thread only: the converter (recreated when the
+    // rate changes or the mode is entered) and its buffers.
+    std::unique_ptr<KiwiMonoToIq> monoToIq;
+    std::vector<float> monoScratch;
+    std::vector<dsp::complex_t> narrowOut;
+    std::atomic<bool> narrowReset{true};
+    std::atomic<int> narrowDelay{0};
+    std::atomic<int> narrowGainDb{kNarrowStartGainDb};
     bool anyMessage = false;    // the server sent something on this connection
     bool sndAlone = false;      // W/F was closed in favour of this SND connection
     bool retrySndAlone = false; // SND got no answer next to W/F; close W/F, reconnect
@@ -262,7 +282,12 @@ public:
 
     void init(const std::string& hostport, bool tls = false);
 
+    // freq is the centre of the window in both modes; switching between them
+    // also resends the AGC line (narrow forces AGC off).
     void tune(double freq, Modulation mod);
+    // Samples by which the delivered stream lags the server's: the narrow
+    // converter's filter delay, 0 for IQ. Receive thread.
+    int outputDelaySamples() const { return currentModulation.load() == TUNE_NARROW ? narrowDelay.load() : 0; }
 
     // Apply new AGC settings. Stored regardless of connection state (so the
     // values persist across reconnects); sent to the server immediately if
@@ -302,7 +327,7 @@ private:
     void onKeyValue(const std::string& key, const std::string& value);
 
     // Receive thread: one parsed SND packet.
-    void handlePacket(const SndPacket& packet);
+    void handlePacket(SndPacket packet);
 
     // Receive thread: the session is set up (sample_rate arrived, or the
     // server never sent the rates); send AGC, mark connected, onConnected.
