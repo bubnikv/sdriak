@@ -69,7 +69,6 @@ is.
 - [openwebrx.md](research/openwebrx.md) — OpenWebRX/OpenWebRX+ protocol and the `iq` mode
 - IQ, audio and waterfall codecs: measured in the separate [iq_waterfall_compression](https://github.com/bubnikv/iq_waterfall_compression) repository; its `docs/recommendations.md` sets the stream-quality defaults
 - [phantomsdr-family.md](research/phantomsdr-family.md), [sdrconnect.md](research/sdrconnect.md) — other web receivers
-- [nn-cw-decoders-denoisers.md](research/nn-cw-decoders-denoisers.md), [skimmer-for-linux.md](research/skimmer-for-linux.md) — CW decoding
 - [forks/](research/forks/README.md) — fork landscape and per-fork merge reviews
 
 **Todo**
@@ -85,7 +84,6 @@ is.
 - [localization.md](todo/localization.md) — UI translation
 - [mirisdr-agc.md](todo/mirisdr-agc.md) — MiriSDR AGC (deferred)
 - [smgui-typed-controls.md](todo/smgui-typed-controls.md) — further SmGui typed controls
-- [cw-engine-cleanup.md](todo/cw-engine-cleanup.md) — cw_engine refactoring backlog
 - [cleanup.md](todo/cleanup.md) — mechanical improvements and small leftover defects
 
 **Bugs**
