@@ -67,12 +67,14 @@ is.
 - [spyserver-streams.md](research/spyserver-streams.md) — SpyServer measured on public servers
 - [ubersdr.md](research/ubersdr.md) — UberSDR directory and native API
 - [openwebrx.md](research/openwebrx.md) — OpenWebRX/OpenWebRX+ protocol and the `iq` mode
+- IQ, audio and waterfall codecs: measured in the separate [iq_waterfall_compression](https://github.com/bubnikv/iq_waterfall_compression) repository; its `docs/recommendations.md` sets the stream-quality defaults
 - [phantomsdr-family.md](research/phantomsdr-family.md), [sdrconnect.md](research/sdrconnect.md) — other web receivers
 - [nn-cw-decoders-denoisers.md](research/nn-cw-decoders-denoisers.md), [skimmer-for-linux.md](research/skimmer-for-linux.md) — CW decoding
 - [forks/](research/forks/README.md) — fork landscape and per-fork merge reviews
 
 **Todo**
 - [threading-review.md](todo/threading-review.md) — open threading and receiver-lifecycle work, thread census (~22 → ~8), proposals
+- [network-sources.md](todo/network-sources.md) — integration work per network source; stream-quality defaults from iq_waterfall_compression
 - [remote-receiver-browser.md](todo/remote-receiver-browser.md) — the receiver browser: directories, design, open steps and UI findings
 - [openwebrx-bookmarks.md](todo/openwebrx-bookmarks.md) — the receiver's bookmarks on the waterfall
 - [band-stack-model.md](todo/band-stack-model.md) — band stack open findings and the proposed bucket-keyed model

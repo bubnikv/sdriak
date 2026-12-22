@@ -85,3 +85,9 @@ Pick receivers from the JSON literal `var receivers = [...]` embedded in
 later (the `iq` mode). Check the websocket upgrade first; receivers behind
 Cloudflare may answer 403. The analyser needs numpy, so run it without
 `python -I`.
+
+## Codecs
+
+Codec measurements and the IQ codec prototype live in the iq_waterfall_compression repository
+(https://github.com/bubnikv/iq_waterfall_compression): `bench/harness/` for the benchmarks, `codecs/iq_codec/` for
+the codec. Store codec or traffic figures from probes there.
