@@ -40,7 +40,7 @@ namespace ubersdr {
         };
         m_client.onStatus = [this](const nlohmann::json& status) { receiveStatus(status); };
         m_openedAt = Clock::now().time_since_epoch().count();
-        m_client.start(m_endpoint.baseUrl, m_mode, m_frequency, m_endpoint.password, m_slot);
+        m_client.start(m_endpoint.baseUrl, m_mode, m_frequency, m_endpoint.password, m_slot, m_endpoint.minMarginDb);
     }
 
     void IqStream::close() {
@@ -257,8 +257,8 @@ namespace ubersdr {
         return m_link.playoutTime(static_cast<uint64_t>(std::llround(std::max(0.0, index))));
     }
 
-    ReceiverSession::ReceiverSession(std::string baseUrl, std::string password, bool serverWaterfall)
-        : m_endpoint{std::move(baseUrl), std::move(password), UberSDRClient::newSessionId()}, m_useSpectrum(serverWaterfall) {}
+    ReceiverSession::ReceiverSession(std::string baseUrl, std::string password, bool serverWaterfall, int minMarginDb)
+        : m_endpoint{std::move(baseUrl), std::move(password), UberSDRClient::newSessionId(), minMarginDb}, m_useSpectrum(serverWaterfall) {}
 
     void ReceiverSession::cancel() {
         publishSpectrum(false);

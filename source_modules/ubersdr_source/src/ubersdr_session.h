@@ -19,6 +19,7 @@ namespace ubersdr {
         std::string baseUrl;
         std::string password;
         std::string sessionId;
+        int minMarginDb = 0; // Reduced-depth IQ on every stream; 0 is lossless.
     };
 
     class IqStream {
@@ -128,7 +129,7 @@ namespace ubersdr {
     // width changes. The latest requested primary replaces the queued one.
     class ReceiverSession {
     public:
-        ReceiverSession(std::string baseUrl, std::string password, bool serverWaterfall);
+        ReceiverSession(std::string baseUrl, std::string password, bool serverWaterfall, int minMarginDb);
         void run();
         void cancel();
         void replacePrimary(std::shared_ptr<IqStream> stream);

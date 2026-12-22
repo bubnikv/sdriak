@@ -60,8 +60,10 @@ namespace ubersdr {
         // the primary (vfo 0), or a demodulated mode or "iq" (12 kHz) on a
         // secondary vfo = N. A second primary with the same session id
         // replaces the first on the server.
+        // minMarginDb > 0 asks for reduced-depth IQ: the server aims to keep the
+        // rounding error at least that far below the band noise. 0 is lossless.
         void start(const std::string& baseUrl, const std::string& mode, double freqHz,
-                   const std::string& password = {}, int vfo = 0);
+                   const std::string& password = {}, int vfo = 0, int minMarginDb = 0);
         // Close and join on the same owner thread as start().
         void stop();
         bool running() const { return m_running.load(); }

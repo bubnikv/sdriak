@@ -53,6 +53,10 @@ namespace {
     };
     constexpr int kIqModeCount = (int)(sizeof(kIqModes) / sizeof(kIqModes[0]));
 
+    // Near-lossless IQ: the rounding error stays about 20 dB below the band
+    // noise, which raises it by 0.04 dB.
+    constexpr int kNearLosslessMarginDb = 20;
+
     SessionWorker& primaryWorker() {
         static auto* const worker = new SessionWorker;
         return *worker;
@@ -98,6 +102,7 @@ public:
             configAccess.tryGet("bufferMs", ms);
             bufferMs = std::clamp(ms, BUFFER_MS_MIN, BUFFER_MS_MAX);
             configAccess.tryGet("serverWaterfall", serverWaterfall);
+            configAccess.tryGet("nearLossless", nearLossless);
             json recentJson = configAccess.value("recent", json::array());
             if (recentJson.is_array()) {
                 for (const auto& r : recentJson) {
@@ -604,7 +609,8 @@ private:
         slotRefusals.clear();
         status = "Connecting...";
         rememberServer(urlBuf);
-        auto request = std::make_shared<ubersdr::ReceiverSession>(normaliseBaseUrl(urlBuf), passwordBuf, serverWaterfall);
+        auto request = std::make_shared<ubersdr::ReceiverSession>(normaliseBaseUrl(urlBuf), passwordBuf, serverWaterfall,
+                                                                  nearLossless ? kNearLosslessMarginDb : 0);
         primaryWorker().submit([request] { request->run(); });
         session = std::move(request);
     }
@@ -741,6 +747,18 @@ private:
         }
 
         ImGui::BeginDisabled(playing);
+        int quality = _this->nearLossless ? 0 : 1;
+        ImGui::LeftLabel("IQ quality");
+        ImGui::FillWidth();
+        if (ImGui::Combo(("##_ubersdr_quality_" + _this->name).c_str(), &quality, "Near-lossless\0Lossless\0")) {
+            _this->nearLossless = quality == 0;
+            config.edit().set("nearLossless", _this->nearLossless);
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("Near-lossless rounds the IQ about %d dB below the band noise.\n"
+                              "It roughly halves the traffic on shortwave and saves less\n"
+                              "beside strong broadcast stations.", kNearLosslessMarginDb);
+        }
         if (ImGui::Checkbox(("Server waterfall##_ubersdr_wf_" + _this->name).c_str(), &_this->serverWaterfall)) {
             config.edit().set("serverWaterfall", _this->serverWaterfall);
         }
@@ -797,6 +815,7 @@ private:
     char passwordBuf[256] = "";
     int iqModeId = 0;
     bool serverWaterfall = true;
+    bool nearLossless = true;
     std::vector<std::string> recent;
     int bufferMs = 150;
     int activeBufferMs = 150;
@@ -833,6 +852,7 @@ MOD_EXPORT void _INIT_() {
     def["iqMode"] = "iq48";
     def["bufferMs"] = 150;
     def["serverWaterfall"] = true;
+    def["nearLossless"] = true;
     def["recent"] = json::array();
     config.setPath(core::args["root"].s() + "/ubersdr_source_config.json");
     config.load(def);

@@ -109,7 +109,7 @@ namespace {
         SessionWorker primaryWorker, secondaryWorker;
         auto completed = std::make_shared<std::atomic<int>>(0);
         const auto openReceiver = [&] {
-            auto request = std::make_shared<ubersdr::ReceiverSession>(server.url(), "", true);
+            auto request = std::make_shared<ubersdr::ReceiverSession>(server.url(), "", true, 20);
             primaryWorker.submit([request, completed] { request->run(); ++*completed; });
             return request;
         };
@@ -139,6 +139,7 @@ namespace {
         expect(iq.contains("mode=iq48") && spectrum.contains("/ws/user-spectrum"), "unexpected primary and spectrum paths");
         expect(iq.contains(receiver->endpoint().sessionId) && spectrum.contains(receiver->endpoint().sessionId),
                "the spectrum did not use the admitted session ID");
+        expect(iq.contains("min_margin=20") && !spectrum.contains("min_margin"), "the IQ quality did not reach the primary only");
         iq.upgrade();
         spectrum.upgrade();
         expect(waitFor([&] { return primary->connected() && receiver->spectrumConnected(); }), "WebSocket upgrade failed");
@@ -156,6 +157,7 @@ namespace {
         secondaryWorker.submit([secondary, completed] { secondary->runSecondary(); ++*completed; });
         auto vfo = server.accept();
         expect(vfo.contains("vfo=1") && vfo.contains(receiver->endpoint().sessionId), "the secondary used the wrong session");
+        expect(vfo.contains("min_margin=20"), "the IQ quality did not reach the secondary");
         vfo.upgrade();
         vfo.sendIq(12000);
         expect(waitFor([&] { return secondary->sampleRate() == 12000; }), "first secondary block was never decoded");
@@ -180,8 +182,18 @@ namespace {
         receiver->cancel();
         expect(waitFor([&] { return *completed == 3; }), "cancel left a worker blocked by an unread DSP stream");
     }
+
+    void testLosslessRequest() {
+        Listener server;
+        ubersdr::UberSDRClient client(ubersdr::UberSDRClient::newSessionId());
+        client.start(server.url(), "iq48", 7100000);
+        const auto request = server.accept();
+        expect(request.contains("mode=iq48") && !request.contains("min_margin"), "a lossless stream asked for reduced depth");
+        request.peer->close();
+        client.stop();
+    }
 }
 
 int main() {
-    return test_support::run("UberSDR session", testSession);
+    return test_support::run("UberSDR session", [] { testSession(); testLosslessRequest(); });
 }

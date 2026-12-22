@@ -125,7 +125,7 @@ namespace ubersdr {
     }
 
     void UberSDRClient::start(const std::string& baseUrl, const std::string& mode, double freqHz,
-                              const std::string& password, int vfo) {
+                              const std::string& password, int vfo, int minMarginDb) {
         stop();
 
         char freq[32];
@@ -134,6 +134,7 @@ namespace ubersdr {
                           "&user_session_id=" + queryEscape(m_sessionId) + "&format=pcm-zstd&version=4";
         if (!password.empty()) { url += "&password=" + queryEscape(password); }
         if (vfo > 0) { url += "&vfo=" + std::to_string(vfo); }
+        if (minMarginDb > 0) { url += "&min_margin=" + std::to_string(minMarginDb); }
 
         m_running = true;
         m_ws.reset();
