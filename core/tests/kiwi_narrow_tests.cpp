@@ -7,6 +7,7 @@
 #include <complex>
 #include <cstdio>
 #include <stdexcept>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -93,6 +94,68 @@ namespace {
         require(c.delay() > 0 && c.delay() < 200, "filter delay " + std::to_string(c.delay()) + " samples");
     }
 
+    std::vector<float> noise(double rms, int n, unsigned seed, double carrierAmp = 0.0, double carrierHz = 1500.0) {
+        std::mt19937 rng(seed);
+        std::normal_distribution<double> g(0.0, rms);
+        std::vector<float> x((size_t)n);
+        for (int i = 0; i < n; i++) { x[(size_t)i] = (float)(g(rng) + carrierAmp * std::cos(2.0 * kPi * carrierHz * i / 12000.0)); }
+        return x;
+    }
+
+    void noiseFloor() {
+        // Median over many packets of the per-packet estimate.
+        auto estimate = [](double rms, double carrier) {
+            std::vector<double> e;
+            for (unsigned k = 0; k < 60; k++) {
+                const auto x = noise(rms, 512, k + 1, carrier);
+                e.push_back(kiwiNoiseFloorLsb(x.data(), 512, 12000.0));
+            }
+            std::nth_element(e.begin(), e.begin() + e.size() / 2, e.end());
+            return e[e.size() / 2];
+        };
+        for (double rms : { 3.0, 20.0, 200.0 }) {
+            const double a = estimate(rms, 0.0);
+            require(std::fabs(db(a / rms)) < 1.5, "noise of " + std::to_string((int)rms) + " LSB reads " + std::to_string(a));
+        }
+        const double withCarrier = estimate(20.0, 20.0 * 1000.0);   // a carrier 60 dB over the noise
+        require(std::fabs(db(withCarrier / 20.0)) < 2.0, "a strong carrier leaves the floor alone: " + std::to_string(withCarrier));
+    }
+
+    void rangeKeeper() {
+        const double fs = 12000.0;
+        auto feed = [&](KiwiNarrowGain& g, double rms, double seconds, unsigned seed, double carrier = 0.0) {
+            int got = -1;
+            const int packets = (int)(seconds * fs / 512);
+            for (int k = 0; k < packets && got < 0; k++) {
+                const auto x = noise(rms, 512, seed + (unsigned)k, carrier);
+                got = g.observe(x.data(), 512, kiwiNoiseFloorLsb(x.data(), 512, fs));
+            }
+            return got;
+        };
+        {
+            KiwiNarrowGain g(30, fs);
+            require(feed(g, 200.0, 1.5, 1) < 0, "no decision before the window is full");
+            require(feed(g, 200.0, 2.0, 100) == 24, "noise over 50 LSB lowers the gain by 6 dB");
+            require(g.pending() && feed(g, 200.0, 3.0, 200) < 0, "nothing more while a step is pending");
+            g.stepDone();
+            require(feed(g, 200.0, 8.0, 300) < 0, "the hold-off after a step");
+            require(feed(g, 200.0, 4.0, 400) == 18, "and again after it");
+        }
+        {
+            KiwiNarrowGain g(30, fs);
+            require(feed(g, 2.0, 3.0, 500) == 36, "noise under 5 LSB raises the gain");
+        }
+        {
+            KiwiNarrowGain g(30, fs);
+            require(feed(g, 20.0, 3.0, 600) < 0, "20 LSB is left alone");
+            require(feed(g, 20.0, 0.2, 700, 31000.0) == 24, "near full scale lowers the gain at once");
+        }
+        {
+            KiwiNarrowGain g(KiwiNarrowGain::kMinGainDb, fs);
+            require(feed(g, 200.0, 3.0, 800) < 0, "no step below the minimum gain");
+        }
+    }
+
     void gainArgument() {
         const double fs = 12000.0;
         const auto x = tone(fs, 3000, 0.1, (int)(3 * fs));
@@ -109,6 +172,8 @@ int main() {
         { "tone response, mirror and stopband", toneResponse },
         { "packet size and reset", chunkingAndReset },
         { "gain argument", gainArgument },
+        { "noise floor estimate", noiseFloor },
+        { "gain range-keeper", rangeKeeper },
     };
     int failed = 0;
     for (const auto& [name, fn] : tests) {

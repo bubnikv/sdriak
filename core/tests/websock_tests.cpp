@@ -45,6 +45,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <random>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -1226,7 +1227,8 @@ namespace {
         client.start();
         const auto t0 = Clock::now();
         auto count = [&] { std::lock_guard<std::mutex> lock(mtx); return got.size(); };
-        while (msSince(t0) < 6000 && count() < 40 * 512) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+        // One packet stays held (a gain step may be flagged one packet late).
+        while (msSince(t0) < 6000 && count() < 39 * 512) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
         const int delay = client.outputDelaySamples();
         client.tune(14074000.0, KiwiSDRClient::TUNE_IQ);
         const auto t1 = Clock::now();
@@ -1250,7 +1252,7 @@ namespace {
         require(kiwi.indexOf("SET mod=iq") >= 0 && restored(), "narrow: back to IQ restores the user's AGC line");
         require(delay > 0, "narrow: converter delay reported");
         std::lock_guard<std::mutex> lock(mtx);
-        require(got.size() >= 40 * 512, "narrow: samples " + std::to_string(got.size()));
+        require(got.size() >= 39 * 512, "narrow: samples " + std::to_string(got.size()));
         auto amplitudeAt = [&](double hz) {
             const int n = 12000, start = (int)got.size() - n;
             std::complex<double> acc = 0.0;
@@ -1264,6 +1266,93 @@ namespace {
         require(std::fabs(20.0 * std::log10(main / expected)) < 0.2,
                 "narrow: tone at -800 Hz, " + std::to_string(20.0 * std::log10(main / expected)) + " dB off");
         require(20.0 * std::log10(mirror / main) < -60.0, "narrow: mirror " + std::to_string(20.0 * std::log10(mirror / main)) + " dB");
+    }
+
+    // Narrow gain range-keeper against a fake Kiwi that applies manGain the way
+    // a real one does: from a packet boundary, with RESTART on that packet
+    // (lateFlag false) or one packet later (true). Noise of 200 LSB at gain 30
+    // is too strong, so the client steps the gain down; its output level must
+    // not move across the steps.
+    void kiwiNarrowGainSteps() {
+        for (const bool lateFlag : { false, true }) {
+            const std::string name = lateFlag ? "narrow gain, RESTART one packet late: " : "narrow gain, RESTART on the step: ";
+            FakeKiwi kiwi;
+            std::atomic<int> steps{0};
+            kiwi.session = [&](Peer& p, FakeKiwi& k, const std::string&) {
+                if (!k.waitCommand(p, "SET compression=0")) { return; }
+                p.send(frame(2, "MSG audio_init=0 audio_rate=12000"));
+                if (!k.waitCommand(p, "SET AR OK")) { return; }
+                p.send(frame(2, "MSG sample_rate=12000.000000 bandwidth=30000000"));
+                if (!k.waitCommand(p, "SET mod=usb")) { return; }
+                std::thread reader([&] { k.drain(p); });
+                std::mt19937 rng(7);
+                std::normal_distribution<double> g(0.0, 1.0);
+                int serverGain = 30, pendingGain = -1, stepAt = -1, flagAt = -1;
+                size_t seen = 0;
+                for (int pkt = 0; pkt < 420; pkt++) {
+                    {
+                        std::lock_guard<std::mutex> lock(k.mtx);
+                        for (; seen < k.commands.size(); seen++) {
+                            const std::string& c = k.commands[seen];
+                            const size_t at = c.find("manGain=");
+                            if (c.rfind("SET agc=0", 0) == 0 && at != std::string::npos) { pendingGain = std::atoi(c.c_str() + at + 8); }
+                            if (c == "SET reinit" && pendingGain >= 0) {
+                                stepAt = pkt + 1;
+                                flagAt = stepAt + (lateFlag ? 1 : 0);
+                            }
+                        }
+                    }
+                    if (pkt == stepAt) { serverGain = pendingGain; steps++; }
+                    const double rms = 200.0 * std::pow(10.0, (serverGain - 30) / 20.0);
+                    std::string m = "SND";
+                    m.push_back((char)(pkt == flagAt ? KiwiSDRClient::kFlagRestart : 0));
+                    putLE32(m, (uint32_t)pkt);
+                    m.push_back((char)0x05);
+                    m.push_back((char)0xdc);
+                    for (int i = 0; i < 512; i++) {
+                        const auto v = (uint16_t)(int16_t)std::clamp(std::lround(rms * g(rng)), -32767L, 32767L);
+                        m.push_back((char)(v >> 8));
+                        m.push_back((char)(v & 0xff));
+                    }
+                    p.send(frame(2, m));
+                    // Faster than real time (the range-keeper counts samples), slow
+                    // enough that the client's commands arrive while it streams.
+                    if (pkt % 4 == 3) { std::this_thread::sleep_for(std::chrono::milliseconds(4)); }
+                }
+                reader.join();
+            };
+            Server srv(kiwi.handler());
+            KiwiSDRClient client;
+            std::mutex mtx;
+            std::vector<double> packetDb;
+            client.init("127.0.0.1:" + std::to_string(srv.port()));
+            client.onConnected = [&] { client.tune(14074000.0, KiwiSDRClient::TUNE_NARROW); };
+            client.onSamples = [&](const dsp::complex_t* x, int n) {
+                double sum = 0.0;
+                for (int i = 0; i < n; i++) { sum += (double)x[i].re * x[i].re + (double)x[i].im * x[i].im; }
+                std::lock_guard<std::mutex> lock(mtx);
+                packetDb.push_back(10.0 * std::log10(sum / n + 1e-30));
+            };
+            client.start();
+            const auto t0 = Clock::now();
+            auto count = [&] { std::lock_guard<std::mutex> lock(mtx); return packetDb.size(); };
+            while (msSince(t0) < 15000 && count() < 419) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+            client.stop();
+
+            require(steps.load() >= 2, name + "the client stepped the gain " + std::to_string(steps.load()) + " times");
+            require(kiwi.indexOf("SET agc=0 hang=0 thresh=-100 slope=6 decay=1000 manGain=24") >= 0 && kiwi.sent("SET reinit"),
+                    name + "manGain=24 and SET reinit sent");
+            std::lock_guard<std::mutex> lock(mtx);
+            require(packetDb.size() > 300, name + "packets " + std::to_string(packetDb.size()));
+            // Skip the converter's start-up; then every packet within 2 dB of the median.
+            std::vector<double> settled(packetDb.begin() + 4, packetDb.end());
+            std::vector<double> sorted = settled;
+            std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 2, sorted.end());
+            const double median = sorted[sorted.size() / 2];
+            double worst = 0.0;
+            for (double v : settled) { worst = std::max(worst, std::fabs(v - median)); }
+            require(worst < 2.0, name + "output level moved by " + std::to_string(worst) + " dB across the steps");
+        }
     }
 
     void kiwiFakeTooBusy() {
@@ -1832,6 +1921,39 @@ namespace {
         return (iq.empty() || narrow.empty()) ? 1 : 0;
     }
 
+    // Live: narrow mode started at manGain 50, where HF noise is far above
+    // 50 LSB, so the range-keeper steps the gain down; prints the output level
+    // per second, which must not jump at the steps.
+    int kiwiNarrowGainLive(const std::string& hostPort, double tuneKhz) {
+        KiwiSDRClient client;
+        std::mutex mtx;
+        std::vector<std::pair<double, double>> perSecond;   // (seconds, level dB)
+        double sum = 0.0;
+        int count = 0;
+        std::atomic<bool> connected{false};
+        client.init(hostPort);
+        client.setNarrowGain(50);
+        client.onConnected = [&] { connected = true; client.tune(tuneKhz * 1e3, KiwiSDRClient::TUNE_NARROW); };
+        const auto t0 = Clock::now();
+        client.onSamples = [&](const dsp::complex_t* x, int n) {
+            std::lock_guard<std::mutex> lock(mtx);
+            for (int i = 0; i < n; i++) { sum += (double)x[i].re * x[i].re + (double)x[i].im * x[i].im; }
+            count += n;
+            if (count >= 12000) {
+                perSecond.emplace_back(msSince(t0) / 1000.0, 10.0 * std::log10(sum / count + 1e-30));
+                sum = 0.0;
+                count = 0;
+            }
+        };
+        client.start();
+        while (msSince(t0) < 30000) { std::this_thread::sleep_for(std::chrono::milliseconds(50)); }
+        client.stop();
+        std::lock_guard<std::mutex> lock(mtx);
+        std::printf("host %s, narrow at %.3f kHz, started at manGain 50\n", hostPort.c_str(), tuneKhz);
+        for (const auto& [t, db] : perSecond) { std::printf("  %5.1f s  %6.2f dB\n", t, db); }
+        return perSecond.empty() ? 1 : 0;
+    }
+
     int kiwiWaterfall(const std::string& hostPort, double tuneKhz, bool plain) {
         struct ZoomStats {
             int frames = 0;
@@ -1920,6 +2042,9 @@ int main(int argc, char** argv) {
         }
         return kiwiClient(argv[2]);
     }
+    if (argc >= 4 && std::string(argv[1]) == "--kiwi-narrow-gain") {
+        return kiwiNarrowGainLive(argv[2], std::atof(argv[3]));
+    }
     if (argc >= 4 && std::string(argv[1]) == "--kiwi-narrow") {
         return kiwiNarrowLive(argv[2], std::atof(argv[3]));
     }
@@ -1970,6 +2095,7 @@ int main(int argc, char** argv) {
         { "kiwi: fake server session", kiwiFakeSession },
         { "kiwi: audio_rate after sample_rate", kiwiLateAudioRate },
         { "kiwi: narrow mode, mono USB to IQ", kiwiNarrowSession },
+        { "kiwi: narrow gain steps undone in the stream", kiwiNarrowGainSteps },
         { "kiwi: fake server too_busy", kiwiFakeTooBusy },
         { "kiwi: status page and local addresses", kiwiStatusPage },
         { "kiwi: status page read before a channel is taken", kiwiStatusBeforeSocket },

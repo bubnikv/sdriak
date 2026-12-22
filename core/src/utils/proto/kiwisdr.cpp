@@ -402,22 +402,83 @@ void KiwiSDRClient::handlePacket(SndPacket packet) {
     // Packets of the other mode arrive while a mode switch takes effect.
     if (packet.iq != (currentModulation.load() == TUNE_IQ)) { return; }
     if (!packet.iq && currentModulation.load() == TUNE_NARROW) {
-        // Narrow: the mono samples sit in the real parts; convert them to the
-        // complex window, undoing the manual gain against the IQ reference.
-        const double rate = (double)audioRate();
-        if (narrowReset.exchange(false) || !monoToIq || monoToIq->sampleRate() != rate) {
-            monoToIq = std::make_unique<KiwiMonoToIq>(rate);
-            narrowDelay = monoToIq->delay();
-        }
-        monoScratch.resize((size_t)packet.count);
-        for (int i = 0; i < packet.count; i++) { monoScratch[(size_t)i] = packet.samples[i].re; }
-        narrowOut.resize((size_t)packet.count);
-        const float gain = (float)std::pow(10.0, (kNarrowReferenceGainDb - narrowGainDb.load()) / 20.0);
-        monoToIq->process(monoScratch.data(), packet.count, narrowOut.data(), gain);
-        packet.samples = narrowOut.data();
+        handleNarrow(packet);
+        return;
     }
     onPacket(packet);
     onSamples(packet.samples, packet.count);
+}
+
+// Narrow mode, receive thread: mono packet in, the one before it out as a
+// complex window, its gain undone (doc/todo/kiwisdr-narrow-mode.md).
+void KiwiSDRClient::handleNarrow(const SndPacket& packet) {
+    const double rate = (double)audioRate();
+    if (narrowReset.exchange(false) || !monoToIq || monoToIq->sampleRate() != rate) {
+        monoToIq = std::make_unique<KiwiMonoToIq>(rate);
+        narrowDelay = monoToIq->delay();
+        narrowGain = std::make_unique<KiwiNarrowGain>(narrowGainDb.load(), rate);
+        narrowHaveHeld = false;
+        narrowStepPending = false;
+        narrowEffectiveDb = narrowGainDb.load();
+    }
+    NarrowPacket cur;
+    cur.header = packet;
+    cur.header.samples = nullptr;
+    cur.lsb.resize((size_t)packet.count);
+    for (int i = 0; i < packet.count; i++) { cur.lsb[(size_t)i] = packet.samples[i].re * 32767.0f; }
+    const double floorLsb = kiwiNoiseFloorLsb(cur.lsb.data(), packet.count, rate);
+    cur.floorDb = 20.0 * std::log10(std::max(floorLsb, 1e-3));
+    cur.gainDb = narrowEffectiveDb;
+
+    // A requested step lands on a packet boundary; RESTART comes on that
+    // packet or the next one. With the held packet and this one, pick the
+    // boundary where the noise floor jumped by the step.
+    if (narrowStepPending && narrowHaveHeld) {
+        narrowStepAge++;
+        const bool restart = (packet.flags & kFlagRestart) != 0;
+        if (restart || narrowStepAge > kNarrowStepTimeoutPackets) {
+            const double expected = narrowStepTo - narrowStepFrom;
+            const double atHeld = narrowHeld.floorDb - narrowPrevFloorDb;
+            const double atCur = cur.floorDb - narrowHeld.floorDb;
+            if (restart && std::fabs(atHeld - expected) < std::fabs(atCur - expected)) { narrowHeld.gainDb = narrowStepTo; }
+            cur.gainDb = narrowStepTo;
+            narrowEffectiveDb = narrowStepTo;
+            narrowStepPending = false;
+            narrowGain->stepDone();
+        }
+    }
+    if (narrowHaveHeld) {
+        emitNarrow(narrowHeld);
+        narrowPrevFloorDb = narrowHeld.floorDb;
+    }
+
+    const int want = narrowGain->observe(cur.lsb.data(), packet.count, floorLsb);
+    if (want >= 0) {
+        flog::info("KiwiSDRClient: narrow gain {} -> {} dB (noise floor {:.1f} LSB)", narrowEffectiveDb, want, floorLsb);
+        narrowGainDb = want;
+        narrowStepPending = true;
+        narrowStepFrom = narrowEffectiveDb;
+        narrowStepTo = want;
+        narrowStepAge = 0;
+        const AgcSettings snap = getAgc();
+        trySend(fmt::format("SET agc=0 hang=0 thresh={} slope={} decay={} manGain={}", snap.thresholdDb, snap.slopeDb, snap.decayMs, want));
+        trySend("SET reinit");
+    }
+    narrowHeld = std::move(cur);
+    narrowHaveHeld = true;
+}
+
+void KiwiSDRClient::emitNarrow(NarrowPacket& p) {
+    const int n = (int)p.lsb.size();
+    narrowOut.resize((size_t)n);
+    // Back to the IQ scale (1/32767 per LSB) at the reference gain.
+    const float gain = (float)(std::pow(10.0, (kNarrowReferenceGainDb - p.gainDb) / 20.0) / 32767.0);
+    monoToIq->process(p.lsb.data(), n, narrowOut.data(), gain);
+    SndPacket out = p.header;
+    out.samples = narrowOut.data();
+    out.count = n;
+    onPacket(out);
+    onSamples(out.samples, out.count);
 }
 
 void KiwiSDRClient::markCompatible(const char* why) {
@@ -455,6 +516,12 @@ void KiwiSDRClient::tune(double freq, Modulation mod) {
         if (switched) { sendAgcLine(); }
         sendTuneCommand(freq, mod);
     }
+}
+
+void KiwiSDRClient::setNarrowGain(int gainDb) {
+    narrowGainDb = std::clamp(gainDb, KiwiNarrowGain::kMinGainDb, KiwiNarrowGain::kMaxGainDb);
+    narrowReset = true;
+    if (connected.load() && currentModulation.load() == TUNE_NARROW) { sendAgcLine(); }
 }
 
 void KiwiSDRClient::setAgc(AgcSettings s) {

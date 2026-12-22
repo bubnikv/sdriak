@@ -7,6 +7,7 @@
 // Design: doc/todo/kiwisdr-narrow-mode.md.
 
 #include <dsp/types.h>
+#include <deque>
 #include <vector>
 
 class KiwiMonoToIq {
@@ -38,4 +39,51 @@ private:
     std::vector<dsp::complex_t> m_work;   // history (taps - 1) followed by the new samples
     double m_phase = 0.0;
     double m_phaseStep;
+};
+
+// Noise floor of one mono packet, in LSB rms: the 20th percentile of the
+// Hann-windowed bin powers between kLowCutHz and kHighCutHz, scaled so that
+// white noise of rms s reads s. A keyed or steady carrier fills a few bins and
+// leaves it alone. n must be a power of two (KiwiSDR packets are 512).
+double kiwiNoiseFloorLsb(const float* lsb, int n, double sampleRate);
+
+// The narrow mode's gain range-keeper: keeps the 16-bit noise floor between
+// kLowLsb and kHighLsb without clipping, in kStepDb steps, rarely. It only
+// decides; the client sends the gain, locates the step in the stream and
+// undoes it there (doc/todo/kiwisdr-narrow-mode.md). Time is counted in
+// samples, so it behaves the same offline.
+class KiwiNarrowGain {
+public:
+    static constexpr int kStepDb = 6;
+    static constexpr int kMinGainDb = 0;
+    static constexpr int kMaxGainDb = 90;
+    static constexpr double kLowLsb = 5.0;
+    static constexpr double kHighLsb = 50.0;
+    static constexpr double kNearFullScale = 30000.0;
+    // Noise judged over this much signal; raising or lowering on the noise
+    // waits this long after the last step. Clipping acts at once.
+    static constexpr double kWindowSeconds = 2.0;
+    static constexpr double kHoldSeconds = 10.0;
+
+    KiwiNarrowGain(int gainDb, double sampleRate);
+
+    int gainDb() const { return m_gainDb; }
+    bool pending() const { return m_pending; }
+
+    // One packet in LSB and its kiwiNoiseFloorLsb(). Returns the gain to send,
+    // or -1 to keep the current one. After a request it waits for stepDone().
+    int observe(const float* lsb, int n, double floorLsb);
+    // The client has located the step in the stream.
+    void stepDone();
+
+private:
+    int request(int gainDb);
+
+    int m_gainDb;
+    double m_sampleRate;
+    bool m_pending = false;
+    double m_sinceStep;                  // samples since the last step took effect
+    std::deque<std::pair<double, double>> m_window;   // (samples, floor dB) per packet
+    double m_windowSamples = 0.0;
+    std::deque<double> m_peaks;          // per packet, over the same window
 };

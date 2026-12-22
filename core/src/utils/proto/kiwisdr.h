@@ -76,6 +76,7 @@ struct KiwiSDRClient {
     static constexpr uint8_t kFlagNewFreq = 0x04;     // first packet assembled after a retune
     static constexpr uint8_t kFlagIq = 0x08;
     static constexpr uint8_t kFlagCompressed = 0x10;  // ADPCM; never requested (compression=0)
+    static constexpr uint8_t kFlagRestart = 0x20;     // first packet after SET reinit, or the one after
     static constexpr uint8_t kFlagLittleEndian = 0x80;
 
     static constexpr int kDefaultAudioRate = 12000;   // until the server reports audio_rate
@@ -173,8 +174,23 @@ private:
     // Narrow mode, receive thread only: the converter (recreated when the
     // rate changes or the mode is entered) and its buffers.
     std::unique_ptr<KiwiMonoToIq> monoToIq;
-    std::vector<float> monoScratch;
+    std::unique_ptr<KiwiNarrowGain> narrowGain;
     std::vector<dsp::complex_t> narrowOut;
+    // One packet is held so that a gain step flagged one packet late can
+    // still be undone on the packet where it happened.
+    struct NarrowPacket {
+        SndPacket header;
+        std::vector<float> lsb;
+        double floorDb = 0.0;
+        int gainDb = 0;         // the server's gain while it was made
+    };
+    NarrowPacket narrowHeld;
+    bool narrowHaveHeld = false;
+    double narrowPrevFloorDb = 0.0;
+    int narrowEffectiveDb = kNarrowStartGainDb;
+    bool narrowStepPending = false;
+    int narrowStepFrom = 0, narrowStepTo = 0, narrowStepAge = 0;
+    static constexpr int kNarrowStepTimeoutPackets = 12;
     std::atomic<bool> narrowReset{true};
     std::atomic<int> narrowDelay{0};
     std::atomic<int> narrowGainDb{kNarrowStartGainDb};
@@ -288,6 +304,9 @@ public:
     // Samples by which the delivered stream lags the server's: the narrow
     // converter's filter delay, 0 for IQ. Receive thread.
     int outputDelaySamples() const { return currentModulation.load() == TUNE_NARROW ? narrowDelay.load() : 0; }
+    // The narrow mode's manual gain, from where the range-keeper continues
+    // (default kNarrowStartGainDb). Any thread.
+    void setNarrowGain(int gainDb);
 
     // Apply new AGC settings. Stored regardless of connection state (so the
     // values persist across reconnects); sent to the server immediately if
@@ -328,6 +347,8 @@ private:
 
     // Receive thread: one parsed SND packet.
     void handlePacket(SndPacket packet);
+    void handleNarrow(const SndPacket& packet);
+    void emitNarrow(NarrowPacket& p);
 
     // Receive thread: the session is set up (sample_rate arrived, or the
     // server never sent the rates); send AGC, mark connected, onConnected.

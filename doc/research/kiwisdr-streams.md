@@ -520,6 +520,7 @@ one session at a time.
 | waterfall ADPCM in SDRIAK, 2026-12-22 | `sdr.mimosys.net:8074`, 7 074 kHz | zoom 0: 25 frames, none compressed; zoom 8: 39 of 39 compressed and decoded by `KiwiWaterfallClient`, mean −98.0 dBm against −99.2 dBm in a plain run 20 s later, peaks −53 and −52 dBm |
 | manual gain step, mono USB, AGC off, 2026-12-22 | `sdr.mimosys.net:8074`, 7 000 and 10 130 kHz | a new `manGain` takes effect at sample 0 of a 512-sample packet, no glitch, with or without `SET reinit`; after `reinit` RESTART (0x20) is on that packet in 2 of 4 steps, one packet later in the other 2; 12 dB commanded, 11.7–12.7 dB measured; noise about 180 LSB rms at `manGain=50` |
 | mono USB against IQ, AGC off, 2026-12-22 | `sdr.mimosys.net:8074`, TDF 162 kHz, tuned 1 kHz below | one carrier, one session: 41.2 dB in IQ at `manGain=50`, 41.1 dB in mono USB at `manGain=30` converted to complex and scaled by 10^(20/20); same frequency; so the Kiwi scales SSB and IQ alike and `manGain` is an exact multiply |
+| narrow gain range-keeper, 2026-12-22 | `sdr.mimosys.net:8074`, 10 130 kHz | started at `manGain=50`: noise floor 161 LSB, step to 44 dB, then 100 LSB, step to 38 dB 10 s later; each step located and undone, output level per second within −42.7 … −43.1 dB for 30 s |
 
 ### 8.7 Fourth batch: the server waterfall client
 

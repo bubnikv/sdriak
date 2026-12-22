@@ -1,7 +1,8 @@
 # KiwiSDR narrow mode: mono SSB as a narrow IQ window
 
-Date: 2026-12-22. Status: current. Built: the converter, the client's `TUNE_NARROW` and the module's "Stream" choice
-(IQ / Narrow) with a fixed gain of 30; open: the range-keeper, Auto, ADPCM. Part of [network-sources.md](network-sources.md),
+Date: 2026-12-22. Status: current. Built: the converter, the client's `TUNE_NARROW`, the module's "Stream" choice
+(IQ / Narrow) and the gain range-keeper (`KiwiNarrowGain`, step location in `KiwiSDRClient::handleNarrow`); open:
+Auto, ADPCM, the CW decoding comparison. Part of [network-sources.md](network-sources.md),
 KiwiSDR item 1.
 
 ## Why
@@ -79,6 +80,12 @@ skimming and anything spanning more than 4.8 kHz.
   `websock_tests --kiwi-narrow sdr.mimosys.net:8074 162` (TDF carrier, tuned 1 kHz below, one session): carrier
   41.2 dB in IQ and 41.1 dB in narrow, both at +996 Hz; carrier over noise 51.2 and 52.1 dB. The gain compensation
   (30 against 50) matches IQ levels within 0.1 dB.
+* Range-keeper, done 2026-12-22: `kiwi_narrow_tests` (noise-floor estimate within 1.5 dB from 3 to 200 LSB and with a
+  carrier 60 dB over the noise; the decisions, hold-off and clipping rule) and `websock_tests` "narrow gain steps
+  undone in the stream" (a fake Kiwi applying `manGain` at packet boundaries, RESTART on the step or one packet late:
+  every output packet within 2 dB). Live, `websock_tests --kiwi-narrow-gain sdr.mimosys.net:8074 10130` (started at
+  `manGain=50`): steps 50 → 44 dB (noise floor 161 LSB) and 44 → 38 dB (100 LSB) 10 s apart; the output level per
+  second stayed between −42.7 and −43.1 dB for 30 s.
 
 ## Decisions (2026-12-22)
 
