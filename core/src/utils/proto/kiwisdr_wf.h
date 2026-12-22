@@ -26,6 +26,9 @@ public:
     // wf_speed: 1, 5, 13 and 23 frames/s.
     static constexpr int kMinSpeed = 1;
     static constexpr int kMaxSpeed = 4;
+    // 5 frames/s, about 5 kB/s; the fastest takes about 22 kB/s of the
+    // owner's uplink.
+    static constexpr int kDefaultSpeed = 2;
 
     // The wf_setup message.
     struct Setup {
@@ -64,19 +67,17 @@ public:
     KiwiWaterfallClient(const KiwiWaterfallClient&) = delete;
     KiwiWaterfallClient& operator=(const KiwiWaterfallClient&) = delete;
 
-    // Connect to url (http(s)://host[:port]/<ts>/W/F, or the web UI's
-    // /kiwi/<ts>/W/F with webUiPath) on a thread of its own. speed is
-    // wf_speed; zoom and cfKhz the first view.
-    void start(const std::string& url, int speed, int zoom, double cfKhz, bool webUiPath = false);
-    // Close and join. Any thread except the client's own; idempotent.
-    void stop();
+    // Connect to url (http(s)://host[:port]/<ts>/W/F) on a thread of its own.
+    // speed is wf_speed; zoom and cfKhz the first view.
+    void start(const std::string& url, int speed, int zoom, double cfKhz);
+    // Close and join. Any thread except the client's own; idempotent. A
+    // non-empty reason becomes unavailableReason().
+    void stop(const std::string& reason = std::string());
 
     // Until wf_setup or a refusal arrives, the connection ends, or timeout
     // passes. True when the waterfall is usable. cancel aborts the wait.
     bool waitReady(std::chrono::milliseconds timeout, const std::function<bool()>& cancel);
 
-    // The server sent anything at all on this connection.
-    bool serverAnswered() const { return m_anyMessage.load(); }
     // wf_setup arrived with waterfall channels, and the connection is up.
     bool available() const { return m_ready.load() && !m_failed.load(); }
     // Why the waterfall is not available; empty while it is or before the
@@ -107,15 +108,13 @@ private:
     std::atomic<bool> m_running{false};
     std::atomic<bool> m_ready{false};
     std::atomic<bool> m_failed{false};
-    std::atomic<bool> m_anyMessage{false};
-    std::atomic<bool> m_webUiPath{false};
 
     mutable std::mutex m_mtx;   // m_setup, m_reason; m_readyCv waits on it
     std::condition_variable m_readyCv;
     Setup m_setup;
     std::string m_reason;
 
-    std::atomic<int> m_speed{kMaxSpeed};
+    std::atomic<int> m_speed{kDefaultSpeed};
     std::atomic<int> m_zoom{0};
     std::atomic<double> m_cfKhz{15000.0};
 

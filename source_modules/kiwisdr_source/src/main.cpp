@@ -165,7 +165,7 @@ struct KiwiSDRSourceModule : public ModuleManager::Instance {
                 bufferMs = std::clamp<int>(storedBufferMs, BUFFER_MS_MIN, BUFFER_MS_MAX);
             }
             serverWaterfall = configAccess.value("kiwisdr_server_waterfall", true);
-            wfSpeed = std::clamp<int>(configAccess.value("kiwisdr_wf_speed", KiwiWaterfallClient::kMaxSpeed),
+            wfSpeed = std::clamp<int>(configAccess.value("kiwisdr_wf_speed", KiwiWaterfallClient::kDefaultSpeed),
                                       KiwiWaterfallClient::kMinSpeed, KiwiWaterfallClient::kMaxSpeed);
             recent = configAccess.value("kiwisdr_recent", json());
         }
@@ -512,9 +512,10 @@ struct KiwiSDRSourceModule : public ModuleManager::Instance {
     // the displayed span; the VFOs keep their place and the window follows
     // them (iq_window_policy.h). W is display-domain Hz from C.
 
-    // Usable window: the passband +-(rate/2 - 100) less 300 Hz of margin
-    // and the filter's roll-off on each side.
-    double iqWindowWidth() const { return (double)appliedRate - 600.0; }
+    // Usable window: +-5 kHz at 12 kS/s. The receiver's decimation filter
+    // is 1.8 dB down at +-5.1 kHz and 21 dB at +-5.7 kHz, and it scales
+    // with the rate (doc/research/kiwisdr-streams.md, section 1).
+    double iqWindowWidth() const { return (double)appliedRate * 10.0 / 12.0; }
 
     // W in hardware Hz: Invert IQ mirrors the display.
     double hardwareOffset(double w) const { return uiInvertIQ.load() ? -w : w; }
@@ -1016,7 +1017,7 @@ struct KiwiSDRSourceModule : public ModuleManager::Instance {
 
     // Server waterfall settings (config), UI thread.
     bool serverWaterfall = true;
-    int wfSpeed = KiwiWaterfallClient::kMaxSpeed;
+    int wfSpeed = KiwiWaterfallClient::kDefaultSpeed;
     // UI thread.
     Provider provider;
     // Written on the UI thread; the tune path reads it on any thread.

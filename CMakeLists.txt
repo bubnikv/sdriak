@@ -105,6 +105,8 @@ option(OPT_BUILD_WEBSDR_VIEW "Build WebSDR View module (no dependencies required
 
 # Other options
 option(USE_INTERNAL_LIBCORRECT "Use an internal version of libcorrect" ON)
+# The KiwiSDR author does not permit this application on his proxy servers.
+option(OPT_KIWISDR_ALLOW_PROXY "Let the KiwiSDR client connect through the proxies at *.kiwisdr.com" OFF)
 option(USE_BUNDLE_DEFAULTS "Set the default resource and module directories to the right ones for a MacOS .app" OFF)
 option(COPY_MSVC_REDISTRIBUTABLES "Copy over the Visual C++ Redistributable" OFF)
 

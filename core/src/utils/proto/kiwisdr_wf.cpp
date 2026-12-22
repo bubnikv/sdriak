@@ -51,10 +51,10 @@ double KiwiWaterfallClient::zoomSpanHz(const Setup& setup, int zoom) {
 }
 
 KiwiWaterfallClient::KiwiWaterfallClient() {
+    m_ws.beforeConnect = KiwiSDRClient::requireAllowedUrl;
     m_ws.onConnected = [this] {
         m_lastPing = Clock::now();
-        // No password: "p=" on the krec path, "p=#" on the web UI's.
-        trySend(m_webUiPath.load() ? "SET auth t=kiwi p=#" : "SET auth t=kiwi p=");
+        trySend("SET auth t=kiwi p="); // no password
         trySend("SERVER DE CLIENT sdriak W/F");
         trySend("SET ident_user=sdriak");
     };
@@ -73,7 +73,7 @@ KiwiWaterfallClient::~KiwiWaterfallClient() {
     stop();
 }
 
-void KiwiWaterfallClient::start(const std::string& url, int speed, int zoom, double cfKhz, bool webUiPath) {
+void KiwiWaterfallClient::start(const std::string& url, int speed, int zoom, double cfKhz) {
     std::lock_guard<std::mutex> life(m_lifeMtx);
     stopLocked();
     {
@@ -84,8 +84,6 @@ void KiwiWaterfallClient::start(const std::string& url, int speed, int zoom, dou
     m_keyValues.clear();
     m_ready = false;
     m_failed = false;
-    m_anyMessage = false;
-    m_webUiPath = webUiPath;
     m_speed = std::clamp(speed, kMinSpeed, kMaxSpeed);
     m_zoom = zoom;
     m_cfKhz = cfKhz;
@@ -106,9 +104,12 @@ void KiwiWaterfallClient::start(const std::string& url, int speed, int zoom, dou
     });
 }
 
-void KiwiWaterfallClient::stop() {
+void KiwiWaterfallClient::stop(const std::string& reason) {
     std::lock_guard<std::mutex> life(m_lifeMtx);
     stopLocked();
+    if (reason.empty()) { return; }
+    std::lock_guard<std::mutex> lck(m_mtx);
+    m_reason = reason;
 }
 
 void KiwiWaterfallClient::stopLocked() {
@@ -171,7 +172,6 @@ bool KiwiWaterfallClient::trySend(const std::string& cmd) {
 }
 
 void KiwiWaterfallClient::onMessage(const std::string& msg) {
-    m_anyMessage = true;
     if (msg.size() < 3) { return; }
     if (msg.compare(0, 3, "W/F") == 0) {
         if (!m_ready.load()) { return; }

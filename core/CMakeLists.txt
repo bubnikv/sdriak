@@ -187,6 +187,12 @@ endif ()
 # Set the install prefix
 target_compile_definitions(sdrpp_core PUBLIC INSTALL_PREFIX="${CMAKE_INSTALL_PREFIX}")
 
+# KiwiSDRClient refuses *.kiwisdr.com unless this is defined. PUBLIC: the
+# tests follow it.
+if (OPT_KIWISDR_ALLOW_PROXY)
+    target_compile_definitions(sdrpp_core PUBLIC SDRIAK_KIWISDR_ALLOW_PROXY)
+endif ()
+
 # AppImage build: enable runtime code paths that resolve resources via $APPDIR.
 if (OPT_BUILD_APPIMAGE)
     target_compile_definitions(sdrpp_core PUBLIC BUILD_APPIMAGE)

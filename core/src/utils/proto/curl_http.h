@@ -13,6 +13,10 @@ namespace net::http {
         int connectTimeoutMs = 15000;
         int timeoutMs = 30000;
         int maxRedirects = 5;
+        // False: a redirect is returned as it is, with its target in
+        // CurlResponse::redirectUrl, for a caller that must check the
+        // target first.
+        bool followRedirects = true;
         size_t maxBody = 2 * 1024 * 1024;
         std::map<std::string, std::string> headers;
         // Optional cancellation callback. Polled periodically by libcurl while
@@ -26,6 +30,8 @@ namespace net::http {
         long status = 0;
         std::string body;
         std::string effectiveUrl;
+        // Absolute target of a redirect that was not followed, else empty.
+        std::string redirectUrl;
         // Cache validators of the final response, empty when absent. A
         // caller sends them back as If-None-Match / If-Modified-Since and
         // gets status 304 when nothing changed.
@@ -55,6 +61,9 @@ namespace net::http {
     // scheme's default; empty when url does not parse. After redirects this
     // is how a client learns that http://host:port moved to https://.
     std::string urlOrigin(const std::string& url);
+
+    // Host of an absolute URL, empty when it does not parse.
+    std::string urlHost(const std::string& url);
 
     // The path of url ("/" when it has none); empty when url does not parse.
     std::string urlPath(const std::string& url);

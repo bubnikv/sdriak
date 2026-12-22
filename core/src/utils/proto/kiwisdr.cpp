@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <locale>
 #include <sstream>
 #include <stdexcept>
@@ -10,6 +11,7 @@
 #include <json.hpp>
 #include <fmt/format.h>
 
+#include "utils/ascii.h"
 #include "utils/flog.h"
 #include "utils/proto/curl_http.h"
 #include "utils/proto/kiwisdr_wf.h"
@@ -39,10 +41,128 @@ namespace {
     // Without audio_rate / sample_rate after this long, go live on the
     // defaults rather than wait forever on a server that never sends them.
     constexpr auto kRateTimeout = std::chrono::seconds(5);
-    // Not a single message on the krec path after this long: the Kiwi
-    // ignores that path (seen on sdr-amradioantennas.com, KiwiSDR 1.902,
-    // even with every channel free); the web UI's path is tried instead.
-    constexpr auto kKrecSilenceTimeout = std::chrono::seconds(3);
+    // Not a single message after this long: the owner's limit on connections
+    // by apps (ext_api in the directory) is reached. A Kiwi drops such a
+    // connection without saying so. The web UI's path /kiwi/<ts>/ is exempt
+    // from the limit and must not be used to get around it.
+    constexpr auto kSilenceTimeout = std::chrono::seconds(3);
+    // For the Kiwi to free the slot of a closed connection.
+    constexpr auto kSlotReleaseDelay = std::chrono::seconds(1);
+
+    constexpr const char* kNoAppsText = "this receiver does not accept apps";
+    constexpr const char* kNoAppSlotText = "this receiver does not accept apps, or all its app slots are in use";
+
+    constexpr const char* kForbiddenText = "this receiver refuses this address or app (HTTP 403)";
+    constexpr const char* kOneConnectionText = "this receiver admits one connection of this app";
+    constexpr const char* kBlockedHostText =
+        "only reachable through the KiwiSDR proxy, which does not accept this app; use the receiver's web page";
+
+    // Ends the session as a refusal, not as a connection error.
+    struct RefusedError : std::runtime_error {
+        using std::runtime_error::runtime_error;
+    };
+    struct BlockedHostError : RefusedError {
+        BlockedHostError() : RefusedError(kBlockedHostText) {}
+    };
+
+    // GET that checks every redirect target before contacting it.
+    // options.timeoutMs covers the whole chain.
+    net::http::CurlResponse getChecked(std::string url, net::http::CurlRequestOptions options) {
+        using namespace std::chrono;
+        options.followRedirects = false;
+        const auto deadline = steady_clock::now() + milliseconds(options.timeoutMs);
+        for (int redirectsLeft = options.maxRedirects;; redirectsLeft--) {
+            KiwiSDRClient::requireAllowedUrl(url);
+            auto response = net::http::curlGet(url, options);
+            if (response.redirectUrl.empty()) { return response; }
+            if (redirectsLeft <= 0) { throw std::runtime_error("too many redirects"); }
+            const std::string origin = net::http::urlOrigin(response.redirectUrl);
+            if (!ascii::startsWithIgnoreCase(origin, "http://") && !ascii::startsWithIgnoreCase(origin, "https://")) {
+                throw std::runtime_error("redirect to an unsupported URL");
+            }
+            const auto left = duration_cast<milliseconds>(deadline - steady_clock::now()).count();
+            if (left <= 0) { throw std::runtime_error("timed out following redirects"); }
+            options.timeoutMs = (int)left;
+            url = response.redirectUrl;
+        }
+    }
+}
+
+bool KiwiSDRClient::isBlockedHost(const std::string& host) {
+#ifdef SDRIAK_KIWISDR_ALLOW_PROXY
+    (void)host;
+    return false;
+#else
+    static const std::string kDomain = "kiwisdr.com";
+    std::string name = ascii::trim(host);
+    // "name." is the same host, written as an absolute DNS name.
+    while (!name.empty() && name.back() == '.') { name.pop_back(); }
+    if (name.size() < kDomain.size()) { return false; }
+    const size_t prefix = name.size() - kDomain.size();
+    return ascii::equalsIgnoreCase(name.substr(prefix), kDomain) && (prefix == 0 || name[prefix - 1] == '.');
+#endif
+}
+
+bool KiwiSDRClient::isLocalAddress(const std::string& host) {
+    std::string name = ascii::trim(host);
+    if (name.size() > 1 && name.front() == '[' && name.back() == ']') { name = name.substr(1, name.size() - 2); }
+    while (!name.empty() && name.back() == '.') { name.pop_back(); }
+    if (name.empty()) { return false; }
+    if (name.find(':') != std::string::npos) {
+        // ::1, link-local fe80::/10, unique local fc00::/7
+        if (name == "::1") { return true; }
+        const size_t colon = name.find(':');
+        if (colon != 4) { return false; }
+        const unsigned long group = std::strtoul(name.substr(0, colon).c_str(), nullptr, 16);
+        return (group & 0xffc0) == 0xfe80 || (group & 0xfe00) == 0xfc00;
+    }
+    unsigned a = 0, b = 0, c = 0, d = 0;
+    char rest = 0;
+    if (std::sscanf(name.c_str(), "%3u.%3u.%3u.%3u%c", &a, &b, &c, &d, &rest) == 4) {
+        return a == 127 || a == 10 || (a == 192 && b == 168) || (a == 172 && b >= 16 && b <= 31) || (a == 169 && b == 254);
+    }
+    if (name.find('.') == std::string::npos) { return true; }
+    for (const std::string suffix : { ".local", ".lan", ".home.arpa" }) {
+        if (name.size() > suffix.size() && ascii::equalsIgnoreCase(name.substr(name.size() - suffix.size()), suffix)) { return true; }
+    }
+    return false;
+}
+
+std::optional<KiwiSDRClient::ServerStatus> KiwiSDRClient::parseStatus(const std::string& body) {
+    ServerStatus status;
+    std::istringstream lines(body);
+    std::string line;
+    const auto number = [](const std::string& value, int fallback) {
+        char* end = nullptr;
+        const long v = std::strtol(value.c_str(), &end, 10);
+        return end == value.c_str() || v < 0 || v > 1000000 ? fallback : (int)v;
+    };
+    while (std::getline(lines, line)) {
+        const auto eq = line.find('=');
+        if (eq == std::string::npos) { continue; }
+        const std::string key = line.substr(0, eq);
+        const std::string value = ascii::trim(line.substr(eq + 1));
+        if (key == "offline") { status.offline = value == "yes"; }
+        else if (key == "users") { status.users = number(value, -1); }
+        else if (key == "users_max") { status.usersMax = number(value, -1); }
+        else if (key == "preempt") { status.preempt = number(value, 0); }
+        else if (key == "ext_api") { status.extApi = number(value, -1); }
+    }
+    if (status.users < 0 || status.usersMax < 0) { return std::nullopt; }
+    return status;
+}
+
+std::string KiwiSDRClient::statusRefusal(const ServerStatus& status) {
+    if (status.offline) { return refusalText("down", ""); }
+    if (status.extApi == 0) { return kNoAppsText; }
+    if (status.usersMax > 0 && status.users - status.preempt >= status.usersMax) {
+        return refusalText("too_busy", std::to_string(status.usersMax));
+    }
+    return {};
+}
+
+void KiwiSDRClient::requireAllowedUrl(const std::string& url) {
+    if (isBlockedHost(net::http::urlHost(url))) { throw BlockedHostError(); }
 }
 
 int16_t KiwiSDRClient::readBE16(const char* data) {
@@ -97,6 +217,8 @@ bool KiwiSDRClient::parseSndPacket(const std::string& msg, SndPacket& packet, st
 
 std::string KiwiSDRClient::refusalText(const std::string& key, const std::string& value) {
     if (key == "too_busy") {
+        // The limit on apps: the Kiwi recognised one after admitting it.
+        if (value == "0") { return kNoAppsText; }
         return value.empty() ? "server busy: every channel is in use"
                              : "server busy: all " + value + " channels are in use";
     }
@@ -157,20 +279,20 @@ void KiwiSDRClient::init(const std::string& hostport, bool tls) {
     useTls = tls;
     setConnectionStatus("Not connected");
 
+    wsClient.beforeConnect = requireAllowedUrl;
     wsClient.onDisconnected = [&]() {
-        // The krec attempt ends silently; the session goes on on /kiwi/.
-        if (retryOnWebUiPath) { return; }
+        // Not the end of the session: SND is opened once more.
+        if (retrySndAlone) { return; }
         connected = false;
     };
 
     // kiwiclient's order: authenticate and identify now; answer audio_rate
     // with SET AR OK; go live (AGC, tune, onConnected) once sample_rate says
-    // what the stream really runs at. No password is "p=" on the krec path,
-    // as kiwiclient sends it, and "p=#" on the web UI's.
+    // what the stream really runs at. No password is "p=".
     wsClient.onConnected = [&]() {
         wsUpAt = Clock::now();
         anyMessage = false;
-        wsClient.sendString(webUiPath ? "SET auth t=kiwi p=#" : "SET auth t=kiwi p=");
+        wsClient.sendString("SET auth t=kiwi p=");
         wsClient.sendString("SERVER DE CLIENT sdriak SND");
         wsClient.sendString("SET ident_user=sdriak");
         wsClient.sendString("SET compression=0");
@@ -222,10 +344,14 @@ void KiwiSDRClient::init(const std::string& hostport, bool tls) {
             wsClient.sendString("SET keepalive");
             lastPing = now;
         }
-        if (!webUiPath && !anyMessage && wsUpAt != Clock::time_point() && now - wsUpAt > kKrecSilenceTimeout) {
-            flog::warn("KiwiSDRClient: {}: no answer on the krec path, trying /kiwi/", hostPort);
-            retryOnWebUiPath = true;
-            wsClient.stopSocket();
+        if (!anyMessage && wsUpAt != Clock::time_point() && now - wsUpAt > kSilenceTimeout) {
+            // W/F and SND count as two apps. With a single slot W/F has
+            // taken it, and the signal matters more.
+            if (!sndAlone && waterfall && waterfall->available()) {
+                retrySndAlone = true;
+                wsClient.stopSocket();
+            }
+            else { refuse(kNoAppSlotText); }
             return;
         }
         if (!connected.load() && refusalReason().empty() && wsUpAt != Clock::time_point() && now - wsUpAt > kRateTimeout) {
@@ -404,9 +530,15 @@ void KiwiSDRClient::onKeyValue(const std::string& key, const std::string& value)
     if (key == "audio_rate") {
         const int rate = (int)std::lround(parseDouble(value));
         if (rate > 0) {
-            audioRateHz.store(rate);
+            const bool changed = audioRateHz.exchange(rate) != rate;
             audioRateReported = true;
             trySend("SET AR OK in=" + std::to_string(rate) + " out=48000");
+            // Some Kiwis report sample_rate first. The session is then live
+            // and tuned with a passband for the rate assumed until now.
+            const double last = currentFrequency.load();
+            if (changed && last != 0.0 && connected.load()) {
+                sendTuneCommand(last, currentModulation.load());
+            }
         }
     }
     else if (key == "sample_rate") {
@@ -479,14 +611,14 @@ uint64_t KiwiSDRClient::fetchServerTimestamp(std::string& origin) {
         options.headers["Accept"] = "application/json, text/plain, */*";
         options.shouldCancel = [this] { return !running.load(); };
 
-        auto response = net::http::curlGet(origin + "/VER", options);
+        auto response = getChecked(origin + "/VER", options);
         const std::string finalOrigin = net::http::urlOrigin(response.effectiveUrl);
         if (!finalOrigin.empty()) {
             origin = finalOrigin;
         }
         if (net::http::urlPath(response.effectiveUrl) != "/VER") {
             flog::info("KiwiSDRClient: /VER moved to {}, asking {}/VER", response.effectiveUrl, origin);
-            response = net::http::curlGet(origin + "/VER", options);
+            response = getChecked(origin + "/VER", options);
         }
         const std::string resolved = net::http::urlOrigin(response.effectiveUrl);
         if (!resolved.empty()) { origin = resolved; }
@@ -507,6 +639,9 @@ uint64_t KiwiSDRClient::fetchServerTimestamp(std::string& origin) {
         }
         throw std::runtime_error("KiwiSDRClient: /VER JSON missing ts");
     }
+    catch (const BlockedHostError&) {
+        throw;
+    }
     catch (const std::exception& e) {
         flog::warn("KiwiSDRClient: /VER fetch failed, using local timestamp fallback: {}", e.what());
     }
@@ -514,6 +649,34 @@ uint64_t KiwiSDRClient::fetchServerTimestamp(std::string& origin) {
         flog::warn("KiwiSDRClient: /VER fetch failed, using local timestamp fallback: unknown");
     }
     return fallback;
+}
+
+std::optional<KiwiSDRClient::ServerStatus> KiwiSDRClient::checkServerStatus(const std::string& origin) {
+    if (isLocalAddress(net::http::urlHost(origin))) { return std::nullopt; }
+    std::optional<ServerStatus> status;
+    try {
+        net::http::CurlRequestOptions options;
+        options.connectTimeoutMs = 3000;
+        options.timeoutMs = 3000;
+        options.maxRedirects = 3;
+        options.maxBody = 64 * 1024;
+        options.shouldCancel = [this] { return !running.load(); };
+        const auto response = getChecked(origin + "/status", options);
+        // Its websockets would answer the same: a blocked address, or a web
+        // server in front that keeps apps out.
+        if (response.status == 403) { throw RefusedError(kForbiddenText); }
+        if (response.status == 200) { status = parseStatus(response.body); }
+    }
+    catch (const RefusedError&) {
+        throw;
+    }
+    catch (const std::exception& e) {
+        flog::info("KiwiSDRClient: {}: no /status ({})", hostPort, e.what());
+    }
+    if (!status) { return std::nullopt; }
+    const std::string reason = statusRefusal(*status);
+    if (!reason.empty()) { throw RefusedError(reason); }
+    return status;
 }
 
 void KiwiSDRClient::resetSessionState() {
@@ -530,9 +693,9 @@ void KiwiSDRClient::resetSessionState() {
     haveSeq = false;
     lastSeq = 0;
     wsUpAt = Clock::time_point();
-    webUiPath = false;
     anyMessage = false;
-    retryOnWebUiPath = false;
+    sndAlone = false;
+    retrySndAlone = false;
     tuneSentTicks.store(0);
     newFreqSinceTune = true;
     std::lock_guard<std::mutex> lock(connectionStatusLock);
@@ -579,48 +742,38 @@ void KiwiSDRClient::start() {
             std::string origin = (useTls ? "https://" : "http://") + host + ":" + std::to_string(parsed->port);
             const uint64_t ts = fetchServerTimestamp(origin);
             if (!running.load()) { return; }
+            const auto status = checkServerStatus(origin);
+            if (!running.load()) { return; }
             const std::string tsPath = std::to_string(ts);
-            // Set when the krec W/F got no answer at all: the Kiwi ignores
-            // the krec path, so SND goes to the web UI's at once.
-            bool sndOnWebUi = false;
-            if (waterfall && running.load()) {
+            const bool oneConnection = status && status->extApi == 1;
+            if (waterfall && oneConnection) { waterfall->stop(kOneConnectionText); }
+            if (waterfall && !oneConnection) {
                 // W/F first: it claims a waterfall-capable channel, which
                 // the SND connection with the same ts then joins.
                 const auto cancel = [this] { return !running.load(); };
                 waterfall->start(origin + "/" + tsPath + "/W/F", waterfallSpeed, 0, waterfallCfKhz);
-                bool ready = waterfall->waitReady(kWaterfallSetupTimeout, cancel);
-                if (!ready && !waterfall->serverAnswered() && running.load()) {
-                    flog::warn("KiwiSDRClient: {}: no answer on the krec W/F path, trying /kiwi/", hostPort);
-                    sndOnWebUi = true;
-                    waterfall->start(origin + "/kiwi/" + tsPath + "/W/F", waterfallSpeed, 0, waterfallCfKhz, true);
-                    ready = waterfall->waitReady(kWaterfallSetupTimeout, cancel);
-                }
-                if (!ready) {
+                if (!waterfall->waitReady(kWaterfallSetupTimeout, cancel)) {
                     flog::warn("KiwiSDRClient: {}: no server waterfall ({}), audio only",
                                hostPort, waterfall->unavailableReason());
                     waterfall->stop();
                 }
             }
             // origin is http(s)://host[:port]; WSClient maps it to ws(s).
-            // The krec path first, not the web UI's /kiwi/<ts>/SND: a full
-            // Kiwi refuses it with too_busy instead of parking it as a
-            // monitor.
-            if (sndOnWebUi) {
-                webUiPath = true;
-                wsClient.connectAndReceiveLoop(origin + "/kiwi/" + tsPath + "/SND");
-            }
-            else {
-                wsClient.connectAndReceiveLoop(origin + "/" + tsPath + "/SND");
-            }
-            if (retryOnWebUiPath) {
-                retryOnWebUiPath = false;
-                webUiPath = true;
+            wsClient.connectAndReceiveLoop(origin + "/" + tsPath + "/SND");
+            if (retrySndAlone) {
+                flog::warn("KiwiSDRClient: {}: no answer while the waterfall is connected, trying without it", hostPort);
+                waterfall->stop(kOneConnectionText);
+                const auto until = Clock::now() + kSlotReleaseDelay;
+                while (running.load() && Clock::now() < until) { std::this_thread::sleep_for(std::chrono::milliseconds(50)); }
+                // A new ts: the old one may still belong to the W/F connection.
+                const uint64_t sndTs = running.load() ? fetchServerTimestamp(origin) : 0;
+                sndAlone = true;
+                retrySndAlone = false;
+                wsUpAt = Clock::time_point();
                 // reset() before reading running: a stop() that comes later
                 // still finds its stopSocket() in effect.
                 wsClient.reset();
-                if (running.load()) {
-                    wsClient.connectAndReceiveLoop(origin + "/kiwi/" + tsPath + "/SND");
-                }
+                if (running.load()) { wsClient.connectAndReceiveLoop(origin + "/" + std::to_string(sndTs) + "/SND"); }
                 else { wsClient.stopSocket(); }
             }
             if (waterfall) { waterfall->stop(); }
@@ -631,6 +784,12 @@ void KiwiSDRClient::start() {
                 setConnectionStatus(refused.empty() ? "Disconnected by the server" : refused.c_str());
                 onDisconnected();
             }
+        }
+        catch (const RefusedError& e) {
+            if (waterfall) { waterfall->stop(); }
+            connected = false;
+            refuse(e.what());
+            if (running.exchange(false)) { onDisconnected(); }
         }
         catch (const std::exception& e) {
             flog::error("KiwiSDRClient: Exception: {}", e.what());

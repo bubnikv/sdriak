@@ -72,6 +72,48 @@ Entries are sorted by SNR ascending, so the best stations paint on top.
 Receiverbook also lists KiwiSDRs; they merge with these by host:port, this
 provider's entry winning.
 
+## The KiwiSDR proxy
+
+The author of KiwiSDR does not permit this application on his proxy
+servers (`*.proxy.kiwisdr.com`, `*.proxy2.kiwisdr.com`); the browser page
+of a proxied receiver is fine. `KiwiSDRClient::isBlockedHost` covers
+`kiwisdr.com` and every name below it. The client checks the host before
+the `/VER` request, before each redirect of it, and before each SND and
+W/F connection and its redirects, so Play, Test, recent receivers, typed
+addresses and `websdr_view` are all covered. A blocked session ends as a
+refusal without any request to the host.
+
+The CMake option `OPT_KIWISDR_ALLOW_PROXY` (default `OFF`) defines
+`SDRIAK_KIWISDR_ALLOW_PROXY`, which compiles the block out. Enable it only
+with the author's permission.
+
+## The owner's limit on apps
+
+`ext_api` is the most app connections a Kiwi admits at a time, 0 for none.
+Over the limit the Kiwi goes silent instead of refusing. `KiwiSDRClient`
+takes 3 s without a message as a refusal and never opens the web page's
+`/kiwi/` path, which is exempt. W/F and SND count as two connections: when
+SND gets no answer next to a working W/F, the client closes W/F and opens SND
+once more, and the waterfall comes from the local FFT. Background in
+`doc/research/kiwisdr-streams.md`, section 1.
+
+## Before connecting: `/status`
+
+After `/VER` the client reads `/status` once (3 s at most) and stays away when
+the receiver is offline, full (`users` less `preempt` reaches `users_max`) or
+closed to apps (`ext_api=0`), or answers 403. With `ext_api=1` it opens SND only. A missing or
+unreadable page is no obstacle: some Kiwi-compatible servers have none. Hosts
+on the local network are not asked, because a Kiwi exempts them from both
+limits. A receiver at home that is reached by its public name is treated as
+public.
+
+## Load on the receiver
+
+The server waterfall defaults to 5 frames/s
+(`KiwiWaterfallClient::kDefaultSpeed`), about 5 kB/s; a saved choice is kept.
+The IQ window is 10/12 of the rate, ±5 kHz at 12 kS/s: beyond that the
+receiver's decimation filter rolls off.
+
 ## Test (probe)
 
 `probeKiwiSDR` connects `KiwiSDRClient` using the selected scheme and `host:port`, tunes IQ to the

@@ -111,6 +111,10 @@ namespace net::http {
         return origin;
     }
 
+    std::string urlHost(const std::string& url) {
+        return UrlGuard(url).get(CURLUPART_HOST);
+    }
+
     std::string urlPath(const std::string& url) {
         UrlGuard u(url);
         if (!u.ok()) { return {}; }
@@ -154,6 +158,9 @@ namespace net::http {
             setOption(easy.handle, CURLOPT_TIMEOUT_MS, options.timeoutMs, "CURLOPT_TIMEOUT_MS");
         }
         setOption(easy.handle, CURLOPT_MAXREDIRS, options.maxRedirects, "CURLOPT_MAXREDIRS");
+        if (!options.followRedirects) {
+            setOption(easy.handle, CURLOPT_FOLLOWLOCATION, 0L, "CURLOPT_FOLLOWLOCATION");
+        }
 
         if (options.shouldCancel) {
             rc = curl_easy_setopt(easy.handle, CURLOPT_XFERINFOFUNCTION, xferInfo);
@@ -229,6 +236,11 @@ namespace net::http {
         rc = curl_easy_getinfo(easy.handle, CURLINFO_EFFECTIVE_URL, &effectiveUrl);
         if (rc == CURLE_OK && effectiveUrl) {
             response.effectiveUrl = effectiveUrl;
+        }
+        char* redirectUrl = nullptr;
+        rc = curl_easy_getinfo(easy.handle, CURLINFO_REDIRECT_URL, &redirectUrl);
+        if (rc == CURLE_OK && redirectUrl) {
+            response.redirectUrl = redirectUrl;
         }
 
         // Request -1: the headers of the last request, after any redirects.

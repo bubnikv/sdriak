@@ -34,8 +34,33 @@ covers what that means for the server-side spectrum design, built as
   | `/wb/<ts>/<stream>` | wideband firmware |
   | `ws/` + any of the above | the same, marked as a websocket |
 
-  **We use `/kiwi/<ts>/SND`, so the server treats us as the web UI.** That
-  changes channel allocation and refusal behaviour (see below).
+  **Our client uses `/<ts>/<stream>` only.** `/kiwi/` is for the web page
+  and is exempt from the first check below, so an app must not use it.
+* **The owner's limit on apps.** "Number of simultaneous channels available
+  for connection by non-Kiwi apps" on the admin control tab
+  (`ext_api_nchans`), published as `ext_api` in `/status` and the directory.
+  It is the configured maximum, not the number of free slots; unset means
+  every channel. v1.902 enforces it twice:
+  * **On connecting** (since v1.834, `rx_server.cpp`): a krec connection over
+    the limit is upgraded and then dropped **without any message**. Every
+    krec websocket counts, so W/F plus SND takes two slots. The local network
+    is exempt.
+  * **After 10 s** (`support/stats.cpp`), on every path, `/kiwi/` included: a
+    connection that does not come from the web page is classed as an app and,
+    over the limit, kicked with `too_busy=<limit>`. `too_busy=0` therefore
+    means that no apps are accepted.
+* **Usable IQ width.** A 65-tap FPGA filter decimates 24 to 12 kS/s ahead of
+  the passband filter (`fir_iq_snd.sv`, v1.902). Its response, calculated from
+  the coefficients: 0 dB to ±4.2 kHz, −0.1 dB at ±4.8 kHz, −1.8 dB at
+  ±5.1 kHz, −7.6 dB at ±5.4 kHz, −21 dB at ±5.7 kHz. Aliases stay 58 dB or more
+  below the signal up to ±5.4 kHz and are about 20 dB below it at ±5.9 kHz. The
+  20.25 kS/s filter has the same shape: −0.1 dB at ±8.1 kHz, −2 dB at ±8.6 kHz.
+  The noise floor of an `rx4.wf4` and an `rx3.wf3` receiver (2026-12-21) agrees
+  within about 1 dB.
+  The 14-channel firmware uses 17 taps, not calculated here.
+* **`/status`** needs no channel. Besides the directory's fields it states
+  `users`, `users_max` (channels open without a password), `ext_api` and
+  `preempt` (occupied by decoders that make way for a listener).
 * **Pairing by timestamp.** Two connections with the same `<ts>` are linked
   to the **same receiver channel**: `conn->other`, and `csnd->zoom` is set
   from the waterfall. The IP address must match too, unless `ts` has bit 62
@@ -72,7 +97,7 @@ covers what that means for the server-side spectrum design, built as
     `MSG too_busy=<rx_chans>` when every waterfall channel is taken
     ("case 1"). The SND connection that follows with the same `ts` then
     joins that channel.
-* **Channel allocation for the web UI** (`/kiwi/…`, what we send today):
+* **Channel allocation for the web UI** (`/kiwi/…`):
   * SND is placed by `RX_COUNT_ALL`, so it may take a waterfall channel.
   * A W/F on a channel without hardware waterfall is **accepted**, with no
     error. The server then sends `wf_chans=0` in `wf_setup` and computes an
@@ -98,6 +123,8 @@ covers what that means for the server-side spectrum design, built as
 
 1. The server sends `MSG audio_init=<isLocal> audio_rate=<snd_rate>`.
 2. The client answers `SET AR OK in=<audio_rate> out=<…>`.
+   `sample_rate` can arrive before `audio_rate` (seen on an `rx3.wf3` Kiwi 2,
+   v1.902), so a passband derived from the rate has to be sent again.
 3. The server sends `MSG sample_rate=<frate>`, with six decimals. This is
    the **true** rate, derived from the corrected ADC clock, and is not
    exactly 12 000. kiwiclient waits for this message before it starts
@@ -499,7 +526,7 @@ frequency. One session at a time after a `/status` check, 15–20 s apart.
 | receiver | result |
 |----------|--------|
 | `82.139.82.247` | `MSG ip_limit=120,127.0.0.1`, then a close of SND right after `sample_rate`: this address had used up its 120 min per day. W/F delivered zoom-0 frames until the session ended. The client now reports `ip_limit` as a refusal. |
-| `sdr-amradioantennas.com:8072` (`rx3.wf3`) | the krec W/F path stays silent, as the krec SND path does (§8.4). On `/kiwi/<ts>/W/F` (`p=#`) the setup arrives (`wf_chans=3`, `wf_cal=-10`), and SND on `/kiwi/` pairs with it. Zoom 8 around 77.5 kHz: start 18.906 kHz, span 117.188 kHz, so centred on the request. About 6 frames/s at zoom 8. |
+| `sdr-amradioantennas.com:8072` (`rx3.wf3`) | the krec W/F path stays silent, as the krec SND path does: the directory lists `ext_api` 0 for this owner's receivers, so no apps are admitted (§1). On `/kiwi/<ts>/W/F` (`p=#`) the setup arrives (`wf_chans=3`, `wf_cal=-10`), and SND on `/kiwi/` pairs with it. Zoom 8 around 77.5 kHz: start 18.906 kHz, span 117.188 kHz, so centred on the request. About 6 frames/s at zoom 8. |
 | `ams.dedyn.io` (32 MHz) | krec W/F and SND: `bandwidth=32000000`, `wf_chans=3`, about 20 frames/s at zoom 0, zoom 8 around 162 kHz from 99.499 kHz over 125 kHz. |
 
 ### 8.8 Fifth batch: Web-888

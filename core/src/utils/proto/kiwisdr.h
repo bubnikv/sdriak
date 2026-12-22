@@ -38,9 +38,10 @@
 class KiwiWaterfallClient;
 
 // KiwiSDR SND client, speaking the kiwiclient/kiwirecorder ("krec") form of
-// the protocol: /<ts>/SND (the web UI's /kiwi/<ts>/SND when a Kiwi does not
-// answer that), rates from the server's audio_rate and sample_rate, packets
-// parsed by their flags and length. Protocol facts from
+// the protocol: /<ts>/SND, rates from the server's audio_rate and
+// sample_rate, packets parsed by their flags and length. Never the web UI's
+// /kiwi/<ts>/SND, which is exempt from the owner's limit on apps: a Kiwi
+// that does not answer has refused the app. Protocol facts from
 // jks-prv/Beagle_SDR_GPS and kiwiclient; see doc/research/kiwisdr-streams.md.
 struct KiwiSDRClient {
     using Clock = std::chrono::steady_clock;
@@ -101,10 +102,13 @@ struct KiwiSDRClient {
     // Server waterfall: when set before start(), the session opens W/F on
     // this client first (same ts), waits up to kWaterfallSetupTimeout for
     // its setup or refusal, then opens SND. A refused W/F leaves SND alone.
+    // When W/F has taken the last slot the owner grants to apps, SND gets no
+    // answer; W/F is then closed and SND opened once more.
     // stop() and the end of the session stop it too. speed and cf_kHz are
     // its first wf_speed and view centre.
+    // A receiver whose /status grants apps one connection gets no W/F.
     KiwiWaterfallClient* waterfall = nullptr;
-    int waterfallSpeed = 4;
+    int waterfallSpeed = 2;
     double waterfallCfKhz = 15000.0;
     static constexpr std::chrono::seconds kWaterfallSetupTimeout{3};
     // Set once the session is set up: the server has reported sample_rate
@@ -154,9 +158,9 @@ private:
     uint32_t lastSeq = 0;
     Clock::time_point wsUpAt;
     std::vector<dsp::complex_t> sndBuffer;
-    bool webUiPath = false;        // this connection is on /kiwi/<ts>/SND
-    bool anyMessage = false;       // the server sent something on this connection
-    bool retryOnWebUiPath = false; // the krec path stayed silent; reconnect on /kiwi/
+    bool anyMessage = false;    // the server sent something on this connection
+    bool sndAlone = false;      // W/F was closed in favour of this SND connection
+    bool retrySndAlone = false; // SND got no answer next to W/F; close W/F, reconnect
 
     // Retune bookkeeping for the NEW_FREQ flavour check: when the last tune
     // command went out (ticks, 0 = none yet) and whether a NEW_FREQ packet
@@ -230,6 +234,32 @@ public:
     // Why the server refused the session, empty when it did not.
     std::string refusalReason() const;
 
+    // True for kiwisdr.com and every name below it: the proxy servers of the
+    // KiwiSDR author, who does not permit this application on them. start()
+    // refuses such a host, and so does every redirect to one. Always false
+    // when built with SDRIAK_KIWISDR_ALLOW_PROXY (OPT_KIWISDR_ALLOW_PROXY).
+    static bool isBlockedHost(const std::string& host);
+    // Throws when the URL names a blocked host; a WSClient::beforeConnect.
+    static void requireAllowedUrl(const std::string& url);
+
+    // What a receiver's /status page says about joining it. -1 = not stated.
+    struct ServerStatus {
+        bool offline = false;
+        int users = -1;       // occupied channels
+        int usersMax = -1;    // channels open without a password
+        int preempt = 0;      // occupied ones that make way for a listener
+        int extApi = -1;      // connections granted to apps, W/F and SND each one
+    };
+    // Reads the key=value lines; nullopt when the page is not a status page
+    // (some Kiwi-compatible servers answer with something else).
+    static std::optional<ServerStatus> parseStatus(const std::string& body);
+    // Why this app should not connect, in the words of refusalText(); empty
+    // when it may.
+    static std::string statusRefusal(const ServerStatus& status);
+    // Names and addresses of the local network. A Kiwi grants it every
+    // channel whatever its /status says, so the page is not asked.
+    static bool isLocalAddress(const std::string& host);
+
     void init(const std::string& hostport, bool tls = false);
 
     void tune(double freq, Modulation mod);
@@ -293,6 +323,11 @@ private:
     // for session disambiguation.
     // origin starts with the selected scheme and is updated after redirects.
     uint64_t fetchServerTimestamp(std::string& origin);
+
+    // Asks origin's /status before a channel is taken. Throws when the
+    // receiver is offline, full, closed to apps, or answers 403; nullopt when
+    // the page is missing or unreadable, which is no reason to stay away.
+    std::optional<ServerStatus> checkServerStatus(const std::string& origin);
     bool useTls = false;
 
     void resetSessionState();

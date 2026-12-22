@@ -920,6 +920,7 @@ namespace {
 
     void kiwiRefusalText() {
         require(KiwiSDRClient::refusalText("too_busy", "4") == "server busy: all 4 channels are in use", "too_busy");
+        require(KiwiSDRClient::refusalText("too_busy", "0") == "this receiver does not accept apps", "too_busy=0");
         require(KiwiSDRClient::refusalText("badp", "0").empty(), "badp=0 is not a refusal");
         require(KiwiSDRClient::refusalText("badp", "1").rfind("password required", 0) == 0, "badp=1");
         require(KiwiSDRClient::refusalText("badp", "9") == "server refused the connection (badp=9)", "unknown badp");
@@ -928,8 +929,8 @@ namespace {
         require(KiwiSDRClient::refusalText("ip_limit", "120,10.0.0.1") == "time limit for this address reached (120 min)", "ip_limit");
     }
 
-    // A fake Kiwi: connection 0 is GET /VER, connection 1 the SND websocket,
-    // handed to session(). Commands the client sends are collected.
+    // A fake Kiwi: answers GET /VER and hands the SND websocket to session().
+    // Commands the client sends are collected.
     struct FakeKiwi {
         std::mutex mtx;
         std::vector<std::string> commands;
@@ -977,8 +978,8 @@ namespace {
         }
 
         Server::Handler handler() {
-            return [this](Peer& p, const Request& r, int index) {
-                if (index == 0) {
+            return [this](Peer& p, const Request& r, int) {
+                if (r.path == "/VER") {
                     const std::string body = "{\"maj\":1,\"min\":902,\"ts\":4611686213435808288}";
                     p.send("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
                            std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
@@ -998,6 +999,104 @@ namespace {
             };
         }
     };
+
+    void kiwiBlockedHosts() {
+#ifdef SDRIAK_KIWISDR_ALLOW_PROXY
+        for (const char* host : { "kiwisdr.com", "21234.proxy.kiwisdr.com" }) {
+            require(!KiwiSDRClient::isBlockedHost(host), std::string("allowed build blocks ") + host);
+        }
+#else
+        for (const char* host : { "kiwisdr.com", "proxy.kiwisdr.com", "21234.proxy.kiwisdr.com", "21991.proxy2.kiwisdr.com",
+                                  "Name.Proxy.KiwiSDR.COM", "name.proxy.kiwisdr.com.", " name.proxy.kiwisdr.com " }) {
+            require(KiwiSDRClient::isBlockedHost(host), std::string("not blocked: ") + host);
+        }
+#endif
+        for (const char* host : { "", ".", "com", "127.0.0.1", "kiwisdr.local", "mykiwisdr.com", "hasenberg01.kiwisdr.ch",
+                                  "kiwisdr.com.example.org", "a.proxy.rx-888.com", "kiwisdr.ddns.net" }) {
+            require(!KiwiSDRClient::isBlockedHost(host), std::string("wrongly blocked: ") + host);
+        }
+    }
+
+#ifndef SDRIAK_KIWISDR_ALLOW_PROXY
+    // Runs one KiwiSDRClient session that must end as a refusal. Everything
+    // but loopback is routed to a local server that stands in for the outside
+    // world, so a request to a blocked host is counted and never leaves.
+    void expectBlocked(const std::string& name, const std::string& hostPort, KiwiWaterfallClient* waterfall = nullptr) {
+        Server outside([](Peer& p, const Request&, int) { respond(p, "404 Not Found"); });
+        net::proxy::Config c = manualProxy("http://127.0.0.1:" + std::to_string(outside.port()), "", "");
+        c.noProxy = "127.0.0.1";
+        ProxyScope scope(c);
+
+        KiwiSDRClient client;
+        std::atomic<int> errors{0}, disconnects{0};
+        client.waterfall = waterfall;
+        client.init(hostPort);
+        client.onError = [&](const std::string&) { errors++; };
+        client.onDisconnected = [&] { disconnects++; };
+        client.start();
+        const auto t0 = Clock::now();
+        while (msSince(t0) < 8000 && client.running.load()) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+        const bool ended = !client.running.load();
+        client.stop();
+        require(ended, name + ": session still running");
+        require(client.refusalReason().find("KiwiSDR proxy") != std::string::npos,
+                name + ": refusal '" + client.refusalReason() + "'");
+        require(client.getConnectionStatus().rfind("Refused: ", 0) == 0, name + ": status " + client.getConnectionStatus());
+        require(errors.load() == 1 && disconnects.load() == 1, name + ": callbacks");
+        require(outside.handled() == 0, name + ": " + std::to_string(outside.handled()) + " requests left for a blocked host");
+    }
+
+    void kiwiBlockedDirect() {
+        expectBlocked("typed address", "21234.proxy.kiwisdr.com:8073");
+    }
+
+    void kiwiBlockedVerRedirect() {
+        Server srv([](Peer& p, const Request&, int) {
+            respond(p, "302 Found", "Location: http://21234.proxy.kiwisdr.com:8073/VER\r\n");
+        });
+        expectBlocked("/VER redirect", "127.0.0.1:" + std::to_string(srv.port()));
+        require(srv.handled() == 1, "/VER redirect: " + std::to_string(srv.handled()) + " requests to the first host");
+    }
+
+    void kiwiBlockedSocketRedirect() {
+        const auto handler = [](Peer& p, const Request& r, int) {
+            if (r.path == "/VER") {
+                const std::string body = "{\"ts\":4611686213435808288}";
+                p.send("HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                return;
+            }
+            respond(p, "307 Temporary Redirect", "Location: http://21234.proxy2.kiwisdr.com:8073" + r.path + "\r\n");
+        };
+        {
+            Server srv(handler);
+            expectBlocked("SND redirect", "127.0.0.1:" + std::to_string(srv.port()));
+        }
+        {
+            Server srv(handler);
+            KiwiWaterfallClient waterfall;
+            expectBlocked("W/F redirect", "127.0.0.1:" + std::to_string(srv.port()), &waterfall);
+        }
+    }
+#endif
+
+    // An ordinary /VER redirect is still followed.
+    void kiwiFollowsVerRedirect() {
+        FakeKiwi kiwi;
+        kiwi.session = [](Peer& p, FakeKiwi& k, const std::string&) { k.drain(p); };
+        Server target(kiwi.handler());
+        Server first([&](Peer& p, const Request& r, int) {
+            respond(p, "307 Temporary Redirect", "Location: http://127.0.0.1:" + std::to_string(target.port()) + r.path + "\r\n");
+        });
+        KiwiSDRClient client;
+        client.init("127.0.0.1:" + std::to_string(first.port()));
+        client.start();
+        const auto t0 = Clock::now();
+        while (msSince(t0) < 5000 && target.paths().size() < 2) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+        client.stop();
+        const auto paths = target.paths();
+        require(paths.size() >= 2 && paths[0] == "/VER" && paths[1] == "/4611686213435808288/SND", "ver redirect: target paths");
+        require(first.handled() == 1, "ver redirect: first host asked " + std::to_string(first.handled()) + " times");
+    }
 
     void kiwiFakeSession() {
         FakeKiwi kiwi;
@@ -1060,6 +1159,29 @@ namespace {
         require(auth >= 0 && auth < ar && ar < agc && agc < mod, "fake kiwi: setup order auth < AR OK < agc < mod");
     }
 
+    // sample_rate before audio_rate: the first tune goes out with the assumed
+    // rate's passband and is repeated once the real rate is known.
+    void kiwiLateAudioRate() {
+        FakeKiwi kiwi;
+        kiwi.session = [](Peer& p, FakeKiwi& k, const std::string&) {
+            if (!k.waitCommand(p, "SET compression=0")) { return; }
+            p.send(frame(2, "MSG sample_rate=20250.880000 bandwidth=30000000"));
+            if (!k.waitCommand(p, "SET mod=iq")) { return; }
+            p.send(frame(2, "MSG audio_init=0 audio_rate=20250"));
+            k.drain(p);
+        };
+        Server srv(kiwi.handler());
+        KiwiSDRClient client;
+        client.init("127.0.0.1:" + std::to_string(srv.port()));
+        client.onConnected = [&] { client.tune(14074000.0, KiwiSDRClient::TUNE_IQ); };
+        client.start();
+        const std::string wanted = "SET mod=iq low_cut=-10025 high_cut=10025 freq=14074.000";
+        const auto t0 = Clock::now();
+        while (msSince(t0) < 5000 && !kiwi.sent(wanted)) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+        client.stop();
+        require(kiwi.sent(wanted), "late audio_rate: the passband was not corrected");
+    }
+
     void kiwiFakeTooBusy() {
         FakeKiwi kiwi;
         kiwi.session = [](Peer& p, FakeKiwi& k, const std::string&) {
@@ -1093,46 +1215,6 @@ namespace {
         require(client.getConnectionStatus() == "Refused: server busy: all 4 channels are in use",
                 "too_busy: status after stop '" + client.getConnectionStatus() + "' (before: '" + status + "')");
         require(!client.connected, "too_busy: connected");
-    }
-
-    // A Kiwi that ignores the krec path: the client goes to /kiwi/ without
-    // reporting a disconnect in between.
-    void kiwiFakeSilentKrec() {
-        FakeKiwi kiwi;
-        kiwi.session = [](Peer& p, FakeKiwi& k, const std::string& path) {
-            if (path.rfind("/kiwi/", 0) != 0) {
-                k.drain(p);
-                return;
-            }
-            if (!k.waitCommand(p, "SET compression=0")) { return; }
-            p.send(frame(2, "MSG audio_init=0 audio_rate=12000"));
-            if (!k.waitCommand(p, "SET AR OK")) { return; }
-            p.send(frame(2, "MSG sample_rate=11998.902088"));
-            if (!k.waitCommand(p, "SET mod=iq")) { return; }
-            p.send(frame(2, sndPacket(0x0d, 0, 700, 512)));
-            k.drain(p);
-        };
-        Server srv(kiwi.handler());
-        KiwiSDRClient client;
-        std::atomic<int> samples{0};
-        std::atomic<int> disconnects{0};
-        client.init("127.0.0.1:" + std::to_string(srv.port()));
-        client.onConnected = [&] { client.tune(7074000.0, KiwiSDRClient::TUNE_IQ); };
-        client.onDisconnected = [&] { disconnects++; };
-        client.onSamples = [&](const dsp::complex_t*, int n) { samples += n; };
-        client.start();
-        const auto t0 = Clock::now();
-        while (msSince(t0) < 8000 && samples.load() < 512) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
-        const int disconnectsWhileUp = disconnects.load();
-        client.stop();
-        const auto paths = srv.paths();
-        require(paths.size() >= 3 && paths[1] == "/4611686213435808288/SND" && paths[2] == "/kiwi/4611686213435808288/SND",
-                "silent krec: paths " + std::to_string(paths.size()));
-        require(samples.load() == 512, "silent krec: samples " + std::to_string(samples.load()));
-        require(disconnectsWhileUp == 0, "silent krec: onDisconnected fired before the fallback streamed");
-        require(kiwi.sent("SET auth t=kiwi p=#"), "silent krec: web UI auth form on /kiwi/");
     }
 
     // ---- KiwiWaterfallClient ----
@@ -1227,6 +1309,185 @@ namespace {
         require(kiwi.sent("SET auth t=kiwi p=") && kiwi.sent("SET wf_speed=3") && kiwi.sent("SET interp=13") &&
                 kiwi.sent("SET wf_comp=0") && kiwi.sent("SET zoom=0 cf=14074.000"), "waterfall: setup commands");
         require(!wf.available(), "waterfall: still available after stop");
+    }
+
+    bool noWebUiPath(const std::vector<std::string>& paths) {
+        return std::none_of(paths.begin(), paths.end(), [](const std::string& p) { return p.rfind("/kiwi/", 0) == 0; });
+    }
+
+    // The owner admits no apps: the Kiwi upgrades the connection and never
+    // sends anything. The session ends as a refusal, without trying the web
+    // UI's path.
+    void kiwiNoAppSlot() {
+        for (const bool withWaterfall : { false, true }) {
+            const std::string name = withWaterfall ? "no slot, W/F + SND: " : "no slot, SND: ";
+            FakeKiwi kiwi;
+            kiwi.wfSession = [](Peer& p, FakeKiwi& k) { k.drain(p); };
+            kiwi.session = [](Peer& p, FakeKiwi& k, const std::string&) { k.drain(p); };
+            Server srv(kiwi.handler());
+            KiwiWaterfallClient wf;
+            KiwiSDRClient client;
+            std::atomic<int> connects{0}, errors{0}, disconnects{0};
+            client.init("127.0.0.1:" + std::to_string(srv.port()));
+            client.waterfall = withWaterfall ? &wf : nullptr;
+            client.onConnected = [&] { connects++; };
+            client.onError = [&](const std::string&) { errors++; };
+            client.onDisconnected = [&] { disconnects++; };
+            client.start();
+            const auto t0 = Clock::now();
+            while (msSince(t0) < 10000 && client.running.load()) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+            const bool ended = !client.running.load();
+            client.stop();
+            const auto paths = srv.paths();
+            require(ended, name + "session still running");
+            require(client.refusalReason().find("does not accept apps") != std::string::npos, name + "refusal '" + client.refusalReason() + "'");
+            require(connects.load() == 0 && errors.load() == 1 && disconnects.load() == 1, name + "callbacks");
+            require(paths.size() == (withWaterfall ? 3u : 2u) && noWebUiPath(paths), name + std::to_string(paths.size()) + " requests");
+        }
+    }
+
+    void kiwiStatusPage() {
+        using Client = KiwiSDRClient;
+        const auto refusal = [](const std::string& body) {
+            const auto status = Client::parseStatus(body);
+            require(status.has_value(), "status page not recognised: " + body);
+            return Client::statusRefusal(*status);
+        };
+        require(refusal("status=active\noffline=no\nname=a=b\nusers=1\nusers_max=4\next_api=4\npreempt=0\n").empty(), "status: open receiver refused");
+        require(refusal("status=private\r\nusers=0\r\nusers_max=4\r\next_api=2\r\n").empty(), "status: private receiver refused");
+        require(refusal("users=1\nusers_max=4\n").empty(), "status: missing ext_api refused");
+        require(refusal("users=1\nusers_max=4\next_api=0\n").find("does not accept apps") != std::string::npos, "status: ext_api 0");
+        require(refusal("users=4\nusers_max=4\next_api=4\n") == Client::refusalText("too_busy", "4"), "status: full");
+        require(refusal("users=4\nusers_max=4\next_api=4\npreempt=1\n").empty(), "status: preemptable channel");
+        require(refusal("users=0\nusers_max=4\noffline=yes\n") == Client::refusalText("down", ""), "status: offline");
+        for (const char* body : { "", "<html><body>Kiwi bridge OK</body></html>", "users=x\nusers_max=4\n", "users=1\n" }) {
+            require(!Client::parseStatus(body), std::string("status: accepted ") + body);
+        }
+        for (const char* host : { "127.0.0.1", "10.1.2.3", "192.168.1.5", "172.16.0.1", "172.31.255.1", "169.254.1.1", "localhost",
+                                  "kiwisdr", "kiwisdr.local", "KIWI.LAN.", "[::1]", "::1", "[fe80::1]", "fd12:3456::1" }) {
+            require(Client::isLocalAddress(host), std::string("not local: ") + host);
+        }
+        for (const char* host : { "", "8.8.8.8", "172.32.0.1", "172.15.0.1", "192.169.1.1", "100.64.0.1", "kiwi.example.org", "10.example.org",
+                                  "1.2.3.4.5", "[2001:db8::1]", "fd.example.org", "notlocal.org" }) {
+            require(!Client::isLocalAddress(host), std::string("wrongly local: ") + host);
+        }
+    }
+
+    // A public receiver, reached through a local server in the role of an
+    // HTTP proxy: plain requests carry the absolute URL, websockets arrive
+    // as CONNECT.
+    void kiwiStatusBeforeSocket() {
+        struct Case { const char* name; const char* status; const char* reason; const char* firstSocket; };
+        const Case cases[] = {
+            { "closed to apps", "users=0\nusers_max=4\next_api=0\n", "does not accept apps", "" },
+            { "full", "users=4\nusers_max=4\next_api=4\n", "all 4 channels", "" },
+            { "offline", "offline=yes\nusers=0\nusers_max=4\next_api=4\n", "server is down", "" },
+            { "one connection", "users=0\nusers_max=4\next_api=1\n", nullptr, "/SND" },
+            { "open", "users=0\nusers_max=4\next_api=4\n", nullptr, "/W/F" },
+            { "no status page", nullptr, nullptr, "/W/F" },
+            { "forbidden", "403", "HTTP 403", "" },
+        };
+        for (const Case& test : cases) {
+            const std::string name = std::string("status, ") + test.name + ": ";
+            const std::string wanted = test.firstSocket;
+            std::mutex mtx;
+            std::vector<std::string> sockets;
+            Server outside([&](Peer& p, const Request& r, int) {
+                const auto reply = [&](const std::string& body) {
+                    p.send("HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                };
+                if (r.path == "http://kiwi.example.org:8073/VER") { reply("{\"ts\":4611686213435808288}"); }
+                else if (r.path == "http://kiwi.example.org:8073/status" && test.status) {
+                    if (std::string(test.status) == "403") { respond(p, "403 Forbidden"); }
+                    else { reply(test.status); }
+                }
+                else if (r.path == "kiwi.example.org:8073") {
+                    p.send("HTTP/1.1 200 Connection established\r\n\r\n");
+                    const Request tunnelled = readRequest(p);
+                    {
+                        std::lock_guard<std::mutex> lock(mtx);
+                        sockets.push_back(tunnelled.path);
+                    }
+                    respond(p, "404 Not Found");
+                }
+                else { respond(p, "404 Not Found"); }
+            });
+            ProxyScope scope(manualProxy("http://127.0.0.1:" + std::to_string(outside.port()), "", ""));
+            KiwiWaterfallClient wf;
+            KiwiSDRClient client;
+            std::atomic<int> errors{0}, disconnects{0};
+            client.waterfall = &wf;
+            client.init("kiwi.example.org:8073");
+            client.onError = [&](const std::string&) { errors++; };
+            client.onDisconnected = [&] { disconnects++; };
+            client.start();
+            const auto t0 = Clock::now();
+            while (msSince(t0) < 8000 && client.running.load()) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+            const bool ended = !client.running.load();
+            client.stop();
+            require(ended, name + "session still running");
+            std::lock_guard<std::mutex> lock(mtx);
+            if (test.reason) {
+                require(client.refusalReason().find(test.reason) != std::string::npos, name + "refusal '" + client.refusalReason() + "'");
+                require(errors.load() == 1 && disconnects.load() == 1, name + "callbacks");
+                require(sockets.empty(), name + "a channel was requested");
+                continue;
+            }
+            require(client.refusalReason().empty(), name + "refused: " + client.refusalReason());
+            require(!sockets.empty() && sockets[0].size() > wanted.size() &&
+                    sockets[0].compare(sockets[0].size() - wanted.size(), wanted.size(), wanted) == 0,
+                    name + "first socket " + (sockets.empty() ? "none" : sockets[0]));
+            if (wanted == "/SND") {
+                require(wf.unavailableReason().find("one connection") != std::string::npos, name + "waterfall reason '" + wf.unavailableReason() + "'");
+            }
+        }
+    }
+
+    // One slot: W/F takes it, SND is dropped in silence. The client gives the
+    // slot up and gets the signal, with no disconnect reported in between.
+    void kiwiOneAppSlot() {
+        FakeKiwi kiwi;
+        std::atomic<bool> wfOpen{false};
+        kiwi.wfSession = [&](Peer& p, FakeKiwi& k) {
+            wfOpen = true;
+            if (k.waitCommand(p, "SERVER DE CLIENT sdriak W/F")) {
+                p.send(frame(2, "MSG bandwidth=30000000 zoom_max=14 zoom_cap=11 wf_chans=4 wf_cal=-13 wf_setup"));
+                k.drain(p);
+            }
+            wfOpen = false;
+        };
+        std::atomic<int> dropped{0};
+        kiwi.session = [&](Peer& p, FakeKiwi& k, const std::string&) {
+            if (wfOpen) {
+                dropped++;
+                k.drain(p);
+                return;
+            }
+            fakeSndSession(p, k);
+        };
+        Server srv(kiwi.handler());
+        KiwiWaterfallClient wf;
+        KiwiSDRClient client;
+        std::atomic<int> samples{0}, disconnects{0}, errors{0};
+        client.init("127.0.0.1:" + std::to_string(srv.port()));
+        client.waterfall = &wf;
+        client.onConnected = [&] { client.tune(14074000.0, KiwiSDRClient::TUNE_IQ); };
+        client.onDisconnected = [&] { disconnects++; };
+        client.onError = [&](const std::string&) { errors++; };
+        client.onSamples = [&](const dsp::complex_t*, int n) { samples += n; };
+        client.start();
+        const auto t0 = Clock::now();
+        while (msSince(t0) < 10000 && samples.load() < 512 && client.running.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        const int early = disconnects.load() + errors.load();
+        const bool available = wf.available();
+        const std::string reason = wf.unavailableReason();
+        client.stop();
+        require(samples.load() == 512, "one slot: samples " + std::to_string(samples.load()) + ", refusal '" + client.refusalReason() + "'");
+        require(dropped.load() == 1 && early == 0, "one slot: dropped " + std::to_string(dropped.load()) + ", callbacks " + std::to_string(early));
+        require(!available && reason.find("one connection") != std::string::npos, "one slot: waterfall reason '" + reason + "'");
+        require(noWebUiPath(srv.paths()), "one slot: web UI path used");
     }
 
     void kiwiFakeWaterfallOnly() {
@@ -1462,9 +1723,20 @@ int main(int argc, char** argv) {
         { "through an authenticating proxy", throughProxy },
         { "kiwi: SND packet parsing", kiwiParseSnd },
         { "kiwi: refusal text", kiwiRefusalText },
+        { "kiwi: blocked host names", kiwiBlockedHosts },
+#ifndef SDRIAK_KIWISDR_ALLOW_PROXY
+        { "kiwi: blocked host typed", kiwiBlockedDirect },
+        { "kiwi: /VER redirect to a blocked host", kiwiBlockedVerRedirect },
+        { "kiwi: socket redirect to a blocked host", kiwiBlockedSocketRedirect },
+#endif
+        { "kiwi: /VER redirect followed", kiwiFollowsVerRedirect },
         { "kiwi: fake server session", kiwiFakeSession },
+        { "kiwi: audio_rate after sample_rate", kiwiLateAudioRate },
         { "kiwi: fake server too_busy", kiwiFakeTooBusy },
-        { "kiwi: silent krec path falls back to /kiwi/", kiwiFakeSilentKrec },
+        { "kiwi: status page and local addresses", kiwiStatusPage },
+        { "kiwi: status page read before a channel is taken", kiwiStatusBeforeSocket },
+        { "kiwi: no app slot is a refusal", kiwiNoAppSlot },
+        { "kiwi: one app slot goes to SND", kiwiOneAppSlot },
         { "kiwi: parse W/F frame", kiwiParseWf },
         { "kiwi: fake server waterfall", kiwiFakeWaterfall },
         { "kiwi: waterfall-only bridge and constant zoom headers", kiwiFakeWaterfallOnly },

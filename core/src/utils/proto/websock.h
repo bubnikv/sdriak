@@ -91,6 +91,10 @@ namespace net::websock {
         // timeouts while the downlink is stalled. Suitable for time-based
         // keepalives that must keep flowing even when no data arrives.
         std::function<void()> onReceiveLoopTick = []{};
+        // Called with the ws(s) URL before each connection is opened, the
+        // targets of redirects included. An exception thrown here ends
+        // connectAndReceiveLoop() without contacting that URL.
+        std::function<void(const std::string&)> beforeConnect = [](const std::string&){};
 
         static constexpr int kMaxRedirects = 5;
 
