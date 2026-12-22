@@ -1,6 +1,8 @@
 """Gentle sequential runner for kiwi_tests.py: /status gate before every session, 15 s between sessions."""
 import http.client, json, random, ssl, subprocess, sys, time
 
+from kiwi_guard import require_allowed
+
 sys.stdout.reconfigure(encoding="utf-8")
 SEED = int(time.time())
 rng = random.Random(SEED)
@@ -8,6 +10,7 @@ print("seed", SEED, flush=True)
 
 
 def status(scheme, host, port):
+    require_allowed(host)
     c = (http.client.HTTPSConnection(host, port, timeout=10, context=ssl.create_default_context()) if scheme == "https"
          else http.client.HTTPConnection(host, port, timeout=10))
     c.request("GET", "/status", headers={"User-Agent": "sdriak-test"})

@@ -1,12 +1,16 @@
 """KiwiSDR protocol probe: SND + W/F behaviour measurements (K1-K13).
 
 Standalone, stdlib + numpy. Writes a JSON-lines event log and a summary.
-Usage: python -I kiwiprobe.py <host> <port> <outdir> <test>
+Usage: python kiwiprobe.py <host> <port> <outdir> <test>
 """
 import base64, json, os, socket, ssl, struct, sys, threading, time, urllib.parse, urllib.request
 import numpy as np
 
+from kiwi_guard import GuardedRedirects, require_allowed
+
 HOST, PORT, OUT = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+require_allowed(HOST)
+urllib.request.install_opener(urllib.request.build_opener(GuardedRedirects))
 TEST = sys.argv[4]
 SCHEME = sys.argv[5] if len(sys.argv) > 5 else "https"
 TLS = SCHEME == "https"
@@ -353,7 +357,8 @@ def t_plainws():
 
 def t_k1():
     out = {}
-    for prefix in ["", "kiwi"]:
+    # The app path only: /kiwi/<ts>/... is the web page's, and apps stay off it.
+    for prefix in [""]:
         ts = get_ts()
         k = Kiwi("SND", ts, prefix=prefix)
         k.on_setup = snd_setup(7000.0)

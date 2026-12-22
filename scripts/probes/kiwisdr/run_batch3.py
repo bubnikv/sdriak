@@ -2,6 +2,8 @@
 Sequential, one request at a time; /status or /users gate; 15 s between sessions."""
 import http.client, json, os, random, re, ssl, subprocess, sys, time, urllib.parse
 
+from kiwi_guard import require_allowed
+
 sys.stdout.reconfigure(encoding="utf-8")
 SEED = int(time.time())
 rng = random.Random(SEED)
@@ -9,20 +11,29 @@ print("seed", SEED, flush=True)
 LIST = os.environ.get("KIWI_LIST", "../kiwilist/linkfanel.js")
 txt = open(LIST, encoding="utf-8").read()
 rx = json.loads(re.sub(r",\s*([\]}])", r"\1", txt[txt.index("["): txt.rindex("]") + 1]))
-reach = {x["url"]: x["final"] for x in json.load(open(os.environ.get("KIWI_REACH", "../kiwilist/probe2.json"))) if x["final"]}
+with open(os.environ.get("KIWI_REACH", "../kiwilist/probe2.json"), encoding="utf-8") as reach_file:
+    reach = {entry["url"]: entry for entry in json.load(reach_file) if entry["final"]}
 
 
 def target(e):
-    u = urllib.parse.urlparse(e["url"])
-    sch, port = reach[e["url"]]
+    result = reach[e["url"]]
+    u = urllib.parse.urlparse(result.get("final_url") or e["url"])
+    sch, port = result["final"]
     return sch, u.hostname, port
 
 
 def get(sch, host, port, path):
+    require_allowed(host)
     c = (http.client.HTTPSConnection(host, port, timeout=12, context=ssl.create_default_context()) if sch == "https"
          else http.client.HTTPConnection(host, port, timeout=12))
-    c.request("GET", path, headers={"User-Agent": "sdriak-test"})
-    return c.getresponse().read(65536).decode("utf-8", "replace")
+    try:
+        c.request("GET", path, headers={"User-Agent": "sdriak-test"})
+        response = c.getresponse()
+        if response.status != 200:
+            raise ValueError(f"HTTP {response.status}")
+        return response.read(65536).decode("utf-8", "replace")
+    finally:
+        c.close()
 
 
 def status(t):

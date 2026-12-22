@@ -38,12 +38,20 @@ Done in the working tree (2026-12-21, not yet released): proxied hosts blocked (
 `ext_api` 1 means SND only; local network not asked), waterfall 5 frames/s by default, IQ window rate × 10/12, the
 late `audio_rate` retune.
 
+Also done (2026-12-22, working tree): **"web only"** in the receiver browser. `remote::webOnlyReason()` marks
+KiwiSDRs behind the kiwisdr.com proxies and those listed with `ext_api` 0; Connect, Test and the `websdr_view` pick are
+refused, the reason shows in the panel and the button tooltip, map and list grey them. **"Open in browser"** opens any
+receiver's web page through `weblink::open()` (`core/src/utils/web_link.h`): URLs built from the entry and checked
+(http/https, host, port only), the platform call `backend::openUrl()` on a worker thread (Windows `ShellExecuteExW`,
+macOS `open`, Linux `xdg-open` with fallbacks and the AppImage environment restored, Android an `ACTION_VIEW`
+intent), "Copy link" when no browser starts. ImGui's links use the same path. Not yet tried on Linux, macOS or
+Android.
+
+The probe scripts `connect_one.py` and `kiwiprobe.py` (test K1) use the app path only.
+
 Open, in order:
 
-1. **"Web only" in the browser** for proxied receivers and `ext_api` 0, with *Open in browser*
-   (`connectBlockedReason` / `unavailableReason`). Probe scripts `connect_one.py` and `kiwiprobe.py` (test k1) still
-   use the `/kiwi/` path; switch them to the app path.
-2. **Narrow mode: mono SSB as a DDC substitute.** One SND socket, `SET mod=usb`, low_cut ≥ 100 Hz, high_cut about
+1. **Narrow mode: mono SSB as a DDC substitute.** One SND socket, `SET mod=usb`, low_cut ≥ 100 Hz, high_cut about
    5 000 Hz, station 1–4 kHz above the dial; convert the mono back to true IQ (shift −3 kHz, low-pass, 6 kS/s), so no
    mirror image. `SET agc=0 … manGain=G` (a plain multiply), `SET compression=0`. 24 kB/s instead of 49 + waterfall,
    one app slot, works with `ext_api` 1, local FFT for the waterfall. Rule: if every active VFO fits one 4.8 kHz span,
@@ -53,9 +61,9 @@ Open, in order:
    packet S-meter precedes the gain, so the gain can be set automatically; `SET reinit` marks the change
    (flag 0x20). ADPCM only as the labelled low-traffic choice (`docs/recommendations.md` there); it needs a decoder and a
    state reset on RESTART.
-3. **Latency:** IQ and uncompressed mono spend about 75 ms in the Kiwi, ADPCM about 200 ms; our 250 ms buffer
+2. **Latency:** IQ and uncompressed mono spend about 75 ms in the Kiwi, ADPCM about 200 ms; our 250 ms buffer
    dominates, 80–120 ms should do.
-4. **Letter to jks** (OK1IAK, after a release with the fixes): what was fixed, offer of help, ask about the block.
+3. **Letter to jks** (OK1IAK, after a release with the fixes): what was fixed, offer of help, ask about the block.
    Possible pull requests later: a better codec than ADPCM (needs a BeagleBone trial; data in the other repository),
    ADPCM flushed per 512-sample block (128 ms less latency).
 

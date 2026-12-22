@@ -1,11 +1,13 @@
 # Protocol probes for networked receivers
 
-These are standalone Python scripts (stdlib plus numpy) that measure how
+These are standalone Python scripts that measure how
 remote receivers behave on the wire. They connect to **third-party public
 servers**, so keep to the rules below. Results from these scripts are written
 up in `doc/research/kiwisdr-streams.md` §8, `doc/research/ubersdr.md` §4 and
 `doc/research/spyserver-streams.md`.
 The plans that build on them are in `doc/todo/network-sources/`.
+The analyses use NumPy. The OpenWebRX+ capture also uses NumPy and the
+`websockets` synchronous client.
 
 They are not part of the build and are not imported by anything.
 
@@ -14,10 +16,18 @@ They are not part of the build and are not imported by anything.
 - **One session at a time.** Pause between sessions and keep each one short.
   Never sweep many servers in parallel: a 48-way `/VER` sweep once got
   `proxy.kiwisdr.com` to stop answering.
+- **Never contact `kiwisdr.com` or any name below it.** Its proxy servers do
+  not permit apps, and a request bans the sender's address for a day. The
+  KiwiSDR scripts refuse such hosts (`kiwi_guard.py`).
 - **Leave capacity for others.** Check `/status` (KiwiSDR) or the directory
   (UberSDR, SpyServer) first, and pick receivers where at least two slots
   stay free.
-- **Identify honestly.** The scripts identify themselves as `sdriak-test`.
+- **Identify honestly.** The scripts use probe identifiers such as
+  `sdriak-test` and `sdr-protocol-probe`.
+- **Keep diagnostic modes for endpoints whose operators agreed to them.**
+  Several historical captures deliberately test a full receiver, multiple
+  client slots, or a stalled connection. A public smoke check only needs
+  negotiation and the first IQ blocks and waterfall rows.
 - **Run from the probe directory itself** (`cd scripts/probes/<kind>`). The
   scripts import each other by file name. Write outputs to a scratch
   directory, not into the repository.
@@ -29,8 +39,9 @@ They are not part of the build and are not imported by anything.
 | `kiwiprobe.py` | library and main session: SND + W/F pairing, setup messages, `NEW_FREQ`, zoom geometry, frame rates, `seq` lag, keepalive, rates. `python kiwiprobe.py <host> <port> <outdir> <test> [http\|https]`, where the test is `plainws`, `k1`, `k3`, `main`, `main2` or `bins` |
 | `kiwi_tests.py` | second-batch tests on top of `kiwiprobe.py`: refusal, kiwiclient path on a full server, retune switch offset, fast retunes, back-pressure, limits, converter offset, 32 MHz span, GPS timing, panning, Kiwi-compatible servers, TLS certificates, ADPCM. `python kiwi_tests.py <test> <scheme> <host> <port>` |
 | `run_batch.py`, `run_batch3.py` | gentle sequential runners with a `/status` gate and recorded random seeds |
-| `probe_list.py` | **HTTP only, no user slot**: classify a downloaded receiver list by reachability (plain, redirect, TLS) |
-| `connect_one.py` | one short SND session exactly as our client connected in 2026-11 (`/kiwi/<ts>/SND`) |
+| `kiwi_guard.py` | refuses `kiwisdr.com` and every name below it; imported by the others |
+| `probe_list.py` | **HTTP only, no user slot**: check `/VER` on up to five listed receivers, sequentially with a pause and normal TLS verification |
+| `connect_one.py` | one short SND session using the browser-style `/kiwi/<ts>/SND` path |
 
 `run_batch3.py` reads the receiver list and the reachability results from
 `KIWI_LIST` and `KIWI_REACH`:
@@ -39,6 +50,11 @@ They are not part of the build and are not imported by anything.
 curl -o linkfanel.js http://rx.linkfanel.net/kiwisdr_com.js
 python probe_list.py linkfanel.js probe2.json
 ```
+
+The default sample is reproducible with `--seed`. Pass `--url` once per
+receiver to choose exact active directory URLs. The batch runner uses only
+the receivers in that result file. A successful `/VER` check establishes
+HTTP reachability. IQ and waterfall availability need a separate session.
 
 ## UberSDR (`ubersdr/`)
 
