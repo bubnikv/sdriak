@@ -99,6 +99,10 @@ if (OPT_BUILD_TESTS AND NOT ANDROID)
     target_link_libraries(stream_capacity_tests PRIVATE sdrpp_core)
     add_test(NAME stream_capacity_tests COMMAND stream_capacity_tests)
 
+    add_executable(sample_stream_compressor_tests tests/sample_stream_compressor_tests.cpp)
+    target_link_libraries(sample_stream_compressor_tests PRIVATE sdrpp_core)
+    add_test(NAME sample_stream_compressor_tests COMMAND sample_stream_compressor_tests)
+
     add_executable(frame_tap_tests tests/frame_tap_tests.cpp)
     target_link_libraries(frame_tap_tests PRIVATE sdrpp_core)
     add_test(NAME frame_tap_tests COMMAND frame_tap_tests)

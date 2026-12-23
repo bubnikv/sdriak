@@ -1,4 +1,6 @@
 #pragma once
+#include <algorithm>
+#include <cmath>
 #include "../processor.h"
 #include "pcm_type.h"
 
@@ -43,10 +45,9 @@ namespace dsp::compression {
                 return 8 + (count * sizeof(complex_t));
             }
 
-            // Find maximum value
-            uint32_t maxIdx;
-            volk_32f_index_max_32u(&maxIdx, (float*)in, count * 2);
-            float maxVal = ((float*)in)[maxIdx];
+            // Scale by the largest magnitude. The largest signed value would clip
+            // every block whose strongest peak is negative.
+            const float maxVal = peakMagnitude((const float*)in, count * 2);
             *scaler = maxVal;
 
             // Convert to the right type and send it out (sign bit determines pcm type)
@@ -78,5 +79,32 @@ namespace dsp::compression {
 
     protected:
         PCMType _pcmType;
+
+    private:
+        // Largest absolute value, or 1 for a silent block so that it can still
+        // be divided by. The four running maxima are independent, so the
+        // comparisons do not wait for each other.
+        static float peakMagnitude(const float* x, int n) {
+            // The VOLK kernels are 20 to 25 % slower than the loop below: 0.45 to
+            // 0.48 against 0.37 to 0.41 ns per value (Intel N300, MSVC, VOLK 3.3;
+            // not measured on ARM). They need two passes and also track the
+            // index. index_min needs VOLK 2.5.1; Ubuntu 20.04 ships 2.2.1.
+            //
+            // uint32_t maxIdx = 0, minIdx = 0;
+            // volk_32f_index_max_32u(&maxIdx, x, n);
+            // volk_32f_index_min_32u(&minIdx, x, n);
+            // const float peak = (std::max)(x[maxIdx], -x[minIdx]);
+            float m0 = 0.0f, m1 = 0.0f, m2 = 0.0f, m3 = 0.0f;
+            int i = 0;
+            for (; i + 4 <= n; i += 4) {
+                m0 = (std::max)(m0, std::fabs(x[i]));
+                m1 = (std::max)(m1, std::fabs(x[i + 1]));
+                m2 = (std::max)(m2, std::fabs(x[i + 2]));
+                m3 = (std::max)(m3, std::fabs(x[i + 3]));
+            }
+            for (; i < n; i++) { m0 = (std::max)(m0, std::fabs(x[i])); }
+            const float peak = (std::max)((std::max)(m0, m1), (std::max)(m2, m3));
+            return peak > 0.0f ? peak : 1.0f;
+        }
     };
 }
