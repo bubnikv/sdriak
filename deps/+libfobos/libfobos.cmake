@@ -1,8 +1,10 @@
 #
-# libfobos — Fobos SDR driver (Alex Rouma's fork).
+# libfobos — Fobos SDR driver, via bubnikv's fork of Alex Rouma's fork
+# (rigexpert/libfobos upstream). Pinned there so an upstream history
+# rewrite cannot remove the commit.
 #
 add_cmake_project(libfobos
-    GIT_REPOSITORY https://github.com/AlexandreRouma/libfobos
+    GIT_REPOSITORY https://github.com/bubnikv/libfobos
     # main @ 2026-05-31; bump when intentional.
     GIT_TAG        4cf1676c94860d24b231edb06743e3efbb26fd74
     GIT_SHALLOW    OFF

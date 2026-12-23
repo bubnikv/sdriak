@@ -1,5 +1,7 @@
 #
-# librfnm — RFNM SDR driver (Alex Rouma's fork).
+# librfnm — RFNM SDR driver. bubnikv/librfnm keeps the 2025-03 API that
+# rfnm_source is written against: upstream AlexandreRouma/librfnm rewrote
+# its history and replaced the API (no librfnm.h, new transports).
 #
 sdrpp_dep_is_system(spdlog _librfnm_spdlog_is_system)
 set(_librfnm_cmake_args -DCMAKE_POSITION_INDEPENDENT_CODE=ON)
@@ -10,8 +12,8 @@ if (NOT _librfnm_spdlog_is_system)
 endif ()
 
 add_cmake_project(librfnm
-    GIT_REPOSITORY https://github.com/AlexandreRouma/librfnm
-    # main @ 2026-05-31; bump when intentional.
+    GIT_REPOSITORY https://github.com/bubnikv/librfnm
+    # 4e804ec, upstream main before its history rewrite; bump when intentional.
     GIT_TAG        4e804ec4e77b7f5f1082bafb203f5ad97d65f85a
     GIT_SHALLOW    OFF
     PATCH_COMMAND  ${CMAKE_COMMAND}
