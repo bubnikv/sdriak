@@ -52,8 +52,21 @@ namespace qmx {
         static constexpr std::size_t kBlock = 1024;             // samples between two amplitude updates
         static constexpr std::size_t kAcquire = 12 * kBlock;    // 0.256 s
 
+        static constexpr std::size_t kStep = 16;                // samples per step of the vector loops
+
+        // Phasor e^{j2pi n f} of a line for n = 0 .. kStep - 1, and the rotation by kStep samples.
+        struct Rotation {
+            float re[kStep], im[kStep], stepRe, stepIm;
+        };
+
+        // Real and imaginary parts apart, zero padded to a multiple of kStep.
+        struct Buffer {
+            float re[kBlock], im[kBlock];
+        };
+
         struct Line {
             double freq = 0.0;      // Hz
+            Rotation rotation = {};
             double phase = 0.0;     // cycles, at the start of the current chunk
             std::complex<double> amp;       // estimate
             std::complex<double> sum;       // correlation being accumulated
@@ -63,9 +76,13 @@ namespace qmx {
 
         void buildLines(double lo);
         void addLine(double freq);
+        void pushLine(double freq);
+        static void addTone(Buffer& out, std::size_t count, const Line& line);
+        static std::complex<double> correlate(const Buffer& in, std::size_t count, const Line& line);
         void acquireChunk(const Sample* in, std::size_t count);
         void finishAcquire();
         void trackChunk(Sample* io, std::size_t count);
+        void correlateLines(std::size_t count);
         void updateAmplitudes();
         void updateSignificance();
 
@@ -76,7 +93,7 @@ namespace qmx {
         std::size_t settle = 0;
         double tau = 10.0;
         double acquirePower = 0.0;
-        std::vector<Sample> model, rest, residual;
+        Buffer model, rest, residual;
         std::vector<std::complex<double>> gram, rhs;
     };
 }

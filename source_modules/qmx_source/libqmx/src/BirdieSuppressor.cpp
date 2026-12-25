@@ -3,6 +3,15 @@
 #include <algorithm>
 #include <cmath>
 
+#if defined(QMX_SUPPRESSOR_NO_SIMD)
+#elif defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#define QMX_SUPPRESSOR_SSE2
+#include <emmintrin.h>
+#elif defined(__ARM_NEON) || defined(_M_ARM64)
+#define QMX_SUPPRESSOR_NEON
+#include <arm_neon.h>
+#endif
+
 namespace qmx {
     namespace {
         constexpr double kPi = 3.14159265358979323846;
@@ -17,70 +26,56 @@ namespace qmx {
         constexpr double kMinSpacing = 1.5;
         constexpr double kSignificance = 4.0;                       // sigma
         constexpr double kRidge = 3e-3;
-        constexpr int kLanes = 8;
 
-        // Eight interleaved phasors, each advancing by eight samples: vectorizes without intrinsics on any target.
+        // Four floats at a time. MSVC does not vectorize these loops by itself.
+#if defined(QMX_SUPPRESSOR_SSE2)
+        using Vec = __m128;
+        inline Vec load(const float* p) { return _mm_loadu_ps(p); }
+        inline void store(float* p, Vec v) { _mm_storeu_ps(p, v); }
+        inline Vec splat(float x) { return _mm_set1_ps(x); }
+        inline Vec mul(Vec a, Vec b) { return _mm_mul_ps(a, b); }
+        inline Vec mulAdd(Vec c, Vec a, Vec b) { return _mm_add_ps(c, _mm_mul_ps(a, b)); }  // c + a * b
+        inline Vec mulSub(Vec c, Vec a, Vec b) { return _mm_sub_ps(c, _mm_mul_ps(a, b)); }  // c - a * b
+#elif defined(QMX_SUPPRESSOR_NEON)
+        using Vec = float32x4_t;
+        inline Vec load(const float* p) { return vld1q_f32(p); }
+        inline void store(float* p, Vec v) { vst1q_f32(p, v); }
+        inline Vec splat(float x) { return vdupq_n_f32(x); }
+        inline Vec mul(Vec a, Vec b) { return vmulq_f32(a, b); }
+        inline Vec mulAdd(Vec c, Vec a, Vec b) { return vmlaq_f32(c, a, b); }
+        inline Vec mulSub(Vec c, Vec a, Vec b) { return vmlsq_f32(c, a, b); }
+#else
+        struct Vec { float v[4]; };
+        inline Vec load(const float* p) { return { { p[0], p[1], p[2], p[3] } }; }
+        inline void store(float* p, Vec a) { for (int i = 0; i < 4; ++i) { p[i] = a.v[i]; } }
+        inline Vec splat(float x) { return { { x, x, x, x } }; }
+        inline Vec mul(Vec a, Vec b) { for (int i = 0; i < 4; ++i) { a.v[i] *= b.v[i]; } return a; }
+        inline Vec mulAdd(Vec c, Vec a, Vec b) { for (int i = 0; i < 4; ++i) { c.v[i] += a.v[i] * b.v[i]; } return c; }
+        inline Vec mulSub(Vec c, Vec a, Vec b) { for (int i = 0; i < 4; ++i) { c.v[i] -= a.v[i] * b.v[i]; } return c; }
+#endif
+        constexpr std::size_t kWidth = 4;
+
+        // kVectors * kWidth consecutive phasors, advancing by as many samples.
+        template <std::size_t kVectors>
         struct Oscillator {
-            float re[kLanes], im[kLanes], stepRe, stepIm;
+            Vec re[kVectors], im[kVectors], stepRe, stepIm;
 
-            Oscillator(double cycles, double cyclesPerSample) {
-                for (int i = 0; i < kLanes; ++i) {
-                    const double x = 2.0 * kPi * (cycles + i * cyclesPerSample);
-                    re[i] = float(std::cos(x));
-                    im[i] = float(std::sin(x));
+            template <class Rotation>
+            Oscillator(double cycles, const Rotation& r) : stepRe(splat(r.stepRe)), stepIm(splat(r.stepIm)) {
+                const Vec c = splat(float(std::cos(2.0 * kPi * cycles))), s = splat(float(std::sin(2.0 * kPi * cycles)));
+                for (std::size_t k = 0; k < kVectors; ++k) {
+                    const Vec x = load(r.re + k * kWidth), y = load(r.im + k * kWidth);
+                    re[k] = mulSub(mul(x, c), y, s);
+                    im[k] = mulAdd(mul(x, s), y, c);
                 }
-                const double s = 2.0 * kPi * cyclesPerSample * kLanes;
-                stepRe = float(std::cos(s));
-                stepIm = float(std::sin(s));
             }
 
-            void advance() {
-                for (int i = 0; i < kLanes; ++i) {
-                    const float r = re[i] * stepRe - im[i] * stepIm;
-                    im[i] = re[i] * stepIm + im[i] * stepRe;
-                    re[i] = r;
-                }
+            void advance(std::size_t k) {
+                const Vec x = mulSub(mul(re[k], stepRe), im[k], stepIm);
+                im[k] = mulAdd(mul(re[k], stepIm), im[k], stepRe);
+                re[k] = x;
             }
         };
-
-        // out[n] += amp * e^{j2pi(phase + n f)}
-        void addTone(float* out, std::size_t count, double phase, double f, std::complex<double> amp) {
-            Oscillator o(phase, f);
-            const float ar = float(amp.real()), ai = float(amp.imag());
-            std::size_t n = 0;
-            for (; n + kLanes <= count; n += kLanes, out += 2 * kLanes) {
-                for (int i = 0; i < kLanes; ++i) {
-                    out[2 * i] += o.re[i] * ar - o.im[i] * ai;
-                    out[2 * i + 1] += o.re[i] * ai + o.im[i] * ar;
-                }
-                o.advance();
-            }
-            for (int i = 0; n < count; ++n, ++i) {
-                out[2 * i] += o.re[i] * ar - o.im[i] * ai;
-                out[2 * i + 1] += o.re[i] * ai + o.im[i] * ar;
-            }
-        }
-
-        // sum of in[n] * e^{-j2pi(phase + n f)}
-        std::complex<double> correlate(const float* in, std::size_t count, double phase, double f) {
-            Oscillator o(phase, f);
-            float sr[kLanes] = {}, si[kLanes] = {};
-            std::size_t n = 0;
-            for (; n + kLanes <= count; n += kLanes, in += 2 * kLanes) {
-                for (int i = 0; i < kLanes; ++i) {
-                    sr[i] += in[2 * i] * o.re[i] + in[2 * i + 1] * o.im[i];
-                    si[i] += in[2 * i + 1] * o.re[i] - in[2 * i] * o.im[i];
-                }
-                o.advance();
-            }
-            for (int i = 0; n < count; ++n, ++i) {
-                sr[i] += in[2 * i] * o.re[i] + in[2 * i + 1] * o.im[i];
-                si[i] += in[2 * i + 1] * o.re[i] - in[2 * i] * o.im[i];
-            }
-            double r = 0.0, q = 0.0;
-            for (int i = 0; i < kLanes; ++i) { r += sr[i]; q += si[i]; }
-            return { r, q };
-        }
 
         // sum_{n=0}^{N-1} e^{j2pi n x}
         std::complex<double> geometric(double x, double N) {
@@ -102,9 +97,6 @@ namespace qmx {
         lines.reserve(n);
         gram.resize(n * n);
         rhs.resize(n);
-        model.resize(kBlock);
-        rest.resize(kBlock);
-        residual.resize(kBlock);
     }
 
     void BirdieSuppressor::setTimeConstant(double seconds) { tau = std::clamp(seconds, 0.3, 300.0); }
@@ -127,14 +119,65 @@ namespace qmx {
             if (std::abs(f) < kMinFreq || std::abs(f) > kMaxFreq || lines.size() > kMaxLines) { continue; }
             const bool near = std::any_of(lines.begin(), lines.end(), [f](const Line& l) { return std::abs(l.freq - f) < kMinSpacing; });
             if (near) { continue; }
-            Line l;
-            l.freq = f;
-            lines.push_back(l);
+            pushLine(f);
         }
     }
 
+    void BirdieSuppressor::pushLine(double freq) {
+        Line l;
+        l.freq = freq;
+        const double w = 2.0 * kPi * freq / kSampleRate;
+        for (std::size_t i = 0; i < kStep; ++i) {
+            l.rotation.re[i] = float(std::cos(w * double(i)));
+            l.rotation.im[i] = float(std::sin(w * double(i)));
+        }
+        l.rotation.stepRe = float(std::cos(w * double(kStep)));
+        l.rotation.stepIm = float(std::sin(w * double(kStep)));
+        lines.push_back(l);
+    }
+
+    // out[n] += amp * e^{j2pi(phase + n f)}, count rounded up to a multiple of kStep
+    void BirdieSuppressor::addTone(Buffer& out, std::size_t count, const Line& line) {
+        constexpr std::size_t kVectors = kStep / kWidth;
+        Oscillator<kVectors> o(line.phase, line.rotation);
+        const Vec ar = splat(float(line.amp.real())), ai = splat(float(line.amp.imag()));
+        for (std::size_t n = 0; n < count; n += kStep) {
+            for (std::size_t k = 0; k < kVectors; ++k) {
+                float* re = out.re + n + k * kWidth;
+                float* im = out.im + n + k * kWidth;
+                store(re, mulSub(mulAdd(load(re), o.re[k], ar), o.im[k], ai));
+                store(im, mulAdd(mulAdd(load(im), o.re[k], ai), o.im[k], ar));
+                o.advance(k);
+            }
+        }
+    }
+
+    // sum of in[n] * e^{-j2pi(phase + n f)}, count rounded up to a multiple of kStep
+    std::complex<double> BirdieSuppressor::correlate(const Buffer& in, std::size_t count, const Line& line) {
+        constexpr std::size_t kVectors = kStep / kWidth;
+        Oscillator<kVectors> o(line.phase, line.rotation);
+        Vec sumRe[kVectors], sumIm[kVectors];
+        for (std::size_t k = 0; k < kVectors; ++k) { sumRe[k] = sumIm[k] = splat(0.f); }
+        for (std::size_t n = 0; n < count; n += kStep) {
+            for (std::size_t k = 0; k < kVectors; ++k) {
+                const Vec re = load(in.re + n + k * kWidth), im = load(in.im + n + k * kWidth);
+                sumRe[k] = mulAdd(mulAdd(sumRe[k], re, o.re[k]), im, o.im[k]);
+                sumIm[k] = mulSub(mulAdd(sumIm[k], im, o.re[k]), re, o.im[k]);
+                o.advance(k);
+            }
+        }
+        double re = 0.0, im = 0.0;
+        for (std::size_t k = 0; k < kVectors; ++k) {
+            float x[kWidth], y[kWidth];
+            store(x, sumRe[k]);
+            store(y, sumIm[k]);
+            for (std::size_t i = 0; i < kWidth; ++i) { re += x[i]; im += y[i]; }
+        }
+        return { re, im };
+    }
+
     void BirdieSuppressor::buildLines(double lo) {
-        lines.push_back({});    // DC
+        pushLine(0.0);  // DC
         for (int p = 1; p <= kRefHarmonics; ++p) { addLine(distanceToMultiple(p * lo, kRef)); }
         for (int p = 1; p <= kMclkHarmonics; ++p) { addLine(distanceToMultiple(p * lo, kMclk)); }
         for (int p = 1; p <= kSupplyHarmonics; p += 2) { addLine(distanceToMultiple(p * lo, kSupply)); }
@@ -180,15 +223,11 @@ namespace qmx {
     void BirdieSuppressor::acquireChunk(const Sample* in, std::size_t count) {
         for (std::size_t i = 0; i < count; ++i) {
             const double w = 0.5 - 0.5 * std::cos(2.0 * kPi * double(position + i) / double(kAcquire));
-            residual[i] = in[i] * float(w);
+            residual.re[i] = in[i].real() * float(w);
+            residual.im[i] = in[i].imag() * float(w);
             acquirePower += w * std::norm(in[i]);
         }
-        const float* x = reinterpret_cast<const float*>(residual.data());
-        for (Line& l : lines) {
-            const double f = l.freq / kSampleRate;
-            l.sum += correlate(x, count, l.phase, f);
-            l.phase = std::fmod(l.phase + f * double(count), 1.0);
-        }
+        correlateLines(count);
     }
 
     // Joint least squares of all lines over the acquisition window: normal equations, Cholesky decomposition.
@@ -235,19 +274,26 @@ namespace qmx {
     }
 
     void BirdieSuppressor::trackChunk(Sample* io, std::size_t count) {
-        std::fill_n(model.begin(), count, Sample());
-        std::fill_n(rest.begin(), count, Sample());
-        for (const Line& l : lines) {
-            addTone(reinterpret_cast<float*>((l.significant ? model : rest).data()), count, l.phase, l.freq / kSampleRate, l.amp);
+        const std::size_t padded = (count + kStep - 1) / kStep * kStep;
+        for (Buffer* b : { &model, &rest }) {
+            std::fill_n(b->re, padded, 0.f);
+            std::fill_n(b->im, padded, 0.f);
         }
+        for (const Line& l : lines) { addTone(l.significant ? model : rest, count, l); }
         for (std::size_t i = 0; i < count; ++i) {
-            io[i] -= model[i];
-            residual[i] = io[i] - rest[i];
+            io[i] -= Sample(model.re[i], model.im[i]);
+            residual.re[i] = io[i].real() - rest.re[i];
+            residual.im[i] = io[i].imag() - rest.im[i];
         }
+        correlateLines(count);
+    }
+
+    // Correlate the residual with every line and advance the phases.
+    void BirdieSuppressor::correlateLines(std::size_t count) {
+        for (std::size_t i = count; i % kStep != 0; ++i) { residual.re[i] = residual.im[i] = 0.f; }
         for (Line& l : lines) {
-            const double f = l.freq / kSampleRate;
-            l.sum += correlate(reinterpret_cast<const float*>(residual.data()), count, l.phase, f);
-            l.phase = std::fmod(l.phase + f * double(count), 1.0);
+            l.sum += correlate(residual, count, l);
+            l.phase = std::fmod(l.phase + l.freq / kSampleRate * double(count), 1.0);
         }
     }
 
