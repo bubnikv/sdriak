@@ -44,6 +44,23 @@ namespace {
         return true;
     }
 
+    // "PL" response payload: <LO Hz>|<output divider>|<a>|<b>|<c>
+    bool parsePll(std::string_view text, qmx::PllSetting& pll) {
+        std::int64_t values[5];
+        for (int i = 0; i < 5; ++i) {
+            const std::size_t end = i < 4 ? text.find('|') : text.size();
+            if (end == std::string_view::npos || end > 11 || !parseUnsigned(text.substr(0, end), values[i]))
+                return false;
+            text.remove_prefix(i < 4 ? end + 1 : end);
+        }
+        for (int i = 1; i < 5; ++i)
+            if (values[i] > 0x7fffffff)
+                return false;
+        pll = { static_cast<std::int32_t>(values[1]), static_cast<std::int32_t>(values[2]),
+                static_cast<std::int32_t>(values[3]), static_cast<std::int32_t>(values[4]) };
+        return pll.valid();
+    }
+
     template <typename T>
     bool assignWithPresence(qmx::QmxStatus& status, qmx::QmxStatusFlag presentFlag, T& field, const T& value) {
         const bool changed = !status.hasFlag(presentFlag) || field != value;
@@ -448,6 +465,10 @@ namespace qmx::detail {
                     changed |= assignWithPresence(status, QmxStatusFlag::CwOffset, status.cwOffsetHz, value);
                 pendingMenuValue = PendingMenuValue::None;
             }
+        } else if (code == "PL") {
+            // PL: Get/Set receive synthesizer registers
+            if (PllSetting pll; parsePll(payload, pll))
+                changed |= assignWithPresence(status, QmxStatusFlag::Pll, status.pll, pll);
         } else if (code == "SM") {
             // SM: Get the S-meter value
             if (int value = 0; parseSigned(payload, value))

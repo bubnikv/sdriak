@@ -7,10 +7,12 @@
 #include <gui/style.h>
 #include <imgui.h>
 #include <module.h>
+#include <qmx/BirdieSuppressor.h>
 #include <qmx/QmxDevice.h>
 #include <radio_interface.h>
 #include <signal_path/signal_path.h>
 #include <utils/flog.h>
+#include <utils/latest_value.h>
 #include <utils/optionlist.h>
 
 #ifdef __ANDROID__
@@ -20,6 +22,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <complex>
 #include <cstdint>
 #include <string>
 
@@ -115,10 +118,14 @@ private:
     void loadConfig() {
         double loadedFreq = 7000000.0;
         bool loadedSyncVfo = false;
+        bool loadedSuppress = false;
+        float loadedTime = kDefaultSuppressorTime;
         {
             auto configAccess = config.read();
             configAccess.tryGet("frequency", loadedFreq);
             configAccess.tryGet("syncVfo", loadedSyncVfo);
+            configAccess.tryGet("suppressBirdies", loadedSuppress);
+            configAccess.tryGet("suppressorTime", loadedTime);
 #ifndef __ANDROID__
             configAccess.tryGet("audioDevice", selectedAudioDevice);
             configAccess.tryGet("serialPort", selectedSerialPort);
@@ -128,6 +135,8 @@ private:
         }
         freq = loadedFreq;
         sync.setSyncVfo(loadedSyncVfo);
+        suppressBirdies = loadedSuppress;
+        suppressorTime = std::clamp(loadedTime, kMinSuppressorTime, kMaxSuppressorTime);
 
 #ifndef __ANDROID__
         if (!selectedAudioDevice.empty())
@@ -311,6 +320,8 @@ private:
 #endif
 
         self->sync.start(self->sync.getSyncVfo());
+        self->pendingPll.clear();
+        self->resetSuppressor();
 
         std::string error;
         if (!self->device.start(options, &QMXSourceModule::sampleHandler, self, &QMXSourceModule::statusHandler, self, &error)) {
@@ -350,6 +361,10 @@ private:
     // freq is the center IQ frequency.
     static void tune(double freq, void* ctx) {
         auto* self = static_cast<QMXSourceModule*>(ctx);
+        if (self->freq != freq) {
+            // The LO is unknown until the next CAT report.
+            self->pendingPll.publish({});
+        }
         self->freq = freq;
         self->sync.onIqCenterChanged(freq);
 
@@ -459,6 +474,8 @@ private:
             config.edit().set("syncVfo", syncVfoCb);
         }
 
+        self->suppressorMenu();
+
         SmGui::Separator();
 
         const auto& st = self->sync.currentStatus();
@@ -531,13 +548,16 @@ private:
         if (!self->running || !samples || count == 0)
             return;
 
-        if (sigpath::isTransmitting())
+        if (sigpath::isTransmitting()) {
             std::fill_n(self->stream.writeBuf, count, dsp::complex_t{});
+            self->resetSuppressor();
+        }
         else {
             for (std::size_t i = 0; i < count; ++i) {
                 self->stream.writeBuf[i].re = samples[i].i;
                 self->stream.writeBuf[i].im = samples[i].q;
             }
+            self->runSuppressor(self->stream.writeBuf, count);
         }
         self->stream.swap(static_cast<int>(count));
     }
@@ -547,6 +567,9 @@ private:
         if (status.hasTransmit()) {
             sigpath::setTransmitActive(status.transmit);
         }
+        if (status.hasPll() && !(status.hasTransmit() && status.transmit)) {
+            self->pendingPll.publish(status.pll);
+        }
         self->sync.onStatusReceived(status);
     }
 
@@ -554,6 +577,64 @@ private:
         auto* self = static_cast<QMXSourceModule*>(ctx);
         self->sync.tick();
     }
+
+    // Audio thread, or any thread while the device is stopped.
+    void resetSuppressor() {
+        if (currentPll.valid()) {
+            currentPll = {};
+            suppressor.retune(currentPll);
+        }
+        birdiesSubtracted.store(-1, std::memory_order_relaxed);
+    }
+
+    // Audio thread.
+    void runSuppressor(dsp::complex_t* samples, std::size_t count) {
+        if (!suppressBirdies.load(std::memory_order_relaxed)) {
+            resetSuppressor();
+            return;
+        }
+        if (qmx::PllSetting pll; pendingPll.tryTake(pll) && pll != currentPll) {
+            currentPll = pll;
+            suppressor.retune(pll);
+        }
+        suppressor.setTimeConstant(suppressorTime.load(std::memory_order_relaxed));
+        static_assert(sizeof(dsp::complex_t) == sizeof(std::complex<float>));
+        suppressor.process(reinterpret_cast<std::complex<float>*>(samples), count);
+        const auto stats = suppressor.stats();
+        birdiesRemovedDbfs.store(stats.removedDbfs, std::memory_order_relaxed);
+        birdiesSubtracted.store(stats.active ? stats.subtracted : -1, std::memory_order_relaxed);
+    }
+
+    void suppressorMenu() {
+        bool suppress = suppressBirdies;
+        SmGui::ForceSync();
+        if (SmGui::Checkbox(CONCAT("Suppress birdies##_qmx_birdies_", name), &suppress)) {
+            suppressBirdies = suppress;
+            config.edit().set("suppressBirdies", suppress);
+        }
+        if (!suppress) { return; }
+
+        SmGui::LeftLabel("Averaging [s]");
+        SmGui::FillWidth();
+        float seconds = suppressorTime;
+        if (SmGui::SliderFloat(CONCAT("##_qmx_birdie_time_", name), &seconds, kMinSuppressorTime, kMaxSuppressorTime, SmGui::FMT_STR_FLOAT_ONE_DECIMAL)) {
+            seconds = std::clamp(seconds, kMinSuppressorTime, kMaxSuppressorTime);
+            suppressorTime = seconds;
+            config.edit().set("suppressorTime", seconds);
+        }
+
+        if (!running) { return; }
+        const int lines = birdiesSubtracted.load(std::memory_order_relaxed);
+        if (!sync.currentStatus().hasPll())
+            SmGui::Text("Birdies: no PLL data from QMX (firmware 1_04 needed)");
+        else if (lines < 0)
+            SmGui::Text("Birdies: tuning");
+        else if (lines == 0)
+            SmGui::Text("Birdies: none");
+        else
+            SmGui::TextF("Birdies: %d removed, %.0f dBFS", lines, birdiesRemovedDbfs.load(std::memory_order_relaxed));
+    }
+
     static const char* formatVfoLabel(int vfo) {
         if (vfo == 0)
             return "A";
@@ -592,6 +673,18 @@ private:
     SourceManager::SourceHandler handler;
     qmx::QmxDevice device;
     FreqModeSync sync;
+
+    static constexpr float kMinSuppressorTime = 1.0f;
+    static constexpr float kMaxSuppressorTime = 60.0f;
+    static constexpr float kDefaultSuppressorTime = 10.0f;
+    std::atomic<bool> suppressBirdies{false};
+    std::atomic<float> suppressorTime{kDefaultSuppressorTime};
+    LatestValue<qmx::PllSetting> pendingPll; // CAT and GUI threads -> audio thread
+    qmx::PllSetting currentPll;              // audio thread
+    qmx::BirdieSuppressor suppressor;        // audio thread
+    std::atomic<int> birdiesSubtracted{-1};  // -1: not active
+    std::atomic<float> birdiesRemovedDbfs{-200.0f};
+
     EventHandler<MainWindow::FrameDrawArgs> frameDrawHandler;
 
 #ifndef __ANDROID__
@@ -615,6 +708,8 @@ MOD_EXPORT void _INIT_() {
     json def = json::object();
     def["frequency"] = 7000000.0;
     def["syncVfo"] = false;
+    def["suppressBirdies"] = false;
+    def["suppressorTime"] = 10.0;
 #ifndef __ANDROID__
     def["audioDevice"] = "";
     def["serialPort"] = "";

@@ -68,6 +68,8 @@ namespace qmx::detail {
         auto nextMeterPoll = nextIfPoll;
         auto nextSlowPoll = nextIfPoll;
         auto nextMenuPoll = nextIfPoll;
+        auto nextPllPoll = nextIfPoll;
+        int  pllUnanswered = 0;
 
         while (polling.load()) {
             // Drain queued commands from the main thread and send them.
@@ -94,7 +96,17 @@ namespace qmx::detail {
             std::string commands;
             size_t      expectedReplies = 0;
 
+            const bool menuPoll = now >= nextMenuPoll && !statusParser.hasPendingMenuValue();
             if (now >= nextIfPoll) {
+                // Old firmware answers an unknown command with "?", which would be taken for the menu response,
+                // thus never ask for both at once. Ask rarely if the firmware does not know the command.
+                if (now >= nextPllPoll && !menuPoll && !statusParser.snapshot().transmit) {
+                    commands += "PL;";
+                    expectedReplies += 1;
+                    pllUnanswered = statusParser.snapshot().hasPll() ? 0 : pllUnanswered + 1;
+                    if (pllUnanswered > 3)
+                        nextPllPoll = now + 10s;
+                }
                 commands += "IF;";
                 expectedReplies += 1;
                 nextIfPoll = now + 100ms;
@@ -111,7 +123,7 @@ namespace qmx::detail {
                 expectedReplies += 3;
                 nextSlowPoll = now + 1s;
             }
-            if (now >= nextMenuPoll && !statusParser.hasPendingMenuValue()) {
+            if (menuPoll) {
                 statusParser.armPendingMenuValue(PendingMenuValue::CwOffset);
                 commands += "MMCW|CW offset;";
                 expectedReplies += 1;

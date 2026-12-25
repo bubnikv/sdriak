@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include <qmx/PllSetting.h>
 #include <qmx/QmxCatDebug.h>
 
 namespace qmx {
@@ -78,6 +79,7 @@ namespace qmx {
         Power         = 1u << 11,
         SWR           = 1u << 12,
         CwOffset      = 1u << 13,
+        Pll           = 1u << 14,
     };
 
     constexpr QmxStatusFlags qmxStatusFlagMask(QmxStatusFlag flag) {
@@ -109,6 +111,7 @@ namespace qmx {
         int powerTenthsW = 0;
         int swrHundredths = 0;
         int cwOffsetHz = 0;
+        PllSetting pll; // Synthesizer registers, firmware 1_04 and newer.
         std::uint64_t sequence = 0;
 #if QMX_CAT_DEBUG_TIMING
         QmxCatTimingDebug catDebug;
@@ -168,6 +171,8 @@ namespace qmx {
                 flags |= qmxStatusFlagMask(QmxStatusFlag::SWR);
             if (incoming.hasCwOffset() && (!this->hasCwOffset() || cwOffsetHz != incoming.cwOffsetHz))
                 flags |= qmxStatusFlagMask(QmxStatusFlag::CwOffset);
+            if (incoming.hasPll() && (!this->hasPll() || pll != incoming.pll))
+                flags |= qmxStatusFlagMask(QmxStatusFlag::Pll);
             return flags;
         }
 
@@ -206,6 +211,8 @@ namespace qmx {
                 swrHundredths = incoming.swrHundredths;
             if (incoming.hasCwOffset())
                 cwOffsetHz = incoming.cwOffsetHz;
+            if (incoming.hasPll())
+                pll = incoming.pll;
 
             return *this;
         }
@@ -225,6 +232,7 @@ namespace qmx {
         bool hasPower() const { return hasFlag(QmxStatusFlag::Power); }
         bool hasSWR() const { return hasFlag(QmxStatusFlag::SWR); }
         bool hasCwOffset() const { return hasFlag(QmxStatusFlag::CwOffset); }
+        bool hasPll() const { return hasFlag(QmxStatusFlag::Pll); }
     };
 
     // Called by QMX driver when a new IQ sample block is available.

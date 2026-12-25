@@ -95,6 +95,7 @@ command.  This eliminates all locking on the serial handle.
 | `SM;` or `PC;SW;` | 250 ms | 1 or 2 | S-meter (RX) or power+SWR (TX) |
 | `FA;FB;FT;` | 1 s | 3 | VFO A/B frequencies, TX VFO |
 | `MMCW\|CW offset;` | 5 s | 1 | CW offset from QMX menu |
+| `PL;` | 100 ms, with `IF;` | 1 | Synthesizer registers for the birdie suppressor. Not while transmitting, not together with the menu query (both failures read `?;`), every 10 s if the firmware does not know it |
 
 Responses are parsed by `QmxCatStatusParser` into a sticky `QmxStatus`
 struct.  Fields are never cleared between poll cycles — once a field is
@@ -109,6 +110,18 @@ Setter commands (`FA<freq>;`, `MD<mode>;`, `Q9<0|1>;`) produce **no
 response** from QMX when well-formed.  A malformed command returns `?;`.
 Because setters produce no response, the poller drains the command queue
 and sends them without adjusting `expectedReplies`.
+
+---
+
+## Birdie Suppressor
+
+`qmx::BirdieSuppressor` runs on the audio thread, between copying the samples
+and `stream.swap()`.  It needs the exact LO, thus the PLL registers and not the
+dial frequency.  The CAT thread hands them over through a `LatestValue`
+mailbox; the audio thread never waits for it.  `tune()` publishes an invalid
+setting, which bypasses the suppressor until the next `PL;` response.  A changed
+setting restarts it: 0.2 s bypass (audio lags the CAT response), 0.26 s of
+measuring, then subtraction.  Transmitting resets it.
 
 ---
 
