@@ -20,7 +20,7 @@ namespace qmx {
         constexpr double kSupply = 168e6 / 1444.0;                  // 5V / 3.3V converter PWM
         constexpr int kRefHarmonics = 160;                          // LO harmonics mixing with 25 MHz harmonics
         constexpr int kMclkHarmonics = 40;
-        constexpr int kSupplyHarmonics = 5;                         // odd only
+        constexpr int kSupplyHarmonics = 11;                         // odd only, see buildLines()
         constexpr double kMinFreq = 250.0;                          // closer to the LO the lines are too dense and the DC noise hides them
         constexpr double kMaxFreq = 23000.0;
         constexpr double kMinSpacing = 1.5;
@@ -116,7 +116,7 @@ namespace qmx {
 
     void BirdieSuppressor::addLine(double freq) {
         for (const double f : { freq, -freq }) {
-            if (std::abs(f) < kMinFreq || std::abs(f) > kMaxFreq || lines.size() > kMaxLines) { continue; }
+            if (std::abs(f) < kMinFreq || std::abs(f) > kMaxFreq || full()) { continue; }
             const bool near = std::any_of(lines.begin(), lines.end(), [f](const Line& l) { return std::abs(l.freq - f) < kMinSpacing; });
             if (near) { continue; }
             pushLine(f);
@@ -176,11 +176,46 @@ namespace qmx {
         return { re, im };
     }
 
+    // Frequencies of the birdies for this LO.
+    //
+    // The mixer is a switch, it also receives at the LO harmonics p * LO. A multiple k * F of an internal clock F close to
+    // p * LO becomes an audio tone at |p * LO - k * F|. The strongest line of each family measured on one QMX
+    // with a dummy load is given in dBFS.
+    //
+    // Both +f and -f are listed. A radio station gives a line on one side only, a birdie need not: most do
+    // not arrive as an RF signal at the mixer input but probably disturb the switching of the mixer. The two sides have different
+    // amplitudes and phases, which change with band, LO harmonic and antenna, therefore they are two independent lines here.
+    // Listing a line does not mean subtracting it: that happens only while its tuned amplitude stands out of the noise
+    // (updateSignificance()). Where one side is empty, that side is left alone.
+    //
+    // Not listed, thus never subtracted (addLine()):
+    // - closer than 250 Hz to the LO: the lines are dense there and hidden by the noise around DC
+    // - above 23 kHz: the edge of the audio passband, where lines fold back
+    // - closer than 1.5 Hz to a line already listed: the two could not be told apart, one line follows their sum
+    // - harmonics of 25 MHz mixed with multiples of MCLK / 4 (up to -88 dBFS), too many combinations to list,
+    //   and tones that do not move with the LO
+    //
+    // The loops stop when the table is full. They must not stop at the first harmonic without a line: a later one
+    // may be close to a clock multiple again, for example LO 14.2862 MHz has 25 MHz lines at p = 7, 14, 21 ... only.
     void BirdieSuppressor::buildLines(double lo) {
-        pushLine(0.0);  // DC
-        for (int p = 1; p <= kRefHarmonics; ++p) { addLine(distanceToMultiple(p * lo, kRef)); }
-        for (int p = 1; p <= kMclkHarmonics; ++p) { addLine(distanceToMultiple(p * lo, kMclk)); }
-        for (int p = 1; p <= kSupplyHarmonics; p += 2) { addLine(distanceToMultiple(p * lo, kSupply)); }
+        // DC: offset of the ADC and leakage of the LO. Tracked only to keep it out of the other lines.
+        pushLine(0.0);
+
+        // 25 MHz reference of the synthesizer and of the CPU, up to -62 dBFS. Most likely it modulates the switching
+        // edges of the LO through the shared supply. Even LO harmonics are as strong as the odd ones, so take all.
+        // Both sides are practically always present, typically within 4 dB, sometimes more than 10 dB apart.
+        for (int p = 1; p <= kRefHarmonics && !full(); ++p) { addLine(distanceToMultiple(p * lo, kRef)); }
+
+        // I2S master clock of the ADC and DAC, up to -80 dBFS. It is not known where it enters, so take all LO harmonics.
+        // Both sides are mostly present, typically 7 to 10 dB apart.
+        for (int p = 1; p <= kMclkHarmonics && !full(); ++p) { addLine(distanceToMultiple(p * lo, kMclk)); }
+
+        // Switching supplies, up to -90 dBFS. Their harmonics enter at the mixer input like a radio signal, and a
+        // symmetric switch receives there at odd LO harmonics only: the even ones were within 6 dB of the noise.
+        // Like a station, such a line is on one side: above the LO for p = 1, 5, 9, mirrored for p = 3, 7, 11, where
+        // the I and Q of the harmonic rotate the other way. The other side is typically 20 to 30 dB weaker (I/Q
+        // imbalance) and mostly lost in noise, but not always with the strongest lines, so list both.
+        for (int p = 1; p <= kSupplyHarmonics && !full(); p += 2) { addLine(distanceToMultiple(p * lo, kSupply)); }
     }
 
     void BirdieSuppressor::process(Sample* samples, std::size_t count) {

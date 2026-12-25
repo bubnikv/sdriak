@@ -75,6 +75,7 @@ namespace qmx {
         };
 
         void buildLines(double lo);
+        bool full() const { return lines.size() > kMaxLines; }  // kMaxLines and DC
         void addLine(double freq);
         void pushLine(double freq);
         static void addTone(Buffer& out, std::size_t count, const Line& line);
