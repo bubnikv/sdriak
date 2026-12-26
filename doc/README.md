@@ -66,7 +66,7 @@ is.
 - [spyserver-streams.md](research/spyserver-streams.md) — SpyServer measured on public servers
 - [ubersdr.md](research/ubersdr.md) — UberSDR directory and native API
 - [openwebrx.md](research/openwebrx.md) — OpenWebRX/OpenWebRX+ protocol and the `iq` mode
-- IQ, audio and waterfall codecs: measured in the separate [iq_waterfall_compression](https://github.com/bubnikv/iq_waterfall_compression) repository; its `docs/recommendations.md` sets the stream-quality defaults
+- IQ, audio and waterfall codecs: measured in a separate private study, whose recommendations set the stream-quality defaults
 
 **Todo**
 - [threading-review.md](todo/threading-review.md) — open threading and receiver-lifecycle work, thread census (~22 → ~8), proposals
@@ -82,3 +82,9 @@ is.
 **Bugs**
 - [desktop-module-teardown.md](bugs/desktop-module-teardown.md) — module destructors and source registration at exit
 - [state-ownership-bypass.md](bugs/state-ownership-bypass.md) — split module/VFO/UI/config ownership and bypass audit
+
+## Related projects
+
+- [qmxserver-android](https://github.com/bubnikv/qmxserver-android) — Android app that serves a QMX's IQ over the network; `qmxserver_source` receives it
+- [qmx_birdies](https://github.com/bubnikv/qmx_birdies) — QMX birdie measurements and model behind `qmx_source`'s birdie suppressor, with QMX CAT and PLL facts
+- [librfnm](https://github.com/bubnikv/librfnm), [libfobos](https://github.com/bubnikv/libfobos), [libperseus-sdr](https://github.com/bubnikv/libperseus-sdr) — library forks pinned by the dependency build (`deps/+librfnm`, `deps/+libfobos`, `deps/+libperseus-sdr`)

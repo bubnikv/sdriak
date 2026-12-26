@@ -29,7 +29,7 @@ namespace {
     }
 
     void safeUrls() {
-        require(weblink::isSafeUrl("https://github.com/bubnikv/iq_waterfall_compression"), "plain https link");
+        require(weblink::isSafeUrl("https://github.com/bubnikv/sdriak"), "plain https link");
         require(weblink::isSafeUrl("http://kiwi.example.org:8073/"), "http with port");
         require(weblink::isSafeUrl("http://[::1]:8073/?f=7074usb"), "IPv6 with query");
         require(weblink::isSafeUrl("https://example.org"), "no path");

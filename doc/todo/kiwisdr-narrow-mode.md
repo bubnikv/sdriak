@@ -13,7 +13,7 @@ SSB stream carries 0–4.9 kHz of one sideband in 24 kB/s (16-bit) on one connec
 our side, it is a 4.8 kHz-wide IQ window with no mirror image, which the existing IQ-window machinery can place over the
 VFOs like the 10 kHz one.
 
-Measured basis (iq_waterfall_compression, `codec-survey/MEASUREMENTS.md` §1–3): 16-bit mono costs a weak signal nothing
+Measured basis (a separate private codec study): 16-bit mono costs a weak signal nothing
 measurable with the noise at 5 LSB rms or more; ADPCM loses 0.4 / 2.9 / 9.7 dB beside a station 30 / 40 / 50 dB
 stronger; the server AGC swings a weak station 13–29 dB beside a keyed strong one; FM with ±5 kHz deviation and full AM
 do not fit.
