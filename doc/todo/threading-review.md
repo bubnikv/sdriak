@@ -13,9 +13,8 @@
 | 3 | Misleading | Scalar DSP setters (`Volume::setVolume`, `NoiseBlanker::setLevel`/`setRate`, `PowerSquelch::setLevel`, ...) take `ctrlMtx`, but `process()` never does, so the lock synchronizes nothing. `setRate()` writes `_rate` and `_invRate`, which the worker can read half-updated. | `core/src/dsp/**` |
 | 4 | Fragile | About 15 hardware source menus read `_this->running` on both sides of a disabled scope, the #1437 pattern. `running` is written only on the UI thread in GUI mode, so it cannot fire today. | e.g. `source_modules/hackrf_source/src/main.cpp` |
 | 5 | Waste | WFM always starts its 2-thread RDS branch (`rdsDemod` and the RDS handler), whether RDS is on or not. | `decoder_modules/radio/src/demodulators/wfm.h` |
-| 6 | Waste | The recorder runs its level meter chain (volume, splitter, meter: 3 threads) all the time, even when not recording, and the radio's stream copies every packet to it. | `misc_modules/recorder/src/main.cpp` |
-| 7 | Waste | Each `SessionWorker` is a detached thread that waits forever. `SourceSession` keeps one blocked for the life of each connection. Disabled modules still own one (radiosonde's log). | `core/src/utils/session_worker.h`, `source_session.h` |
-| 8 | Unverified | The DAB decoder defaults to off, but installs that ran the version-2 config migration keep it enabled; no migration turns it off. | `core/src/core.cpp` |
+| 6 | Waste | Each `SessionWorker` is a detached thread that waits forever. `SourceSession` keeps one blocked for the life of each connection. Disabled modules still own one (radiosonde's log). | `core/src/utils/session_worker.h`, `source_session.h` |
+| 7 | Unverified | The DAB decoder defaults to off, but installs that ran the version-2 config migration keep it enabled; no migration turns it off. | `core/src/core.cpp` |
 
 ## 2. Receiver sessions and spectrum
 
@@ -71,9 +70,9 @@ RTL-SDR, Radio in WFM, Audio sink, default modules. The DSP part matches
 | WFM RDS branch with RDS off | 2 | 0 | Start on demand; 1 with RDS on (decode inline in `RDSDemod`) |
 | Radio stream (splitter, volume) and `stereoPacker` | 3 | 1 | One stage: copy, gain, pack |
 | RtAudio callback | 1 | 1 | Driver-owned |
-| Recorder level meter | 3 | 0 | Peak computed in the stream stage, published atomically |
+| Recorder on the radio stream (volume, peak, file write) | 1 | 1 | Needed while a stream is selected |
 | Idle `SessionWorker`s (radiosonde log, picker validation) | 2 | 0 | Shared pool |
-| **Total** | **~22** | **~8** | |
+| **Total** | **~20** | **~9** | |
 
 Each removed DSP hop also removes one `dsp::stream` (16 MB at the desktop
 constant, 4 MB on 32-bit Android), two mutex/condition-variable pairs, one wake
@@ -126,8 +125,7 @@ flags as one snapshot, read by rigctl, Discord and the recorder's filename.
 - **Input ring and fan-out** in one consumer thread; a drop policy for the
   FFT thread.
 - **RDS on demand**, decoded inline.
-- **Sink stage**: splitter, volume, packer and the recorder's level meter in
-  one block.
+- **Sink stage**: splitter, volume and packer in one block.
 
 Parallelism inside one radio drops, but a WFM chain at 250 kS/s is a small
 fraction of a core and the VFO's full-rate work dominates either way. Latency
@@ -171,6 +169,6 @@ recording at 160 MB/s needs a bounded queue with a drop policy.
 ## 5. Order
 
 Next: `UI_THREAD()` asserts, `Published<T>` for `VFOManager` and radio, the
-pool with `SessionWorker` ported, findings 1, 5 and 6.
+pool with `SessionWorker` ported, findings 1 and 5.
 Later: receiver thread, input ring and FFT rework, `Param<T>` across DSP
 setters (finding 3), §2, polling rigctl and probes.

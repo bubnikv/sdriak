@@ -4,14 +4,13 @@
 #include <module.h>
 #include <dsp/types.h>
 #include <dsp/stream.h>
-#include <dsp/bench/peak_level_meter.h>
 #include <dsp/sink/handler_sink.h>
-#include <dsp/routing/splitter.h>
-#include <dsp/audio/volume.h>
-#include <dsp/convert/stereo_to_mono.h>
 #include <thread>
 #include <cassert>
+#include <algorithm>
 #include <cstring>
+#include <mutex>
+#include <vector>
 #include <ctime>
 #include <gui/gui.h>
 #include <filesystem>
@@ -96,6 +95,7 @@ public:
             inst.tryGet("audioVolume", audioVolume);
             inst.tryGet("stereo", stereo);
             inst.tryGet("ignoreSilence", ignoreSilence);
+            m_ignoreSilence = ignoreSilence;
             std::string _nameTemplate;
             if (inst.tryGet("nameTemplate", _nameTemplate)) {
                 if (_nameTemplate.length() > sizeof(nameTemplate)-1) {
@@ -107,16 +107,11 @@ public:
         if (!recPath.empty()) { folderSelect.setPath(recPath); }
 
         // Init audio path
-        volume.init(NULL, audioVolume, false);
-        splitter.init(&volume.out);
-        splitter.bindStream(&meterStream);
-        meter.init(&meterStream);
-        s2m.init(&stereoStream);
+        m_gain = audioVolume * audioVolume;
+        audioSink.init(NULL, audioHandler, this);
 
         // Init sinks
         basebandSink.init(NULL, complexHandler, this);
-        stereoSink.init(&stereoStream, stereoHandler, this);
-        monoSink.init(&s2m.out, monoHandler, this);
 
         gui::menu.registerEntry(name, menuHandler, this);
         core::modComManager.registerInterface("recorder", name, moduleInterfaceHandler, this);
@@ -130,7 +125,7 @@ public:
         deselectStream();
         sigpath::sinkManager.onStreamRegistered.unbindHandler(&onStreamRegisteredHandler);
         sigpath::sinkManager.onStreamUnregister.unbindHandler(&onStreamUnregisterHandler);
-        meter.stop();
+        audioSink.stop();
     }
 
     void postInit() {
@@ -209,15 +204,9 @@ public:
 
         // Open audio stream or baseband
         if (recMode == RECORDER_MODE_AUDIO) {
-            // Start correct path depending on 
-            if (stereo) {
-                stereoSink.start();
-            }
-            else {
-                s2m.start();
-                monoSink.start();
-            }
-            splitter.bindStream(&stereoStream);
+            std::lock_guard<std::mutex> wlck(m_writeMtx);
+            m_writeStereo = stereo;
+            m_writeAudio = true;
         }
         else {
             // Create and bind IQ stream
@@ -236,11 +225,8 @@ public:
 
         // Close audio stream or baseband
         if (recMode == RECORDER_MODE_AUDIO) {
-            splitter.unbindStream(&stereoStream);
-            monoSink.stop();
-            stereoSink.stop();
-            s2m.stop();
-            
+            std::lock_guard<std::mutex> wlck(m_writeMtx);
+            m_writeAudio = false;
         }
         else {
             // Unbind and destroy IQ stream
@@ -349,7 +335,7 @@ private:
 
             ImGui::FillWidth();
             if (ImGui::SliderFloat(CONCAT("##_recorder_vol_", _this->name), &_this->audioVolume, 0, 1, "")) {
-                _this->volume.setVolume(_this->audioVolume);
+                _this->m_gain = _this->audioVolume * _this->audioVolume;
                 config.edit().section(_this->name).set("audioVolume", _this->audioVolume);
             }
 
@@ -360,6 +346,7 @@ private:
             if (recording) { style::endDisabled(); }
 
             if (ImGui::Checkbox(CONCAT("Ignore silence##_recorder_ignore_silence_", _this->name), &_this->ignoreSilence)) {
+                _this->m_ignoreSilence = _this->ignoreSilence;
                 config.edit().section(_this->name).set("ignoreSilence", _this->ignoreSilence);
             }
         }
@@ -440,8 +427,8 @@ private:
         if (!audioStream) { return; }
         selectedStreamName = name;
         streamId = audioStreams.keyId(name);
-        volume.setInput(audioStream);
-        startAudioPath();
+        audioSink.setInput(audioStream);
+        audioSink.start();
     }
 
     void deselectStream() {
@@ -451,22 +438,10 @@ private:
             return;
         }
         if (recording && recMode == RECORDER_MODE_AUDIO) { stop(); }
-        stopAudioPath();
+        audioSink.stop();
         sigpath::sinkManager.unbindStream(selectedStreamName, audioStream);
         selectedStreamName.clear();
         audioStream = NULL;
-    }
-
-    void startAudioPath() {
-        volume.start();
-        splitter.start();
-        meter.start();
-    }
-
-    void stopAudioPath() {
-        volume.stop();
-        splitter.stop();
-        meter.stop();
     }
 
     static void streamRegisteredHandler(std::string name, void* ctx) {
@@ -508,8 +483,7 @@ private:
         double frameTime = 1.0 / ImGui::GetIO().Framerate;
         lvl.l = std::clamp<float>(lvl.l - (frameTime * 50.0), -90.0f, 10.0f);
         lvl.r = std::clamp<float>(lvl.r - (frameTime * 50.0), -90.0f, 10.0f);
-        dsp::stereo_t rawLvl = meter.getLevel();
-        meter.resetLevel();
+        const dsp::stereo_t rawLvl = { m_peakL.exchange(0.0f), m_peakR.exchange(0.0f) };
         dsp::stereo_t dbLvl = { 10.0f * logf(rawLvl.l), 10.0f * logf(rawLvl.r) };
         if (dbLvl.l > lvl.l) { lvl.l = dbLvl.l; }
         if (dbLvl.r > lvl.r) { lvl.r = dbLvl.r; }
@@ -573,34 +547,44 @@ private:
         _this->writer.write((float*)data, count);
     }
 
-    static void stereoHandler(dsp::stereo_t* data, int count, void* ctx) {
+    // The one thread on the bound audio stream: applies the recorder volume
+    // in place (the stream belongs to this module), publishes the per-channel
+    // peak for the menu meter and, while recording, writes to the file.
+    static void audioHandler(dsp::stereo_t* data, int count, void* ctx) {
         RecorderModule* _this = (RecorderModule*)ctx;
-        if (_this->ignoreSilence) {
-            float absMax = 0.0f;
-            float* _data = (float*)data;
-            int _count = count * 2;
-            for (int i = 0; i < _count; i++) {
-                float val = fabsf(_data[i]);
-                if (val > absMax) { absMax = val; }
-            }
-            _this->ignoringSilence = (absMax < SILENCE_LVL);
+        volk_32f_s32f_multiply_32f((float*)data, (float*)data, _this->m_gain.load(std::memory_order_relaxed), count * 2);
+
+        float peakL = 0.0f, peakR = 0.0f;
+        for (int i = 0; i < count; i++) {
+            peakL = std::max(peakL, fabsf(data[i].l));
+            peakR = std::max(peakR, fabsf(data[i].r));
+        }
+        raisePeak(_this->m_peakL, peakL);
+        raisePeak(_this->m_peakR, peakR);
+
+        // Holding m_writeMtx across the write keeps start()/stop() from
+        // reopening the file with another channel count in between.
+        std::lock_guard<std::mutex> lck(_this->m_writeMtx);
+        if (!_this->m_writeAudio) { return; }
+        if (_this->m_ignoreSilence) {
+            _this->ignoringSilence = (std::max(peakL, peakR) < SILENCE_LVL);
             if (_this->ignoringSilence) { return; }
         }
-        _this->writer.write((float*)data, count);
+        if (_this->m_writeStereo) {
+            _this->writer.write((float*)data, count);
+            return;
+        }
+        if (_this->m_mono.size() < (size_t)count) { _this->m_mono.resize(count); }
+        float* mono = _this->m_mono.data();
+        for (int i = 0; i < count; i++) {
+            mono[i] = (data[i].l + data[i].r) * 0.5f;
+        }
+        _this->writer.write(mono, count);
     }
 
-    static void monoHandler(float* data, int count, void* ctx) {
-        RecorderModule* _this = (RecorderModule*)ctx;
-        if (_this->ignoreSilence) {
-            float absMax = 0.0f;
-            for (int i = 0; i < count; i++) {
-                float val = fabsf(data[i]);
-                if (val > absMax) { absMax = val; }
-            }
-            _this->ignoringSilence = (absMax < SILENCE_LVL);
-            if (_this->ignoringSilence) { return; }
-        }
-        _this->writer.write(data, count);
+    static void raisePeak(std::atomic<float>& peak, float value) {
+        float current = peak.load(std::memory_order_relaxed);
+        while (value > current && !peak.compare_exchange_weak(current, value, std::memory_order_relaxed)) {}
     }
 
     static void moduleInterfaceHandler(int code, void* in, void* out, void* ctx) {
@@ -650,19 +634,21 @@ private:
     wav::Writer writer;
     std::recursive_mutex recMtx;
     dsp::stream<dsp::complex_t>* basebandStream = NULL;
-    dsp::stream<dsp::stereo_t> stereoStream;
     dsp::sink::Handler<dsp::complex_t> basebandSink;
-    dsp::sink::Handler<dsp::stereo_t> stereoSink;
-    dsp::sink::Handler<float> monoSink;
 
     OptionList<std::string, std::string> audioStreams;
     int streamId = 0;
     dsp::stream<dsp::stereo_t>* audioStream = NULL;
-    dsp::audio::Volume volume;
-    dsp::routing::Splitter<dsp::stereo_t> splitter;
-    dsp::stream<dsp::stereo_t> meterStream;
-    dsp::bench::PeakLevelMeter<dsp::stereo_t> meter;
-    dsp::convert::StereoToMono s2m;
+    // Audio path: one handler thread on the bound stream (audioHandler).
+    dsp::sink::Handler<dsp::stereo_t> audioSink;
+    std::atomic<float> m_gain{1.0f};
+    std::atomic<float> m_peakL{0.0f};
+    std::atomic<float> m_peakR{0.0f};
+    std::atomic<bool> m_ignoreSilence{false};
+    std::mutex m_writeMtx;    // guards the three fields below
+    bool m_writeAudio = false;
+    bool m_writeStereo = true;
+    std::vector<float> m_mono;
 
     uint64_t samplerate = 48000;
 
