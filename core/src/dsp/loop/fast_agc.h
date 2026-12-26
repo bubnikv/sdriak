@@ -1,5 +1,6 @@
 #pragma once
 #include <assert.h>
+#include <algorithm>
 #include <cmath>
 #include "../types.h"
 #include "../processor.h"
@@ -75,9 +76,10 @@ namespace dsp::loop {
                 }
 
                 // Update and clamp gain. A non-finite sample leaves it alone,
-                // or every later output would be non-finite too.
+                // or every later output would be non-finite too. A sample above
+                // 1 / rate would make it negative, and it would grow from there.
                 const float gain = _gain + (_setPoint - amp) * _rate;
-                if (std::isfinite(gain)) { _gain = (gain > _maxGain) ? _maxGain : gain; }
+                if (std::isfinite(gain)) { _gain = std::clamp(gain, 0.0f, _maxGain); }
             }
             return count;
         }

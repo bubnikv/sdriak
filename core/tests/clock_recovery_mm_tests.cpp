@@ -1,7 +1,6 @@
 #include "test_support.h"
 
 #include <dsp/clock_recovery/mm.h>
-#include <dsp/loop/fast_agc.h>
 
 #include <algorithm>
 #include <cmath>
@@ -108,22 +107,6 @@ void testNonFiniteInputKeepsTheLoopAdvancing() {
     }
 }
 
-void testAgcSurvivesNonFiniteInput() {
-    for (float bad : { std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity() }) {
-        dsp::loop::FastAGC<float> agc(1.0, 1e6, 0.01);
-        std::vector<float> samples(1000, 0.5f);
-        samples[10] = bad;
-        agc.process((int)samples.size(), samples.data(), samples.data());
-        expect(std::isfinite(samples.back()), "FastAGC kept a non-finite gain");
-
-        dsp::loop::FastAGC<dsp::complex_t> complexAgc(1.0, 1e6, 0.01);
-        std::vector<dsp::complex_t> iq(1000, dsp::complex_t{ 0.5f, 0.5f });
-        iq[10].im = bad;
-        complexAgc.process((int)iq.size(), iq.data(), iq.data());
-        expect(std::isfinite(iq.back().amplitude()), "complex FastAGC kept a non-finite gain");
-    }
-}
-
 } // namespace
 
 int main() {
@@ -133,6 +116,5 @@ int main() {
         testLowerFrequencyAlreadyExceedsOldCapacity();
         testUnboundedConfigurationIsRejected();
         testNonFiniteInputKeepsTheLoopAdvancing();
-        testAgcSurvivesNonFiniteInput();
     });
 }

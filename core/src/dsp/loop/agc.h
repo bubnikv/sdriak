@@ -139,6 +139,8 @@ namespace dsp::loop {
                     out[i] = in[i] * ((inAmp * _gain > _maxOutputAmp) ? (_maxOutputAmp / inAmp) : _gain);
                 }
             }
+            // A non-finite sample must not outlast its block.
+            if (!std::isfinite(amp) || !std::isfinite(_gain)) { reset(); }
             return count;
         }
 

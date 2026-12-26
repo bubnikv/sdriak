@@ -83,6 +83,10 @@ if (OPT_BUILD_TESTS AND NOT ANDROID)
     target_link_libraries(clock_recovery_mm_tests PRIVATE sdrpp_core)
     add_test(NAME clock_recovery_mm_tests COMMAND clock_recovery_mm_tests)
 
+    add_executable(non_finite_sample_tests tests/non_finite_sample_tests.cpp)
+    target_link_libraries(non_finite_sample_tests PRIVATE sdrpp_core)
+    add_test(NAME non_finite_sample_tests COMMAND non_finite_sample_tests)
+
     add_executable(fir_history_tests tests/fir_history_tests.cpp)
     target_link_libraries(fir_history_tests PRIVATE sdrpp_core)
     add_test(NAME fir_history_tests COMMAND fir_history_tests)

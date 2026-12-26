@@ -1,4 +1,5 @@
 #pragma once
+#include <cmath>
 #include "../processor.h"
 
 
@@ -67,7 +68,8 @@ namespace dsp::filter {
                 for (int i = 1; i < count; i++) {
                     out[i] = (alpha * in[i]) + ((1 - alpha) * out[i - 1]);
                 }
-                lastOut = out[count - 1];
+                // A non-finite sample must not outlast its block.
+                lastOut = std::isfinite(out[count - 1]) ? out[count - 1] : 0.0f;
             }
             else if constexpr (std::is_same_v<T, stereo_t>) {
                 out[0].l = (alpha * in[0].l) + ((1 - alpha) * lastOut.l);
@@ -76,8 +78,8 @@ namespace dsp::filter {
                     out[i].l = (alpha * in[i].l) + ((1 - alpha) * out[i - 1].l);
                     out[i].r = (alpha * in[i].r) + ((1 - alpha) * out[i - 1].r);
                 }
-                lastOut.l = out[count - 1].l;
-                lastOut.r = out[count - 1].r;
+                lastOut.l = std::isfinite(out[count - 1].l) ? out[count - 1].l : 0.0f;
+                lastOut.r = std::isfinite(out[count - 1].r) ? out[count - 1].r : 0.0f;
             }
             else {
                 static_assert(dependent_false_v<T>, "Unsupported sample type");

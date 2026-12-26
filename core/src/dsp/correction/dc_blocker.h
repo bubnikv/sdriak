@@ -1,4 +1,5 @@
 #pragma once
+#include <cmath>
 #include "../processor.h"
 
 namespace dsp::correction {
@@ -62,6 +63,8 @@ namespace dsp::correction {
                 out[i] = in[i] - offset;
                 offset += out[i] * _rate;
             }
+            // A non-finite sample must not outlast its block.
+            if (!isFinite(offset)) { offset = T{}; }
             return count;
         }
 
@@ -77,6 +80,12 @@ namespace dsp::correction {
         }
 
     protected:
+        static bool isFinite(const T& v) {
+            if constexpr (std::is_same_v<T, float>) { return std::isfinite(v); }
+            else if constexpr (std::is_same_v<T, complex_t>) { return std::isfinite(v.re) && std::isfinite(v.im); }
+            else { return std::isfinite(v.l) && std::isfinite(v.r); }
+        }
+
         float _rate;
         T offset;
     };
