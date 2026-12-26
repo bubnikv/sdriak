@@ -194,7 +194,7 @@ void G_calculate::SpeechAbsenceEstm()
 {
 	unsigned long long sum = 0;
 	int p_frame, mu, cosen_peak;
-	short old_cosen_frame = 0, cosen_frame = 0;
+	int old_cosen_frame = 0, cosen_frame = 0;  // Q14, far above short in loud frames
 
 	for (int k = 0; k <= (m_linc + m_w_global); k++) {   // needed by the calculations below
 		m_cosen[k] = (m_old_cosen[k] >> 1) + (m_old_cosen[k] >> 2) + (m_E_pr_SNR[k] >> 2);
@@ -231,7 +231,7 @@ void G_calculate::SpeechAbsenceEstm()
 
 	cosen_frame = sum >> m_linc_move; //10000
 	sum = 0;
-	cosen_peak = std::min<short>(std::max<short>(cosen_frame, m_cosen_pmin), m_cosen_pmax);//10000
+	cosen_peak = std::min(std::max(cosen_frame, m_cosen_pmin), m_cosen_pmax);//10000
 
 	if (cosen_frame <= ((cosen_peak * m_cosen_min) >> m_amp_para_double))   // (27)
 		mu = 0;

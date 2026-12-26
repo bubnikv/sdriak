@@ -1,0 +1,198 @@
+#include "test_support.h"
+
+#include "Datablock_Read.h"
+#include "logmmse.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <vector>
+
+namespace {
+
+using test_support::expect;
+
+// Uniform in -1..1
+class Noise {
+public:
+    float operator()() {
+        m_state = m_state * 1103515245u + 12345u;
+        return ((m_state >> 16) & 32767) / 16384.0f - 1.0f;
+    }
+
+private:
+    uint32_t m_state = 1;
+};
+
+// ---------------------------------------------------------------------------
+// Audio NR2 (OMLSA-MCRA)
+// ---------------------------------------------------------------------------
+
+// Voice-like: harmonics of a gliding pitch, three syllables a second
+class Voice {
+public:
+    double operator()() {
+        const double x = m_time++ / 48000.0;
+        m_phase += 2 * M_PI * (160 + 40 * std::sin(2 * M_PI * 0.7 * x)) / 48000.0;
+        const double envelope = std::pow(0.5 * (1 + std::sin(2 * M_PI * 3 * x)), 2);
+        double sum = 0;
+        for (int h = 1; h <= 15; h++) { sum += std::sin(h * m_phase) / h; }
+        return 8000 * envelope * sum;
+    }
+
+private:
+    double m_phase = 0;
+    long long m_time = 0;
+};
+
+// Output SNR in dB over `seconds`, after `skip` seconds
+double omlsaOutputSnr(Datablock_Read& nr, Voice& voice, Noise& noise, double noiseAmplitude, int seconds, int skip) {
+    constexpr int block = 4608;
+    std::vector<short> in(block), out(3 * block);
+    std::vector<double> clean;
+    double signal = 0, error = 0;
+    size_t position = 0;
+    while (clean.size() < (size_t)seconds * 48000) {
+        for (short& v : in) {
+            clean.push_back(voice());
+            v = (short)std::lrint(clean.back() + noiseAmplitude * noise());
+        }
+        int count = 0;
+        expect(nr.Data_procese(in.data(), out.data(), block, count) >= 0, "NR2 reported an error");
+        for (int i = 0; i < count; i++, position++) {
+            if (position < (size_t)skip * 48000) { continue; }
+            const double e = out[i] - clean[position];
+            signal += clean[position] * clean[position];
+            error += e * e;
+        }
+    }
+    return 10 * std::log10(signal / error);
+}
+
+void testOmlsaReducesNoise() {
+    for (const auto& [amplitude, minimum] : std::vector<std::pair<double, double>>{ { 3000, 17.3 }, { 1000, 24.5 }, { 100, 29.0 } }) {
+        Datablock_Read nr(48000, 10000);
+        Voice voice;
+        Noise noise;
+        const double snr = omlsaOutputSnr(nr, voice, noise, amplitude, 8, 2);
+        if (snr < minimum) { std::cerr << "noise " << amplitude << ": output SNR " << snr << " dB\n"; }
+        expect(snr >= minimum, "NR2 output SNR is too low");
+    }
+}
+
+// The frame counter passes 32768 after six minutes.
+void testOmlsaRunsForHours() {
+    Datablock_Read nr(48000, 10000);
+    Voice voice;
+    Noise noise;
+    const double before = omlsaOutputSnr(nr, voice, noise, 1000, 6, 2);
+    nr.m_blockInd = 32760;
+    Voice next;
+    // The carried-over samples shift the output, so compare the level only.
+    std::vector<short> in(4608), out(3 * 4608);
+    double inPower = 0, outPower = 0;
+    for (int b = 0; b < 40; b++) {
+        for (short& v : in) { const double s = next(); inPower += s * s; v = (short)std::lrint(s + 1000 * noise()); }
+        int count = 0;
+        nr.Data_procese(in.data(), out.data(), (int)in.size(), count);
+        for (int i = 0; i < count; i++) { outPower += (double)out[i] * out[i]; }
+    }
+    expect(before > 18.0 && std::fabs(10 * std::log10(outPower / inPower)) < 1.0, "NR2 lost the signal after 32768 frames");
+}
+
+// ---------------------------------------------------------------------------
+// Baseband NR (LogMMSE)
+// ---------------------------------------------------------------------------
+
+// E1(x), by its series below 1 and its continued fraction above
+double expint(double x) {
+    if (x <= 1) {
+        double sum = -0.57721566490153286 - std::log(x), term = 1;
+        for (int k = 1; k < 40; k++) {
+            term *= -x / k;
+            sum -= term / k;
+        }
+        return sum;
+    }
+    double f = 0;
+    for (int k = 200; k > 0; k--) { f = k / (1 + k / (x + f)); }
+    return std::exp(-x) / (x + f);
+}
+
+void testGainMatchesTheFormula() {
+    const float aa = 0.98f;
+    for (double gamma = 1e-6; gamma < 40; gamma *= 1.3) {
+        for (double prior = 0.01; prior < 1e5; prior *= 3) {
+            const float mag = (float)std::sqrt(gamma), invNoise = 1;
+            float prev = (float)prior, gain = 0;
+            dsp::math::logmmseGain(1, &mag, &invNoise, &prev, aa, 0.0031622776f, false, &gain);
+            const double g = (double)mag * mag;
+            const double ksi = std::max<double>((double)aa * (float)prior + (1.0 - aa) * std::max(g - 1, 0.0), 0.0031622776);
+            const double a = ksi / (1 + ksi);
+            const double reference = a * std::exp(0.5 * expint(a * g));
+            expect(std::fabs(gain / reference - 1) < 5e-5, "LogMMSE gain is off its formula");
+        }
+    }
+}
+
+// Output over input power in dB in every second of white noise. The gain of 4
+// is the one IFNRLogMMSE applies.
+template <class Input>
+std::vector<double> basebandGain(int seconds, Input input) {
+    using namespace dsp::arrays;
+    using dsp::logmmse::LogMMSE;
+    constexpr int rate = 48000, block = rate / 50;
+    LogMMSE::SavedParamsC params;
+    ComplexArray pending;
+    std::vector<double> in(seconds), out(seconds), result;
+    for (int b = 0; b < 50 * seconds; b++) {
+        for (int i = 0; i < block; i++) {
+            const dsp::complex_t v = input(b * block + i);
+            pending.push_back(v);
+            if (std::isfinite(v.re)) { in[b / 50] += v.re * v.re + v.im * v.im; }
+        }
+        if (params.Xk_prev.empty()) {
+            if (pending.size() < rate / 100 * 28) { continue; }
+            LogMMSE::logmmse_sample(pending, rate, &params, 12);
+        }
+        const ComplexArray r = LogMMSE::logmmse_all(pending, &params);
+        pending.erase(pending.begin(), pending.begin() + r.size());
+        for (const dsp::complex_t& v : r) { out[b / 50] += 16.0 * (v.re * v.re + v.im * v.im); }
+    }
+    for (int s = 0; s < seconds; s++) { result.push_back(10 * std::log10(out[s] / in[s])); }
+    return result;
+}
+
+void testBasebandSurvivesSilence() {
+    Noise noise;
+    const auto gain = basebandGain(6, [&](int i) {
+        const float a = (i < 2 * 48000) ? 0.0f : 0.01f;
+        return dsp::complex_t{ a * noise(), a * noise() };
+    });
+    expect(std::isfinite(gain[3]) && gain[5] < -3.0, "Baseband NR did not recover from digital silence");
+}
+
+// A noise step after a NaN: the estimate still has to follow.
+void testBasebandSurvivesNaN() {
+    Noise noise;
+    const auto gain = basebandGain(9, [&](int i) {
+        const float a = (i < 5 * 48000) ? 0.01f : 0.1f;
+        dsp::complex_t v{ a * noise(), a * noise() };
+        if (i == 4 * 48000 + 5) { v.re = std::numeric_limits<float>::quiet_NaN(); }
+        return v;
+    });
+    expect(gain[8] < -3.0, "Baseband NR lost its noise estimate after a NaN");
+}
+
+} // namespace
+
+int main() {
+    return test_support::run("noise_reduction_tests", [] {
+        testOmlsaReducesNoise();
+        testOmlsaRunsForHours();
+        testGainMatchesTheFormula();
+        testBasebandSurvivesSilence();
+        testBasebandSurvivesNaN();
+    });
+}

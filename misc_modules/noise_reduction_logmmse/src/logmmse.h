@@ -4,6 +4,7 @@
 #include "math.h"
 #include "bgnoise.h"
 #include <utils/flog.h>
+#include <cmath>
 #include <cstring>
 #include <atomic>
 #include <deque>
@@ -80,6 +81,10 @@ namespace dsp {
                         flog::info("ERROR noise.size() != nFFT: {} {}", (int)noise.size(), nFFT);
                         return;
                     }
+                    // The running sums would keep a non-finite value for good.
+                    float total = 0;
+                    volk_32f_accumulator_s32f(&total, noise.data(), nFFT);
+                    if (!std::isfinite(total)) { return; }
                     noise_history.emplace_back(std::move(noise));
                     noise.clear();
                     // deque guarantees back() stays valid through the
@@ -103,12 +108,12 @@ namespace dsp {
                     const float* __restrict l = latest.data();
                     const float* __restrict sum = sums.data();
                     float* __restrict dst = diff.data();
-                    float* __restrict total = devs.data();
+                    float* __restrict devSum = devs.data();
                     NR_VECTORIZE
                     for (int z = 0; z < nFFT; z++) {
                         const float d = l[z] - sum[z] * scale;
                         dst[z] = d * d;
-                        total[z] += dst[z];
+                        devSum[z] += dst[z];
                     }
                     dev_history.emplace_back(std::move(diff));
                 }
