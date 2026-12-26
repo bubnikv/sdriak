@@ -10,6 +10,45 @@ identifiers. Legacy `sdrpp` identifiers are retained only where required for ABI
 configuration, Android package, plugin, or upstream compatibility. Do not rename
 those compatibility identifiers without an explicit migration plan.
 
+## Code conventions
+
+* **Members:** private and protected data members take an `m_` prefix
+  (`m_charSpace`), never a trailing `_`. Keep classes as private as possible
+  and give outside readers `const` getters. Constants private to one class are
+  `static constexpr` members with descriptive names (`kMinGapDits`).
+  Single-line method bodies stay inside the class declaration. A struct plus
+  free functions that take it as the first argument becomes a class.
+* **Formatting:** 4-space indentation, `//` comments, no trailing whitespace.
+  The file header (attribution and licence) keeps the `/* … */` form of the
+  file it came from.
+* **Threads:** prefer non-blocking hand-over: atomics or short mutex-guarded
+  reads for shared values, posts to the UI dispatcher for state changes. Don't
+  make one thread wait for another when a non-blocking design works. The rules
+  are in [doc/design/threading.md](doc/design/threading.md).
+* **Line endings:** many files ported from other forks have a CRLF licence
+  header and LF bodies. Keep each file's existing line endings; editors and
+  scripts that normalise them turn the whole header into diff noise. Compare
+  the carriage-return count with `git show HEAD:<path>` before committing.
+* **Third-party plugins:** don't copy a plugin's own `CMakeLists.txt`. Write a
+  minimal one like the in-tree modules (`decoder_modules/m17_decoder/`):
+  `SRC`, `include(${SDRPP_MODULE_CMAKE})`, then only what the plugin needs.
+  Upstream plugins install to `lib/sdrpp/plugins`, where SDRIAK doesn't look,
+  so a verbatim copy builds and then silently never loads; hand-written
+  compiler flags also bypass `SDRPP_MODULE_COMPILER_FLAGS`.
+
+## Documentation conventions
+
+* **Current state only:** comments and design documents describe the code as
+  it is. No "used to", "previously", "FIXED", struck-through items or dated
+  change notes; git holds the history. State a constraint as a present-tense
+  rule ("must not X, because Y"). Upstream SDR++ appears only as a brief
+  comparison figure; the list of upstream defects fixed here is
+  [doc/upstream-bugs-fixed.md](doc/upstream-bugs-fixed.md).
+* **Measurements:** every number in a table carries its unit (`0.41 ms/s`,
+  `13.4 kB/s`), and a table says what was measured, what calculated and what
+  assumed.
+* Layout and naming of `doc/`: [doc/README.md](doc/README.md).
+
 ## Band Frequency Allocation 
 
 Please follow this guide to properly format the JSON files for custom radio band allocation identifiers.
