@@ -605,3 +605,46 @@ mark a Kiwi-compatible server: Web-888 shows both and is KiwiSDR firmware.
 * **Channel allocation** did not follow the `master` source. Opening W/F
   first is still correct, because it is what forces a waterfall channel.
   The refusal path stays untested.
+
+## 9. Server behaviour a client should know
+
+From the KiwiSDR source (Beagle_SDR_GPS `rx/`, read 2026-11-25) and from
+other open clients' handling of it (VibeSDR, AetherSDR, POTACAT, read
+2026-12-26). Not measured by us unless stated.
+
+* **The directory's SNR** (`snr` = `"all,HF"`, `SNR_calc` in
+  `rx/rx_util.cpp`):
+  * an internal client averages 32 frames of the 1 024-bin zoom-0
+    waterfall, hourly by default (the owner picks 0, 1, 4, 6 or 24 h);
+  * SNR = 95th percentile minus median of the averaged bins, in dB, over
+    0–30 MHz and over 1.8–30 MHz;
+  * bins the owner masked (−190 dB) are skipped;
+  * a week of hourly values, with 0–2, 2–10, 10–20 and 20–30 MHz splits, is
+    served at `/snr`.
+
+  It measures contrast, not sensitivity: strong MW broadcasters raise the
+  0–30 MHz value. The HF value is the better ranking key; it is 0 when the
+  owner set a transverter offset.
+* **Antenna check.** An HF SNR of 3 dB or less with at most two bins above
+  −100 dBm sets `ant_connected=0` in the directory entry.
+* **`wf_share=1`.** Every receive channel then has a waterfall, also those
+  with `rx_chan >= wf_chans`: the server's rule is
+  `rx_chan < (wf_share ? rx_chans : wf_chans)`, and the stock client gates
+  its audio-FFT fallback on `rx_chan >= wf_chans && !wf_share`. Our
+  waterfall client fails only when `wf_chans` is 0 and does not gate on
+  `rx_chan`.
+* **Identity.** An owner can require a name or callsign
+  (`SET ident_user=…`, admin option since v1.666) and cap its length; 16
+  characters is the smallest cap. Anonymous non-browser connections are a
+  common blacklist target. Our clients send `sdriak`.
+* **Masked ranges.** DX labels of type "masked" mark frequencies the owner
+  blanks; the waterfall shows them at −190 dB.
+* **Repeated failing connections** from one address have led to a 24-hour
+  lockout of that address (POTACAT issue #1339): automatic reconnects need
+  a back-off and must stop on a refusal (`too_busy`, `badp`, `ip_limit`,
+  apps not allowed).
+* **Proxied receivers** (`*.proxy.kiwisdr.com`, `*.proxy2.kiwisdr.com`,
+  about 47 % of the public list) are listed without a port and answer only
+  on 8073. Since 2026-11-23 the proxy bans, for 24 hours, the address of any
+  app not on its exempt list, and each new attempt renews the ban. SDRIAK
+  refuses these hosts.
