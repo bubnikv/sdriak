@@ -1,6 +1,6 @@
 #pragma once
 // Public receiver directories and the one service that fetches and caches
-// them for every browser view. Plan: doc/todo/remote-receiver-browser.md.
+// them for every browser view.
 
 #include "remote_entry.h"
 

@@ -113,8 +113,7 @@ live sessions (§5).
     our IQ sources cannot use. They would need an audio-input mode, or a
     "needs OpenWebRX+ 1.2.129" refusal.
 * **Directory.** The `/map` JSON gives URL, type, version and position,
-  enough for the remote-receiver browser
-  ([todo/remote-receiver-browser.md](../todo/remote-receiver-browser.md)).
+  enough for the remote-receiver browser.
   It also covers KiwiSDRs not in the KiwiSDR list.
 
 ## 5. Measurements (2026-11-25)
@@ -127,7 +126,6 @@ live sessions (§5).
   * `mod=iq` with the mode's default passband;
   * then ±24 kHz cuts;
   * then `offset_freq` +10 kHz, 0, −10 kHz and 0, 4 s apart.
-* Probes: `scripts/probes/openwebrx/`.
 
 **Receivers.**
 * **websdr.frogden.org:** Cloudflare answered the websocket upgrade with

@@ -14,8 +14,8 @@
 #
 # Non-ASCII macOS device names therefore reach us in an unspecified encoding.
 # Anything that stores the name as UTF-8 — our ConfigManager writes device
-# names into config.json — either mangles it or fails to serialize it. See
-# doc/research/forks/aurimasniekis.md for the full analysis.
+# names into config.json — either mangles it or fails to serialize it. The fix
+# follows the aurimasniekis/SDRPlusPlus fork.
 #
 # No effect on non-Apple builds: the patched code is inside __MACOSX_CORE__.
 #

@@ -3,7 +3,7 @@
 ## Receiver list and map
 
 KiwiSDR receivers are picked in the core remote-receiver browser
-(`core/src/gui/remote/`, plan `doc/todo/remote-receiver-browser.md`), which
+(`core/src/gui/remote/`), which
 lists every networked source's receivers. The menu's **Browse...** opens it
 filtered to KiwiSDR; `websdr_view` holds a view of its own with "Add".
 

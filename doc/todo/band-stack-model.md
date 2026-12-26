@@ -655,7 +655,7 @@ stable, as the Brown AF-chain commands already do) and handle it by setting
   research note calls this the one genuinely novel UI idea in the survey.
 - **A second VFO's display state** later, keyed `(bucket, vfoName)`, without
   touching the register model.
-- **`doc/todo/eibi-schedules-module.md`**: a schedule browser wants exactly
+- **An EiBi schedule browser** (planned) wants exactly
   `bucketOf()` and `registersInSpan()`.
 
 ---

@@ -48,7 +48,7 @@ The design they refer to is [network-spectrum.md](../design/network-spectrum.md)
 - **Android.** USB tuning during resume still runs on the owner thread.
   Evaluate one shared notification for USB refresh, with discovery on a
   worker.
-- **Receiver browser model.** See [remote-receiver-browser.md](remote-receiver-browser.md).
+- **Receiver browser model.** Its plan is kept outside the public repository.
 - **Not built.** Falcon9 and the weather-satellite decoder fail to build at
   the removed `dsp/pll.h` include. Falcon9 writes its camera stream to ffplay
   and `output.ts` on the DSP thread; the HRPT module does not release its

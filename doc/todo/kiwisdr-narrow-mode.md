@@ -2,7 +2,7 @@
 
 Date: 2026-12-22. Status: current. Built: the converter, the client's `TUNE_NARROW`, the module's "Stream" choice
 (IQ / Narrow) and the gain range-keeper (`KiwiNarrowGain`, step location in `KiwiSDRClient::handleNarrow`); open:
-Auto, ADPCM, the CW decoding comparison. Part of [network-sources.md](network-sources.md),
+Auto, ADPCM, the CW decoding comparison. Part of the network-sources plan,
 KiwiSDR item 1.
 
 ## Why

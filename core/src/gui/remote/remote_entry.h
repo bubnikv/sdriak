@@ -1,7 +1,7 @@
 #pragma once
 // One receiver of any networked source, as the remote-receiver browser
 // lists it. Directory providers produce these; source modules consume them
-// through their RemoteHandler. Plan: doc/todo/remote-receiver-browser.md.
+// through their RemoteHandler.
 
 #include <cstdint>
 #include <optional>

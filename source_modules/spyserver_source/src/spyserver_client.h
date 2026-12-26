@@ -18,7 +18,7 @@ namespace spyserver {
     // Protocol facts behind the FFT, PING and CLIENT_SYNC handling were
     // measured on public servers: doc/research/spyserver-streams.md. The
     // session order and the IQ meter follow jp's spyserver_vfo_source
-    // (SDRPlusPlus-jp); see doc/research/forks/jp.md section 4.
+    // (https://github.com/jprincl/SDRPlusPlus-jp).
     class SpyServerClientClass {
     public:
         using Clock = std::chrono::steady_clock;

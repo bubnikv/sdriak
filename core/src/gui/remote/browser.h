@@ -1,7 +1,7 @@
 #pragma once
 // The remote-receiver browser: map and list of every networked receiver
 // the directories and the recent list know, with filters, Test and
-// Connect. Plan: doc/todo/remote-receiver-browser.md.
+// Connect.
 
 #include "geomap.h"
 #include "registry.h"

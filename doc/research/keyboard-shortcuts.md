@@ -175,7 +175,7 @@ The earlier draft's headline recommendation — move start/stop to `Space`
 "as in gqrx" — rests on a binding gqrx does not have, and would collide with the
 two applications that do use `Space`, both of which reserve it for transmit or
 for entry. `Space` should stay free here too: this fork tracks a TX-capable
-upstream (see `research/forks/brown.md`), and PTT is what `Space` will be wanted
+upstream (SDR++ Brown), and PTT is what `Space` will be wanted
 for.
 
 ## 4. Two routing architectures

@@ -21,8 +21,7 @@ When the work lands, either delete the plan (git remembers it) or promote the
 part that still describes the architecture into `design/`.
 
 Research goes in `research/` even when it drives a decision here; the decision
-itself belongs in `design/` or `todo/`. Fork surveys live in
-`research/forks/`, indexed by its `README.md`.
+itself belongs in `design/` or `todo/`.
 
 ## Conventions
 
@@ -68,21 +67,14 @@ is.
 - [ubersdr.md](research/ubersdr.md) — UberSDR directory and native API
 - [openwebrx.md](research/openwebrx.md) — OpenWebRX/OpenWebRX+ protocol and the `iq` mode
 - IQ, audio and waterfall codecs: measured in the separate [iq_waterfall_compression](https://github.com/bubnikv/iq_waterfall_compression) repository; its `docs/recommendations.md` sets the stream-quality defaults
-- [phantomsdr-family.md](research/phantomsdr-family.md), [sdrconnect.md](research/sdrconnect.md) — other web receivers
-- [forks/](research/forks/README.md) — fork landscape and per-fork merge reviews
 
 **Todo**
 - [threading-review.md](todo/threading-review.md) — open threading and receiver-lifecycle work, thread census (~22 → ~8), proposals
-- [network-sources.md](todo/network-sources.md) — integration work per network source; stream-quality defaults from iq_waterfall_compression
 - [kiwisdr-narrow-mode.md](todo/kiwisdr-narrow-mode.md) — KiwiSDR mono SSB as a 4.8 kHz IQ window (design)
-- [remote-receiver-browser.md](todo/remote-receiver-browser.md) — the receiver browser: directories, design, open steps and UI findings
 - [openwebrx-bookmarks.md](todo/openwebrx-bookmarks.md) — the receiver's bookmarks on the waterfall
 - [band-stack-model.md](todo/band-stack-model.md) — band stack open findings and the proposed bucket-keyed model
 - [ui-control-and-presentation.md](todo/ui-control-and-presentation.md) — proposed control and presentation architecture
 - [iq-file-formats.md](todo/iq-file-formats.md) — IQ formats: SigMF, raw import/export still to build
-- [android-ui.md](todo/android-ui.md) — Android look-and-feel backlog
-- [eibi-schedules-module.md](todo/eibi-schedules-module.md) — EiBi station schedules overlay module
-- [localization.md](todo/localization.md) — UI translation
 - [mirisdr-agc.md](todo/mirisdr-agc.md) — MiriSDR AGC (deferred)
 - [smgui-typed-controls.md](todo/smgui-typed-controls.md) — further SmGui typed controls
 - [cleanup.md](todo/cleanup.md) — mechanical improvements and small leftover defects

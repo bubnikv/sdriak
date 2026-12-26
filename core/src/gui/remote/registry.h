@@ -1,7 +1,6 @@
 #pragma once
 // What each networked source module registers with the remote-receiver
 // browser: a prober and a connect handler. Core never depends on a module.
-// Plan: doc/todo/remote-receiver-browser.md.
 
 #include "remote_entry.h"
 
