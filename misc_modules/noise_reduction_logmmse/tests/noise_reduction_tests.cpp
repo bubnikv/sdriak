@@ -173,6 +173,35 @@ void testBasebandSurvivesSilence() {
     expect(std::isfinite(gain[3]) && gain[5] < -3.0, "Baseband NR did not recover from digital silence");
 }
 
+void testCalibrationSkipsInvalidFrames() {
+    using dsp::arrays::ComplexArray;
+    using dsp::logmmse::LogMMSE;
+    constexpr int rate = 48000;
+    constexpr int frame = rate / 50;
+    Noise noise;
+    ComplexArray input(3 * frame);
+    for (auto& sample : input) { sample = { 0.01f * noise(), 0.01f * noise() }; }
+    input[frame + 5].re = std::numeric_limits<float>::quiet_NaN();
+    input[2 * frame + 5].im = std::numeric_limits<float>::infinity();
+
+    LogMMSE::SavedParamsC reference, params;
+    LogMMSE::logmmse_sample(input, rate, &reference, 1);
+    LogMMSE::logmmse_sample(input, rate, &params, 3);
+    expect(params.noise_history.size() == 1, "Calibration kept an invalid frame in its noise history");
+    const auto samePower = [](float actual, float expected) {
+        return std::isfinite(actual) && std::fabs(actual - expected) <= 1e-5f * expected;
+    };
+    expect(std::equal(params.noise_mu2.begin(), params.noise_mu2.end(),
+                      reference.noise_mu2.begin(), reference.noise_mu2.end(), samePower),
+           "Invalid calibration frames changed the noise estimate");
+
+    input[5].re = std::numeric_limits<float>::quiet_NaN();
+    LogMMSE::logmmse_sample(input, rate, &params, 3);
+    expect(params.noise_history.empty(), "Calibration kept an invalid noise history");
+    expect(std::all_of(params.noise_mu2.begin(), params.noise_mu2.end(), [](float power) { return power == 0.0f; }),
+           "Calibration without any valid frame did not start with zero noise power");
+}
+
 // A noise step after a NaN: the estimate still has to follow.
 void testBasebandSurvivesNaN() {
     Noise noise;
@@ -193,6 +222,7 @@ int main() {
         testOmlsaRunsForHours();
         testGainMatchesTheFormula();
         testBasebandSurvivesSilence();
+        testCalibrationSkipsInvalidFrames();
         testBasebandSurvivesNaN();
     });
 }

@@ -4,6 +4,7 @@
 #include "math.h"
 #include "bgnoise.h"
 #include <utils/flog.h>
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <atomic>
@@ -20,7 +21,15 @@ namespace dsp {
         using namespace ::dsp::math;
 
         struct LogMMSE {
+        private:
+            static bool hasFiniteMagnitudes(const FloatArray& noise) {
+                // Magnitudes are nonnegative, so any non-finite bin invalidates the sum.
+                float total = 0.0f;
+                volk_32f_accumulator_s32f(&total, noise.data(), noise.size());
+                return std::isfinite(total);
+            }
 
+        public:
             struct SavedParamsC {
                 int noise_history_len() {
                     if (nFFT < 1000) {
@@ -71,20 +80,13 @@ namespace dsp {
                 FloatArray dev_square;
                 FloatArray noise_next;
 
-                // Adopts the buffer of the frame. Once the history is full,
+                // Adopts the buffer of a finite frame. Once the history is full,
                 // `noise` gets the buffer that dropped out, for the next frame.
                 void add_noise_history(FloatArray& noise) {
-                    if (hold) {
-                        return;
-                    }
                     if (noise.size() != nFFT) {
                         flog::info("ERROR noise.size() != nFFT: {} {}", (int)noise.size(), nFFT);
                         return;
                     }
-                    // The running sums would keep a non-finite value for good.
-                    float total = 0;
-                    volk_32f_accumulator_s32f(&total, noise.data(), nFFT);
-                    if (!std::isfinite(total)) { return; }
                     noise_history.emplace_back(std::move(noise));
                     noise.clear();
                     // deque guarantees back() stays valid through the
@@ -173,16 +175,20 @@ namespace dsp {
 
                 flog::debug("logmmse: sampling noise, srate={}, Slen={}, nFFT={}", Srate, params->Slen, params->nFFT);
                 auto noise_mean = npzeros(params->nFFT);
+                int validFrames = 0;
                 for (int j = 0; j < params->Slen * noise_frames; j += params->Slen) {
                     params->fft->forward(x.data() + j);
                     FloatArray noise(params->nFFT);
                     volk_32fc_magnitude_32f(noise.data(), (const lv_32fc_t*)params->fft->spectrum(), params->nFFT);
+                    if (!hasFiniteMagnitudes(noise)) { continue; }
                     noise_mean = addeach(noise_mean, noise);
-                    params->add_noise_history(noise);
+                    ++validFrames;
+                    if (!params->hold) { params->add_noise_history(noise); }
                 }
                 params->noise_mu2.resize(params->nFFT);
                 volk_32f_x2_interleave_32fc((lv_32fc_t*)params->noise_mu2.data(), noise_mean.data(), noise_mean.data() + params->Slen, params->Slen);
-                params->noise_mu2 = div(params->noise_mu2, noise_frames);
+                // With no valid calibration frames, start with zero noise power.
+                params->noise_mu2 = div(params->noise_mu2, std::max(validFrames, 1));
                 params->noise_mu2 = npmavg(params->noise_mu2, 120);
                 params->noise_mu2 = muleach(params->noise_mu2, params->noise_mu2);
                 params->Xk_prev = npzeros(params->nFFT);
@@ -248,7 +254,9 @@ namespace dsp {
                         }
                     }
                     params->have_prev = !zeros;
-                    params->add_noise_history(params->sig);
+                    if (!params->hold && hasFiniteMagnitudes(params->sig)) {
+                        params->add_noise_history(params->sig);
+                    }
                     fft.inverse();
 
                     // Overlap-add
