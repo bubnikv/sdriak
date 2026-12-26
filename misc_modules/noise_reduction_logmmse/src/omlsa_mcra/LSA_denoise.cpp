@@ -10,7 +10,7 @@ static short toSample(float v)
 	return (short)std::lrintf(std::clamp(v, -32768.0f, 32767.0f));
 }
 
-short LSA_denoise::Initialize(short wlen)
+void LSA_denoise::Initialize(short wlen)
 {
 	m_hop = wlen / 3;
 	m_frame = m_hop * 2;
@@ -25,7 +25,7 @@ short LSA_denoise::Initialize(short wlen)
 	m_freq.allocate(m_frame);
 	m_forward.planDFT1D(m_frame, m_time, m_freq, FFTW_FORWARD);
 	m_inverse.planDFT1D(m_frame, m_freq, m_time, FFTW_BACKWARD);
-	return Gc.Initialize(m_frame);
+	Gc.Initialize(m_frame);
 }
 
 short LSA_denoise::Denoise_process(const short* data_in, short* data_out, int blockInd)

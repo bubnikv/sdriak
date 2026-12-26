@@ -9,9 +9,7 @@ public:
 	// returns a status value; if negative an error occurred and the caller should skip denoising and return to its main loop
 	short Data_procese(short* pInBuffer, short* pOutBuffer,int read_length, int& out_length);
 
-    short m_derr_code;  // error code return value
-	// error code ranges: -17..-18 LSA_denoise,
-	// -19..-49 G_calculate, -50..-58 Datablock_Read
+	short m_derr_code = 0;  // -17..-18 LSA_denoise, -50..-51 Datablock_Read
 	int m_maxdata;
 	short m_inc, m_wlen, m_inc_move;
 	int m_blockInd;  // running frame index; a short would wrap within minutes
@@ -24,7 +22,7 @@ public:
 	std::unique_ptr<short[]> m_DoubDataBuffer;
 	std::unique_ptr<short[]> m_data_out;
 	LSA_denoise LSA;
-	short Initial(int MaxDataLen);
+	void Initial(int MaxDataLen);  // throws when it cannot allocate
 
 };
 

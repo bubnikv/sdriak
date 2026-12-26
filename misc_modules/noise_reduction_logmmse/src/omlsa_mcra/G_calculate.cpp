@@ -9,14 +9,10 @@
 #include<algorithm>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 
 using namespace std;
 
-G_calculate::G_calculate()
-{
-}
-short G_calculate::Initialize(int wlen) {
+void G_calculate::Initialize(int wlen) {
 	m_lwlen = wlen ;
 	m_linc = m_lwlen >> 1;
 	m_linc_move = log(m_linc) / log(2);
@@ -33,96 +29,12 @@ short G_calculate::Initialize(int wlen) {
 	m_cosen_max_min = log(8) *m_num_mag_pow;
 	m_w_global = 8; m_wt_global = 17;
 
-	m_abs_Y = new int[m_lwlen];
-	if (!m_abs_Y) {
-		return -21;
-	}
-	m_init_S = new int[m_lwlen];
-	if (!m_init_S) {
-		return -23;
-	}
-	m_Gh1 = new int[m_lwlen];
-	if (!m_Gh1) {
-		return -24;
-	}
-	m_q = new int[m_lwlen];
-	if (!m_q) {
-		return -25;
-	}
-	m_pp = new int[m_lwlen];
-	if (!m_pp) {
-		return -26;
-	}
-	m_G = new int[m_lwlen];
-	if (!m_G) {
-		return -27;
-	}
-
-	m_cosen_local = new int[m_lwlen];
-	if (!m_cosen_local) {
-		return -31;
-	}
-	m_cosen_global = new int[m_lwlen];
-	if (!m_cosen_local) {
-		return -32;
-	}
-	m_plocal = new int[m_lwlen];
-	if (!m_cosen_local) {
-		return -33;
-	}
-	m_pglobal = new int[m_lwlen];
-	if (!m_cosen_local) {
-		return -34;
-	}
-	m_h_global = new short[m_wt_global];
-	if (!m_cosen_local) {
-		return -35;
-	}
-	m_old_cosen = new int[m_lwlen];
-	if (!m_cosen_local) {
-		return -36;
-	}
-	m_cosen = new int[m_lwlen];
-	if (!m_cosen_local) {
-		return -37;
-	}
-	m_lamda_d = new int[N_wlen1];
-	if (!m_lamda_d) {
-		return -38;
-	}
-	m_integra = new int[m_lwlen];
-	if (!m_integra) {
-		return -39;
-	}
-	m_init_S_min = new int[m_lwlen];
-	if (!m_init_S_min) {
-		return -40;
-	}
-	m_init_S_tmp = new int[m_lwlen];
-	if (!m_init_S_tmp) {
-		return -41;
-	}
-	m_init_p1 = new int[m_lwlen];
-	if (!m_init_p1) {
-		return -42;
-	}
-	m_post_SNR = new int[m_lwlen];
-	if (!m_post_SNR) {
-		return -45;
-	}
-	m_pr_SNR = new int[m_lwlen];
-	if (!m_pr_SNR) {
-		return -46;
-	}
-	m_E_pr_SNR = new int[m_lwlen];
-	if (!m_E_pr_SNR) {
-		return -47;
-	}
-	m_v = new int[m_lwlen];
-	if (!m_v) {
-		return -48;
-	}
-	
+	for (std::vector<int>* values : { &m_abs_Y, &m_init_S, &m_init_S_min, &m_init_S_tmp, &m_init_p1,
+	                                  &m_post_SNR, &m_pr_SNR, &m_E_pr_SNR, &m_v, &m_integra, &m_Gh1, &m_G, &m_q, &m_pp,
+	                                  &m_cosen, &m_old_cosen, &m_cosen_local, &m_cosen_global, &m_plocal, &m_pglobal })
+		values->assign(m_lwlen, 0);
+	m_lamda_d.assign(N_wlen1, 0);
+	m_h_global.resize(m_wt_global);
 	m_smooth.resize(m_linc + 1);
 
 	for (int i = 1; i < (m_wt_global + 1); ++i)  //2^28=268435456 
@@ -131,10 +43,6 @@ short G_calculate::Initialize(int wlen) {
 	for (int i = 0; i < m_lwlen; i++) 
 		m_pr_SNR[i] = 0.98*m_num_mag_pow;
 
-	memset(m_old_cosen, 0, sizeof(int)*m_lwlen);
-	memset(m_cosen, 0, sizeof(int)*m_lwlen);
-
-	return 0;
 }
 
 void G_calculate::NoiseEstimation(int blockInd)
@@ -154,7 +62,7 @@ void G_calculate::NoiseEstimation(int blockInd)
 				m_init_S_tmp[i] = m_init_S[i];
 				m_lamda_d[i] = m_init_S[i];
 			}
-			memset(m_init_p1, 0, sizeof(int)*(m_linc + 1));
+			std::fill(m_init_p1.begin(), m_init_p1.end(), 0);
 		}
 	}
 
@@ -202,7 +110,7 @@ void G_calculate::SpeechAbsenceEstm()
 
 	const int n = m_linc + 1;
 	const int half = m_w_global;
-	const int* __restrict cosen = m_cosen;
+	const int* __restrict cosen = m_cosen.data();
 
 	// Local average over three bins
 	m_cosen_local[0] = cosen[0];
@@ -271,17 +179,17 @@ void G_calculate::G_calculate_process(float* __restrict re, float* __restrict im
 	constexpr double kFromQ14 = 1.0 / kOne;
 	const int n = m_linc + 1;
 	const int snrMin = m_snpramin;
-	const int* __restrict noise = m_lamda_d;
-	const int* __restrict q = m_q;
-	int* __restrict mag = m_abs_Y;
-	int* __restrict post = m_post_SNR;
-	int* __restrict prev = m_pr_SNR;
-	int* __restrict prior = m_E_pr_SNR;
-	int* __restrict v = m_v;
-	int* __restrict integral = m_integra;
-	int* __restrict gh1 = m_Gh1;
-	int* __restrict pp = m_pp;
-	int* __restrict gain = m_G;
+	const int* __restrict noise = m_lamda_d.data();
+	const int* __restrict q = m_q.data();
+	int* __restrict mag = m_abs_Y.data();
+	int* __restrict post = m_post_SNR.data();
+	int* __restrict prev = m_pr_SNR.data();
+	int* __restrict prior = m_E_pr_SNR.data();
+	int* __restrict v = m_v.data();
+	int* __restrict integral = m_integra.data();
+	int* __restrict gh1 = m_Gh1.data();
+	int* __restrict pp = m_pp.data();
+	int* __restrict gain = m_G.data();
 
 	for (int i = 0; i < n; i++) mag[i] = (int)sqrtf(re[i] * re[i] + im[i] * im[i]);
 	NoiseEstimation(blockInd);
@@ -336,32 +244,4 @@ void G_calculate::G_calculate_process(float* __restrict re, float* __restrict im
 		re[i] *= g;
 		im[i] *= g;
 	}
-}
-
-G_calculate::~G_calculate()
-{
-	delete[] m_abs_Y;
-	delete[] m_init_S;
-	delete[] m_init_S_min;
-	delete[] m_init_S_tmp;
-	delete[] m_init_p1;
-	delete[] m_post_SNR;
-	delete[] m_pr_SNR;
-	delete[] m_E_pr_SNR;
-	delete[] m_v;
-	delete[] m_integra;
-	delete[] m_Gh1;
-	delete[] m_q;
-	delete[] m_pp;
-
-	delete[] m_G;
-
-	delete[] m_cosen_local;
-	delete[] m_cosen_global;
-	delete[] m_plocal;
-	delete[] m_pglobal;
-	delete[] m_h_global;
-	delete[] m_cosen;
-	delete[] m_old_cosen;
-	delete[] m_lamda_d;
 }

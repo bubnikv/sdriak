@@ -9,7 +9,7 @@ class LSA_denoise
 public:
 	// wlen: samples in both frames together, 3/2 of one frame. Throws when it
 	// cannot allocate.
-	short Initialize(short wlen);
+	void Initialize(short wlen);
 	short Denoise_process(const short* data_in, short* data_out, int blockInd);
 
 private:

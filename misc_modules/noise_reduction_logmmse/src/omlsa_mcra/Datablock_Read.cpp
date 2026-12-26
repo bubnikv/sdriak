@@ -6,10 +6,10 @@ using namespace std;
 Datablock_Read::Datablock_Read(int sample_rate,int MaxDataLen)
 {
 	m_sample_rate = sample_rate;
-	m_derr_code=Initial(MaxDataLen);
+	Initial(MaxDataLen);
 }
 
-short Datablock_Read::Initial(int MaxDataLen) {
+void Datablock_Read::Initial(int MaxDataLen) {
 	m_maxdata = MaxDataLen;
 	if (m_sample_rate < 23000)	// sample rate below 23 kHz
 	{
@@ -35,9 +35,7 @@ short Datablock_Read::Initial(int MaxDataLen) {
 	memset(m_DoubDataBuffer.get(), 0, (MaxDataLen + m_wlen) * sizeof(short));
 	m_data_rest_length = 0;
 	m_blockInd = 0;
-	short m_ierr_code = LSA.Initialize(m_wlen15); //15--49
-	if (m_ierr_code < 0)return m_ierr_code;
-	return 0;
+	LSA.Initialize(m_wlen15);
 }
 
 // IN-PLACE: safe (pInBuffer == pOutBuffer).
