@@ -54,6 +54,8 @@ namespace backend {
     std::atomic<bool> backInvokedPending{false};  // Back via OnBackInvokedCallback (set on UI thread via JNI)
     std::atomic<int> usbHotplugGeneration{0};
     std::atomic<int> audioRoutingGeneration{0};
+    // Published by MainActivity. NativeActivity can retain its original AssetManager.
+    static std::atomic<int> displayDensityDpi{0};
     // Set while waitForWindow() pumps the looper. Whoever waits also creates the
     // EGL and ImGui contexts, so APP_CMD_INIT_WINDOW must not.
     static bool waitingForWindow = false;
@@ -1032,8 +1034,7 @@ namespace backend {
     }
 
     float getContentScale() {
-        if (!app || !app->config) return 3.0f;
-        int32_t density = AConfiguration_getDensity(app->config);
+        const int density = displayDensityDpi.load(std::memory_order_relaxed);
         if (density <= 0 || density == ACONFIGURATION_DENSITY_ANY || density == ACONFIGURATION_DENSITY_NONE)
             return 3.0f;
         return density / 160.0f;
@@ -1391,6 +1392,10 @@ extern "C" {
         JNIEnv* env, jobject thiz, jboolean dimmed) {
         backend::sleepScreenDimmed = (bool)dimmed;
     }
+}
+
+extern "C" JNIEXPORT void JNICALL Java_org_ok1iak_sdriak_MainActivity_nativeSetDensityDpi(JNIEnv*, jobject, jint densityDpi) {
+    backend::displayDensityDpi.store(densityDpi, std::memory_order_relaxed);
 }
 
 // JNI native method: MainActivity.nativeOnBackInvoked()

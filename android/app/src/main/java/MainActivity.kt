@@ -479,15 +479,20 @@ class MainActivity : NativeActivity() {
         }
     }
 
+    private external fun nativeSetDensityDpi(densityDpi: Int)
+
     // The manifest keeps the activity, and with it the USB connection, across
     // these changes. Folding a device can turn a tablet screen into a phone one.
     override fun onConfigurationChanged(newConfig: Configuration) {
+        nativeSetDensityDpi(newConfig.densityDpi)
         super.onConfigurationChanged(newConfig)  // tells the native code
         applyOrientationLock(newConfig)
     }
 
     public override fun onCreate(savedInstanceState: Bundle?) {
-        applyOrientationLock(resources.configuration)
+        val config = resources.configuration
+        nativeSetDensityDpi(config.densityDpi)
+        applyOrientationLock(config)
 
         // Initialize sleep timer
         sleepTimer = SleepTimerManager(this);
