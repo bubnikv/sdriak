@@ -469,12 +469,25 @@ class MainActivity : NativeActivity() {
         decorView.setSystemUiVisibility(uiOptions);
     }
 
-    public override fun onCreate(savedInstanceState: Bundle?) {
-        // Force landscape orientation on phone-sized devices (smaller than large/tablet)
-        val screenLayout = resources.configuration.screenLayout and Configuration.SCREENLAYOUT_SIZE_MASK
-        if (screenLayout < Configuration.SCREENLAYOUT_SIZE_LARGE) {
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    // Landscape only on phone-sized screens (smaller than large/tablet)
+    private fun applyOrientationLock(config: Configuration) {
+        val size = config.screenLayout and Configuration.SCREENLAYOUT_SIZE_MASK
+        requestedOrientation = if (size < Configuration.SCREENLAYOUT_SIZE_LARGE) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
+    }
+
+    // The manifest keeps the activity, and with it the USB connection, across
+    // these changes. Folding a device can turn a tablet screen into a phone one.
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)  // tells the native code
+        applyOrientationLock(newConfig)
+    }
+
+    public override fun onCreate(savedInstanceState: Bundle?) {
+        applyOrientationLock(resources.configuration)
 
         // Initialize sleep timer
         sleepTimer = SleepTimerManager(this);

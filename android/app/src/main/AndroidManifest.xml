@@ -12,7 +12,7 @@
             android:name="org.ok1iak.sdriak.MainActivity"
             android:icon="@mipmap/ic_launcher"
             android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
-            android:configChanges="orientation|keyboardHidden|screenSize"
+            android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density|uiMode|fontScale|keyboard|navigation"
             android:launchMode="singleTask"
             android:exported="true">
             <meta-data android:name="android.app.lib_name" android:value="sdriak_core" />

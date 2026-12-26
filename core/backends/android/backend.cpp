@@ -740,7 +740,7 @@ namespace backend {
     }
 
     // Processes events until the activity has a window. Fails when the activity
-    // is destroyed first, e.g. by a rotation or by leaving the app right away.
+    // is destroyed first, e.g. by leaving the app right away.
     static bool waitForWindow() {
         constexpr int kPollMs = 30;
         waitingForWindow = true;
