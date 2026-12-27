@@ -1,0 +1,3 @@
+# The FFTW tarball has LF line endings on every platform, and git apply needs
+# the patches to match, also in a checkout with core.autocrlf=true.
+/deps/+fftw3/*.patch text eol=lf
