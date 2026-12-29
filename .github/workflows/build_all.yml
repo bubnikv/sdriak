@@ -479,6 +479,16 @@ jobs:
               $PRERELEASE_FLAG \
               --repo ${{ github.repository }}
 
+    # Reports only: create_full_archive does not wait for it.
+    check_architecture:
+        runs-on: ubuntu-latest
+
+        steps:
+        - uses: actions/checkout@v5
+
+        - name: Check architecture rules
+          run: python3 scripts/check_architecture.py
+
     check_spelling:
         runs-on: ubuntu-latest
 

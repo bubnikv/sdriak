@@ -1,0 +1,29 @@
+#!/bin/sh
+# Runs scripts/check.py before a push. Enable once per clone:
+#     git config core.hooksPath scripts/git-hooks
+# It checks the working tree, uncommitted changes included, not the pushed
+# commits. Skip it for one push with: git push --no-verify
+
+# stdin: <local ref> <local sha> <remote ref> <remote sha>; the local sha is
+# all zeros when a remote branch is deleted.
+pushes=0
+while read -r _ local_sha _ _; do
+    case "$local_sha" in
+        *[!0]*) pushes=1 ;;
+    esac
+done
+[ "$pushes" = 1 ] || exit 0
+
+# Git points these at the repository; git commands run by the build must not
+# inherit them.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
+
+# "python" first: on Windows "python3" can be the Microsoft Store stub.
+python=$(command -v python || command -v python3) || {
+    echo "pre-push: Python 3 not found" >&2
+    exit 1
+}
+if ! "$python" scripts/check.py; then
+    echo "pre-push: check failed, nothing was pushed (git push --no-verify skips the check)" >&2
+    exit 1
+fi

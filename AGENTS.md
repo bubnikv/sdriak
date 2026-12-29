@@ -7,6 +7,11 @@ fork of SDR++. Start here.
   project in [deps/](deps/CMakeLists.txt). Windows: [doc/build-windows.md](doc/build-windows.md);
   Linux AppImage: [doc/appimage.md](doc/appimage.md); every platform: the
   [CI workflows](.github/workflows).
+* **Before you say a change is done:** run `python scripts/check.py`
+  (architecture rules, build, tests) and report its result. It must pass. Never
+  raise a count in `scripts/architecture_baseline.json` to get there without
+  asking; lower it with `scripts/check_architecture.py --update`. A bug fix
+  comes with a test that fails without it.
 * **Code and documentation conventions:** [contributing.md](contributing.md).
 * **Documentation layout and index:** [doc/README.md](doc/README.md) — design
   in `doc/design/`, outside research in `doc/research/`, planned work in

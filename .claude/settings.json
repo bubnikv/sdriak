@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$(command -v python || command -v python3)\" \"$CLAUDE_PROJECT_DIR/scripts/claude_stop_hook.py\"",
+            "timeout": 60,
+            "statusMessage": "Checking architecture rules"
+          }
+        ]
+      }
+    ]
+  }
+}
