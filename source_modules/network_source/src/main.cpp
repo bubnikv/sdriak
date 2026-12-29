@@ -1,10 +1,11 @@
+#include "network_client.h"
 #include <cstdio>
 #include <algorithm>
-#include <utils/net.h>
 #include <utils/flog.h>
 #include <module.h>
 #include <gui/gui.h>
 #include <signal_path/signal_path.h>
+#include <signal_path/playback_request.h>
 #include <core.h>
 #include <gui/style.h>
 #include <config.h>
@@ -24,24 +25,11 @@ SDRPP_MOD_INFO{
 
 ConfigManager config;
 
+using network_source::SampleType;
+
 enum Protocol {
-    PROTOCOL_TCP_SERVER,
     PROTOCOL_TCP_CLIENT,
     PROTOCOL_UDP
-};
-
-enum SampleType {
-    SAMPLE_TYPE_INT8,
-    SAMPLE_TYPE_INT16,
-    SAMPLE_TYPE_INT32,
-    SAMPLE_TYPE_FLOAT32
-};
-
-const size_t SAMPLE_TYPE_SIZE[] {
-    2*sizeof(int8_t),
-    2*sizeof(int16_t),
-    2*sizeof(int32_t),
-    2*sizeof(float),
 };
 
 class NetworkSourceModule : public ModuleManager::Instance {
@@ -58,18 +46,18 @@ public:
         handler.startHandler = start;
         handler.stopHandler = stop;
         handler.tuneHandler = tune;
-        handler.stream = &stream;
+        handler.uiTickHandler = uiTick;
+        handler.stream = stream.get();
 
         // Define protocols
-        // protocols.define("TCP (Server)", PROTOCOL_TCP_SERVER);
         protocols.define("TCP (Client)", PROTOCOL_TCP_CLIENT);
         protocols.define("UDP", PROTOCOL_UDP);
 
         // Define sample types
-        sampleTypes.define("Int8", SAMPLE_TYPE_INT8);
-        sampleTypes.define("Int16", SAMPLE_TYPE_INT16);
-        sampleTypes.define("Int32", SAMPLE_TYPE_INT32);
-        sampleTypes.define("Float32", SAMPLE_TYPE_FLOAT32);
+        sampleTypes.define("Int8", SampleType::Int8);
+        sampleTypes.define("Int16", SampleType::Int16);
+        sampleTypes.define("Int32", SampleType::Int32);
+        sampleTypes.define("Float32", SampleType::Float32);
 
         // Load config
         {
@@ -90,7 +78,7 @@ public:
         sampTypeId = sampleTypes.valueId(sampType);
 
         handler.info.sourceInterface = SourceManager::SourceInterface::NetworkClient;
-        sigpath::sourceManager.registerSource("Network", &handler);
+        sigpath::sourceManager.registerSource("Network", &handler, serverTick);
     }
 
     ~NetworkSourceModule() {
@@ -121,69 +109,93 @@ private:
 
     static void menuDeselected(void* ctx) {
         NetworkSourceModule* _this = (NetworkSourceModule*)ctx;
+        _this->retireSession();
+        _this->clearPlaybackError();
         flog::info("NetworkSourceModule '{0}': Menu Deselect!", _this->name);
     }
 
     static void start(void* ctx) {
         NetworkSourceModule* _this = (NetworkSourceModule*)ctx;
-        if (_this->running) { return; }
-        
-        // Depends on protocol
+        if (_this->playback.requested()) { return; }
+        _this->clearPlaybackError();
+        _this->playback.request();
         try {
-            if (_this->proto == PROTOCOL_TCP_SERVER) {
-                // Create TCP listener
-                // TODO
-
-                // Start listen worker
-                // TODO
-            }
-            else if (_this->proto == PROTOCOL_TCP_CLIENT) {
-                // Connect to TCP server. Runs on the GUI thread (Play button),
-                // so bound DNS + TCP connect instead of freezing the UI for
-                // the OS-level connect timeout.
-                _this->sock = net::connect(_this->hostname, _this->port, 5000);
-            }
-            else if (_this->proto == PROTOCOL_UDP) {
-                // Open UDP socket
-                _this->sock = net::openudp("0.0.0.0", _this->port, _this->hostname, _this->port, true);
-            }
+            _this->session = network_source::openSession(
+                { _this->hostname, (uint16_t)_this->port, _this->proto == PROTOCOL_UDP, _this->sampType, (double)_this->samplerate },
+                _this->stream);
         }
         catch (const std::exception& e) {
-            flog::error("Could not start Network Source: {}", e.what());
-            return;
+            _this->playbackError = e.what(); // reported by the next tick
         }
-
-        // Start receive worker
-        _this->workerThread = std::thread(&NetworkSourceModule::worker, _this);
-
-        _this->running = true;
         flog::info("NetworkSourceModule '{0}': Start!", _this->name);
     }
 
     static void stop(void* ctx) {
         NetworkSourceModule* _this = (NetworkSourceModule*)ctx;
-        if (!_this->running) { return; }
-
-        // Stop listen worker
-        // TODO
-
-        // Close connection
-        if (_this->sock) { _this->sock->close(); }
-
-        // Stop worker thread
-        _this->stream.stopWriter();
-        if (_this->workerThread.joinable()) { _this->workerThread.join(); }
-        _this->stream.clearWriteStop();
-
-        _this->running = false;
+        if (!_this->playback.requested()) { return; }
+        _this->retireSession();
         flog::info("NetworkSourceModule '{0}': Stop!", _this->name);
+    }
+
+    void retireSession() {
+        client = nullptr;
+        playback.stop();
+        if (session) {
+            session.reset(); // Cancels before waking a blocked IQ writer.
+            stream->stopWriter();
+        }
+    }
+
+    void clearPlaybackError() {
+        if (!playbackError.empty()) { playback.clearFailure(); }
+        playbackError.clear();
+    }
+
+    bool failPlayback(std::string reason) {
+        retireSession();
+        playbackError = std::move(reason);
+        flog::error("Network source: {}", playbackError);
+        playback.reportFailure(playbackError);
+        return false;
+    }
+
+    // False when the requested playback has just failed.
+    bool serviceSession() {
+        if (!playback.requested()) { return true; }
+        if (!session) { return failPlayback(playbackError); }
+        if (const auto* error = session->error()) { return failPlayback(*error); }
+        if (!client) {
+            client = session->client();
+            if (!client) { return true; }
+            // Playing once connected: the sender may start much later, so
+            // there is no deadline for the first IQ.
+            playback.startedStreaming();
+            playback.receivedIq();
+        }
+        if (const auto* reason = client->failureReason()) { return failPlayback(reason); }
+        return true;
+    }
+
+    const char* status() const {
+        if (client && !client->receivedIq()) { return "Waiting for IQ..."; }
+        return playback.status();
+    }
+
+    static void uiTick(void* ctx) {
+        ((NetworkSourceModule*)ctx)->serviceSession();
+    }
+
+    static SourceManager::ServerUpdate serverTick(void* ctx) {
+        NetworkSourceModule* _this = (NetworkSourceModule*)ctx;
+        // The menu shows the status, so a change of it invalidates the menu.
+        const char* shown = _this->shownStatus;
+        if (!_this->serviceSession()) { return { _this->playbackError }; }
+        _this->shownStatus = _this->status();
+        return { {}, shown != _this->shownStatus };
     }
 
     static void tune(double freq, void* ctx) {
         NetworkSourceModule* _this = (NetworkSourceModule*)ctx;
-        if (_this->running) {
-            // Nothing for now
-        }
         _this->freq = freq;
         flog::info("NetworkSourceModule '{0}': Tune: {1}!", _this->name, freq);
     }
@@ -191,7 +203,8 @@ private:
     static void menuHandler(void* ctx) {
         NetworkSourceModule* _this = (NetworkSourceModule*)ctx;
 
-        if (_this->running) { SmGui::BeginDisabled(); }
+        const bool running = _this->playback.requested();
+        if (running) { SmGui::BeginDisabled(); }
 
         // Hostname and port field
         if (SmGui::InputText(("##network_source_host_" + _this->name).c_str(), _this->hostname, sizeof(_this->hostname))) {
@@ -227,7 +240,7 @@ private:
             // Prevent silly values from silly users
             _this->tempSamplerate = std::max<int>(_this->tempSamplerate, 1000);
         }
-        bool applyEn = (!_this->running && _this->tempSamplerate != _this->samplerate);
+        bool applyEn = (!running && _this->tempSamplerate != _this->samplerate);
         if (!applyEn) { SmGui::BeginDisabled(); }
         SmGui::FillWidth();
         if (SmGui::Button(("Apply##network_source_apply_" + _this->name).c_str())) {
@@ -241,82 +254,36 @@ private:
             SmGui::TextColored(ImVec4(1.0f, 1.0f, 0.0f, 1.0f), "Warning: Samplerate not applied yet");
         }
 
-        if (_this->running) { SmGui::EndDisabled(); }
-    }
+        if (running) { SmGui::EndDisabled(); }
 
-    void worker() {
-        // Compute sizes. The samplerate is a user-entered field clamped only
-        // from below, so sr/200 alone can exceed the stream: above 200 MS/s at
-        // the desktop constant, above ~52 MS/s on 32-bit Android. Bound the
-        // block to what the stream actually holds.
-        int blockSize = std::clamp(samplerate / 200, 1, stream.capacity());
-        int sampleSize = SAMPLE_TYPE_SIZE[sampType];
-
-        // Chose amount of bytes to attempt to read. Every read is at most one
-        // stream buffer's worth of samples, so a conversion never overruns it.
-        bool forceSize = (proto != PROTOCOL_UDP);
-        int frameSize = sampleSize * (forceSize ? blockSize : stream.capacity());
-
-        // Allocate receive buffer
-        uint8_t* buffer = dsp::buffer::alloc<uint8_t>(frameSize);
-
-        while (true) {
-            // Read samples from socket
-            int bytes = sock->recv(buffer, frameSize, forceSize);
-            if (bytes <= 0) { break; }
-
-            // Convert to CF32 (note: problem if partial sample)
-            int count = bytes / sampleSize;
-            switch (sampType) {
-            case SAMPLE_TYPE_INT8:
-                volk_8i_s32f_convert_32f((float*)stream.writeBuf, (int8_t*)buffer, 128.0f, count*2);
-                break;
-            case SAMPLE_TYPE_INT16:
-                volk_16i_s32f_convert_32f((float*)stream.writeBuf, (int16_t*)buffer, 32768.0f, count*2);
-                break;
-            case SAMPLE_TYPE_INT32:
-                volk_32i_s32f_convert_32f((float*)stream.writeBuf, (int32_t*)buffer, 2147483647.0f, count*2);
-                break;
-            case SAMPLE_TYPE_FLOAT32:
-                memcpy(stream.writeBuf, buffer, bytes);
-                break;
-            default:
-                break;
-            }
-
-            // Send out converted samples
-            if (!stream.swap(count)) { break; }
+        if (const char* status = _this->status()) { SmGui::Text(status); }
+        else if (!_this->playbackError.empty()) {
+            SmGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), _this->playbackError.c_str());
         }
-
-        // Free receive buffer
-        dsp::buffer::free(buffer);
     }
 
     std::string name;
     bool enabled = true;
-    dsp::stream<dsp::complex_t> stream;
+    std::shared_ptr<network_source::Client::Stream> stream = std::make_shared<network_source::Client::Stream>();
     SourceManager::SourceHandler handler;
-    bool running = false;
-    double freq;
-    
+    sources::PlaybackRequest playback;
+    std::string playbackError;
+    std::unique_ptr<network_source::Session> session;
+    network_source::Client* client = nullptr;
+    const char* shownStatus = nullptr;
+    double freq = 0.0;
+
     int samplerate = 1000000;
     int tempSamplerate = 1000000;
     Protocol proto = PROTOCOL_UDP;
     int protoId;
-    SampleType sampType = SAMPLE_TYPE_INT16;
+    SampleType sampType = SampleType::Int16;
     int sampTypeId;
     char hostname[1024] = "localhost";
     int port = 1234;
 
     OptionList<std::string, Protocol> protocols;
     OptionList<std::string, SampleType> sampleTypes;
-
-    std::thread workerThread;
-    std::thread listenWorkerThread;
-
-    std::mutex sockMtx;
-    std::shared_ptr<net::Socket> sock;
-    std::shared_ptr<net::Listener> listener;
 };
 
 MOD_EXPORT void _INIT_() {

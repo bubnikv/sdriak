@@ -52,7 +52,6 @@
         "source_modules/kcsdr_source": 1,
         "source_modules/kiwisdr_source": 1,
         "source_modules/limesdr_source": 1,
-        "source_modules/network_source": 1,
         "source_modules/perseus_source": 1,
         "source_modules/plutosdr_source": 1,
         "source_modules/rfnm_source": 1,

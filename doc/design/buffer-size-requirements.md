@@ -185,7 +185,8 @@ shown otherwise.
     turns a malformed size into an error.
 * **Network source** (built, not loaded on Android). The TCP/SCTP block,
   `samplerate / 200` from a user field clamped only from below, is clamped to
-  `[1, capacity()]`, and the UDP read is sized from `capacity()`.
+  `[1, capacity()]`. A UDP datagram of any size is published in pieces of at
+  most `capacity()` samples.
 * **Hermes** ignores packets shorter than the 1032-byte Metis USB packet.
 * **QMX server** checks the packet length without an `assert` that a bad
   server could use to abort a debug build.
