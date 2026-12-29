@@ -166,11 +166,22 @@ namespace hermes {
         uint8_t rbuf[2048];
         MetisUSBPacket* pkt = (MetisUSBPacket*)rbuf;
         int sampleCount = 0;
+        // Counts waits rather than time: the worker blocked in the stream or
+        // a suspended computer is not a silent device.
+        int silentPolls = 0;
 
         while (true) {
-            // Wait for a packet or exit if connection closed
-            int len = sock->recv(rbuf, 2048);
-            if (len <= 0) { break; }
+            int len = sock->recv(rbuf, 2048, false, HERMES_RX_POLL_MS);
+            if (len < 0 || !sock->isOpen()) {
+                // Also the way out after close(), when nobody reads the reason.
+                m_error = "The connection to the Hermes device failed";
+                break;
+            }
+            if (len == 0) {
+                if (++silentPolls < HERMES_RX_SILENT_POLLS) { continue; }
+                m_error = m_receivedIq ? "The Hermes device stopped sending IQ" : "The Hermes device did not answer";
+                break;
+            }
 
             // Ignore anything shorter than a full USB packet: its frames would
             // be decoded from whatever an earlier packet left in rbuf.
@@ -181,6 +192,8 @@ namespace hermes {
             if (htons(pkt->hdr.signature) != HERMES_METIS_SIGNATURE || pkt->hdr.type != METIS_PKT_USB) {
                 continue;
             }
+
+            silentPolls = 0;
 
             // Parse frames
             for (int frn = 0; frn < 2; frn++) {
@@ -201,7 +214,7 @@ namespace hermes {
                 // Frames accumulate in writeBuf until blockSize is reached;
                 // publish what is there first if this frame would not fit.
                 if (sampleCount > 0 && sampleCount + HERMES_SAMPLES_PER_FRAME > out.capacity()) {
-                    out.swap(sampleCount);
+                    if (!out.swap(sampleCount)) { return; }
                     sampleCount = 0;
                 }
 
@@ -225,73 +238,12 @@ namespace hermes {
 
                 // If enough samples are in the buffer, send to stream
                 if (sampleCount >= blockSize) {
-                    out.swap(sampleCount);
+                    if (!out.swap(sampleCount)) { return; }
                     sampleCount = 0;
-                }
-            }            
-        }
-    }
-
-    std::vector<Info> discover() {
-        // Open a UDP broadcast socket (TODO: Figure out why 255.255.255.255 doesn't work on windows with local = 0.0.0.0)
-        auto sock = net::openudp("255.255.255.255", 1024, "0.0.0.0", 0, true);
-        
-        // Build discovery packet
-        uint8_t discoveryPkt[64];
-        memset(discoveryPkt, 0, sizeof(discoveryPkt));
-        *(uint16_t*)&discoveryPkt[0] = htons(HERMES_METIS_SIGNATURE);
-        discoveryPkt[2] = METIS_PKT_DISCOVER;
-
-        // Get interface list
-        auto ifaces = net::listInterfaces();
-
-        // Send the packet 5 times to make sure it's received
-        for (const auto& [name, iface] : ifaces) {
-            net::Address baddr(iface.broadcast, 1024);
-            for (int i = 0; i < HERMES_METIS_REPEAT; i++) {
-                sock->send(discoveryPkt, sizeof(discoveryPkt), &baddr);
-            }
-        }
-
-        // Await all responses
-        std::vector<Info> devices;
-        while (true) {
-            // Wait for a response
-            net::Address addr;
-            uint8_t resp[1024];
-            int len = sock->recv(resp, sizeof(resp), false, HERMES_METIS_TIMEOUT, &addr);
-            
-            // Give up if timeout or error
-            if (len <= 0) { break; }
-
-            // Verify that it is a valid response
-            if (len < 60) { continue; }
-            if (resp[0] != 0xEF || resp[1] != 0xFE) { continue; }
-
-            // Analyze
-            Info info;
-            info.addr = addr;
-            memcpy(info.mac, &resp[3], 6);
-            info.gatewareVerMaj = resp[0x09];
-            info.gatewareVerMin = resp[0x15];
-
-            // Check if the device is already in the list
-            bool found = false;
-            for (const auto& d : devices) {
-                if (!memcmp(info.mac, d.mac, 6)) {
-                    found = true;
-                    break;
+                    m_receivedIq = true;
                 }
             }
-            if (found) { continue; }
-
-            devices.push_back(info);
         }
-
-        // Close broadcast socket
-        sock->close();        
-
-        return devices;
     }
 
     std::shared_ptr<Client> open(std::string host, int port) {

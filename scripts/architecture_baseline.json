@@ -47,7 +47,6 @@
         "source_modules/fobossdr_source": 1,
         "source_modules/hackrf_source": 1,
         "source_modules/harogic_source": 1,
-        "source_modules/hermes_source": 1,
         "source_modules/hydrasdr_source": 1,
         "source_modules/kcsdr_source": 1,
         "source_modules/kiwisdr_source": 1,

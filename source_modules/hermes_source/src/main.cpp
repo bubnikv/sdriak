@@ -3,6 +3,7 @@
 #include <module.h>
 #include <gui/gui.h>
 #include <signal_path/signal_path.h>
+#include <signal_path/playback_request.h>
 #include <core.h>
 #include <gui/style.h>
 #include <config.h>
@@ -48,10 +49,11 @@ public:
         handler.startHandler = start;
         handler.stopHandler = stop;
         handler.tuneHandler = tune;
+        handler.uiTickHandler = uiTick;
         handler.stream = &stream;
 
         handler.info.sourceInterface = SourceManager::SourceInterface::LocalNetworkDevice;
-        sigpath::sourceManager.registerSource("Hermes", &handler);
+        sigpath::sourceManager.registerSource("Hermes", &handler, serverTick);
     }
 
     ~HermesSourceModule() {
@@ -138,15 +140,29 @@ private:
 
     static void menuDeselected(void* ctx) {
         HermesSourceModule* _this = (HermesSourceModule*)ctx;
+        _this->closeDevice();
+        _this->clearPlaybackError();
         flog::info("HermesSourceModule '{0}': Menu Deselect!", _this->name);
     }
 
     static void start(void* ctx) {
         HermesSourceModule* _this = (HermesSourceModule*)ctx;
-        if (_this->running || _this->selectedMac.empty()) { return; }
-        
-        // TODO: Implement start
-        _this->dev = hermes::open(_this->devices[_this->devId].addr);
+        if (_this->playback.requested()) { return; }
+        _this->clearPlaybackError();
+        _this->playback.request();
+
+        // The next tick reports a failure to start.
+        if (_this->selectedMac.empty()) {
+            _this->playbackError = "No Hermes device is selected";
+            return;
+        }
+        try {
+            _this->dev = hermes::open(_this->devices[_this->devId].addr);
+        }
+        catch (const std::exception& e) {
+            _this->playbackError = e.what();
+            return;
+        }
 
         // TODO: STOP USING A LINK, FIND A BETTER WAY
         _this->lnk.setInput(&_this->dev->out);
@@ -158,29 +174,64 @@ private:
         _this->dev->setFrequency(_this->freq);
         _this->dev->setGain(_this->gain);
 
-        _this->running = true;
+        _this->playback.startedStreaming();
         flog::info("HermesSourceModule '{0}': Start!", _this->name);
     }
 
     static void stop(void* ctx) {
         HermesSourceModule* _this = (HermesSourceModule*)ctx;
-        if (!_this->running) { return; }
-        _this->running = false;
-        
-        // TODO: Implement stop
-        _this->dev->stop();
-        _this->dev->close();
-        _this->lnk.stop();
-
+        if (!_this->playback.requested()) { return; }
+        _this->closeDevice();
         flog::info("HermesSourceModule '{0}': Stop!", _this->name);
+    }
+
+    void closeDevice() {
+        playback.stop();
+        if (!dev) { return; }
+        dev->stop();
+        dev->close();
+        lnk.stop();
+        dev.reset();
+    }
+
+    void clearPlaybackError() {
+        if (!playbackError.empty()) { playback.clearFailure(); }
+        playbackError.clear();
+    }
+
+    bool failPlayback(std::string reason) {
+        closeDevice();
+        playbackError = std::move(reason);
+        flog::error("Hermes: {}", playbackError);
+        playback.reportFailure(playbackError);
+        return false;
+    }
+
+    // False when the requested playback has just failed.
+    bool serviceDevice() {
+        if (!playback.requested()) { return true; }
+        if (!dev) { return failPlayback(playbackError); }
+        if (const char* reason = dev->failureReason()) { return failPlayback(reason); }
+        if (dev->receivedIq()) { playback.receivedIq(); }
+        if (playback.overdue()) { return failPlayback("The Hermes device did not send IQ"); }
+        return true;
+    }
+
+    static void uiTick(void* ctx) {
+        ((HermesSourceModule*)ctx)->serviceDevice();
+    }
+
+    static SourceManager::ServerUpdate serverTick(void* ctx) {
+        HermesSourceModule* _this = (HermesSourceModule*)ctx;
+        // The menu shows the status, so a change of it invalidates the menu.
+        const auto stage = _this->playback.stage();
+        if (!_this->serviceDevice()) { return { _this->playbackError }; }
+        return { {}, stage != _this->playback.stage() };
     }
 
     static void tune(double freq, void* ctx) {
         HermesSourceModule* _this = (HermesSourceModule*)ctx;
-        if (_this->running) {
-            // TODO: Check if dev exists
-            _this->dev->setFrequency(freq);
-        }
+        if (_this->dev) { _this->dev->setFrequency(freq); }
         _this->freq = freq;
         flog::info("HermesSourceModule '{0}': Tune: {1}!", _this->name, freq);
     }
@@ -188,7 +239,8 @@ private:
     static void menuHandler(void* ctx) {
         HermesSourceModule* _this = (HermesSourceModule*)ctx;
 
-        if (_this->running) { SmGui::BeginDisabled(); }
+        const bool running = _this->playback.requested();
+        if (running) { SmGui::BeginDisabled(); }
 
         SmGui::FillWidth();
         SmGui::ForceSync();
@@ -218,19 +270,22 @@ private:
             core::setInputSampleRate(_this->sampleRate);
         }
 
-        if (_this->running) { SmGui::EndDisabled(); }
+        if (running) { SmGui::EndDisabled(); }
 
         // TODO: Device parameters
 
         SmGui::LeftLabel("LNA Gain");
         SmGui::FillWidth();
         if (SmGui::SliderInt("##hermes_source_lna_gain", &_this->gain, 0, 60)) {
-            if (_this->running) {
-                _this->dev->setGain(_this->gain);
-            }
+            if (_this->dev) { _this->dev->setGain(_this->gain); }
             if (!_this->selectedMac.empty()) {
                 config.edit().section("devices", _this->selectedMac).set("gain", _this->gain);
             }
+        }
+
+        if (const char* status = _this->playback.status()) { SmGui::Text(status); }
+        else if (!_this->playbackError.empty()) {
+            SmGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), _this->playbackError.c_str());
         }
     }
 
@@ -240,21 +295,21 @@ private:
     dsp::routing::StreamLink<dsp::complex_t> lnk;
     double sampleRate;
     SourceManager::SourceHandler handler;
-    bool running = false;
+    sources::PlaybackRequest playback;
+    std::string playbackError;
     std::string selectedMac = "";
 
     OptionList<std::string, hermes::Info> devices;
     OptionList<int, hermes::HermesLiteSamplerate> samplerates;
 
-    double freq;
+    double freq = 0.0;
     int devId = 0;
     int srId = 0;
     int gain = 0;
 
     bool firstSelect = true;
 
-    std::shared_ptr<hermes::Client> dev;
-
+    std::shared_ptr<hermes::Client> dev; // while playing
 };
 
 MOD_EXPORT void _INIT_() {

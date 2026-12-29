@@ -2,6 +2,7 @@
 #include <utils/net.h>
 #include <dsp/stream.h>
 #include <dsp/types.h>
+#include <atomic>
 #include <memory>
 #include <vector>
 #include <string>
@@ -13,6 +14,8 @@
 #define HERMES_HPSDR_USB_SYNC       0x7F
 #define HERMES_I2C_DELAY            50
 #define HERMES_SAMPLES_PER_FRAME    63
+#define HERMES_RX_POLL_MS           100
+#define HERMES_RX_SILENT_POLLS      50 // 5 s without a packet: device lost
 
 namespace hermes {
     enum MetisPacketType {
@@ -139,6 +142,11 @@ namespace hermes {
         void setGain(int gain);
         void autoFilters(double freq);
 
+        bool receivedIq() const { return m_receivedIq; }
+        // Set when the device has sent no IQ for a few seconds or the socket
+        // has failed. The client must then be closed.
+        const char* failureReason() const { return m_error; }
+
         dsp::stream<dsp::complex_t> out;
 
     private:
@@ -154,7 +162,9 @@ namespace hermes {
 
         double freq = 0;
 
-        int blockSize = 63;
+        std::atomic<int> blockSize{63}; // read by the worker
+        std::atomic<bool> m_receivedIq{false};
+        std::atomic<const char*> m_error{nullptr};
 
         std::thread workerThread;
         std::shared_ptr<net::Socket> sock;
