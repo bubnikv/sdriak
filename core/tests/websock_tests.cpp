@@ -1278,6 +1278,7 @@ namespace {
             const std::string name = lateFlag ? "narrow gain, RESTART one packet late: " : "narrow gain, RESTART on the step: ";
             FakeKiwi kiwi;
             std::atomic<int> steps{0};
+            std::atomic<int> received{0};   // packets the client has put out
             kiwi.session = [&](Peer& p, FakeKiwi& k, const std::string&) {
                 if (!k.waitCommand(p, "SET compression=0")) { return; }
                 p.send(frame(2, "MSG audio_init=0 audio_rate=12000"));
@@ -1315,9 +1316,14 @@ namespace {
                         m.push_back((char)(v & 0xff));
                     }
                     p.send(frame(2, m));
-                    // Faster than real time (the range-keeper counts samples), slow
-                    // enough that the client's commands arrive while it streams.
-                    if (pkt % 4 == 3) { std::this_thread::sleep_for(std::chrono::milliseconds(4)); }
+                    // Faster than real time (the range-keeper counts samples), but
+                    // never more than a few packets ahead of the client, which holds
+                    // one back: it gives up on a step after 12 packets, so its
+                    // commands must arrive within that many.
+                    const auto sentAt = Clock::now();
+                    while (received.load() < pkt - 2 && msSince(sentAt) < 1000) {
+                        std::this_thread::sleep_for(std::chrono::microseconds(200));
+                    }
                 }
                 reader.join();
             };
@@ -1332,6 +1338,7 @@ namespace {
                 for (int i = 0; i < n; i++) { sum += (double)x[i].re * x[i].re + (double)x[i].im * x[i].im; }
                 std::lock_guard<std::mutex> lock(mtx);
                 packetDb.push_back(10.0 * std::log10(sum / n + 1e-30));
+                received++;
             };
             client.start();
             const auto t0 = Clock::now();
