@@ -14,8 +14,11 @@ namespace qmxserver {
         constexpr auto kConnectTimeout = 5s;
         // A tune unacknowledged this long is reported as overdue. ENet keeps
         // resending it and disconnects a peer that stops acknowledging, which
-        // goes through the reconnect path.
-        constexpr auto kTuneOverdue = 5s;
+        // goes through the reconnect path. That happens after
+        // ENET_PEER_TIMEOUT_MINIMUM on a fast link, so the report must come
+        // well before it.
+        constexpr auto kTuneOverdue = 3s;
+        static_assert(kTuneOverdue + 1s < std::chrono::milliseconds(ENET_PEER_TIMEOUT_MINIMUM));
         using Packet = std::unique_ptr<ENetPacket, decltype(&enet_packet_destroy)>;
     }
 
