@@ -113,12 +113,16 @@ else ()
     file(GLOB _seed_libraries "${DST}/*.dll")
 endif ()
 if (_seed_executables OR _seed_libraries)
+    # Windows system DLLs are never staged; walking their dependencies with
+    # dumpbin takes about 15 s per executable.
     file(GET_RUNTIME_DEPENDENCIES
         RESOLVED_DEPENDENCIES_VAR _resolved_dependencies
         UNRESOLVED_DEPENDENCIES_VAR _unresolved_dependencies
         CONFLICTING_DEPENDENCIES_PREFIX _conflicting_dependencies
         EXECUTABLES ${_seed_executables}
         LIBRARIES ${_seed_libraries}
+        PRE_EXCLUDE_REGEXES "^api-ms-" "^ext-ms-"
+        POST_EXCLUDE_REGEXES ".*[/\\][Ss][Yy][Ss][Tt][Ee][Mm]32[/\\].*"
         DIRECTORIES ${SDRPP_RUNTIME_SOURCE_DIRS})
 
     foreach (_resolved_dependency IN LISTS _resolved_dependencies)
