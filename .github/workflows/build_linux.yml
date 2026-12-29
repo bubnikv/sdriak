@@ -27,6 +27,11 @@ on:
             version_full:
                 required: true
                 type: string
+            run_tests:
+                description: Build and run the CTest suite after packaging.
+                required: false
+                type: boolean
+                default: false
 
 env:
     FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -56,6 +61,7 @@ jobs:
               --env EXTRA_APT="${{ inputs.extra_apt }}" \
               --env CURL_SOURCE="${{ inputs.curl_source }}" \
               --env VERSION_FULL="${{ inputs.version_full }}" \
+              --env RUN_TESTS="${{ inputs.run_tests }}" \
               --env GITHUB_ACTIONS \
               --env GITHUB_REF_TYPE \
               sdriak_build /root/do_build.sh

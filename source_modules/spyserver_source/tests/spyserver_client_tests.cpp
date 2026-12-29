@@ -36,7 +36,7 @@ namespace {
 
     // Ports below the ephemeral ranges, apart from the core tests' blocks.
     net::Listener listenOnTestPort(uint16_t& port) {
-        for (port = 24560; port < 24580; port++) {
+        for (port = 24900; port < 24920; port++) {
             try { return net::listen("127.0.0.1", port); }
             catch (const std::exception&) {}
         }

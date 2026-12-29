@@ -11,6 +11,14 @@ on:
         - nightly
     workflow_dispatch:
 
+# A new push to a branch or pull request cancels its older run. Runs on master
+# and on tags publish releases and must not be cancelled halfway, so each gets a
+# group of its own (run_id). event_name keeps a push from cancelling a run that
+# was started by hand on the same branch.
+concurrency:
+    group: ${{ github.workflow }}-${{ github.event_name }}-${{ (github.ref == 'refs/heads/master' || github.ref_type == 'tag') && github.run_id || github.ref }}
+    cancel-in-progress: true
+
 # Least privilege at the workflow level: the 20+ build jobs (which run
 # third-party code through Docker/Gradle) only need read. contents: write is
 # granted per-job on update_nightly_release/create_release, the only jobs that
@@ -152,6 +160,21 @@ jobs:
               name: sdriak-${{ needs.prepare.outputs.version_full }}-windows-${{ matrix.arch }}
               path: ${{runner.workspace}}/sdriak-${{ needs.prepare.outputs.version_full }}-windows-${{ matrix.arch }}.zip
 
+        # After the archive on purpose: the Windows bundle copies the whole
+        # directory of sdriak.exe, where the test programs land too. A failed
+        # test still fails the job, so nothing is published. x64 only: the
+        # arm64 build is cross-compiled. convolutional_* (bundled libcorrect)
+        # compares a randomly seeded error rate with a limit and fails by chance.
+        - name: Build and run tests
+          if: matrix.arch == 'x64'
+          working-directory: ${{ github.workspace }}
+          shell: cmd
+          run: |
+            call "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.vcvars_arg }} || exit /b 1
+            cmake -DOPT_BUILD_TESTS=ON build-${{ matrix.preset }} || exit /b 1
+            cmake --build build-${{ matrix.preset }} --config Release || exit /b 1
+            ctest --test-dir build-${{ matrix.preset }} -C Release -j %NUMBER_OF_PROCESSORS% --output-on-failure --no-tests=error --timeout 300 -E "^convolutional_"
+
     build_macos:
         strategy:
             fail-fast: false
@@ -219,6 +242,7 @@ jobs:
                     - base_image: debian:trixie
                       runner: ubuntu-latest
                       artifact: debian-trixie-amd64
+                      run_tests: true
                       volk_package: libvolk-dev
                       extra_apt: ''
                       curl_source: system
@@ -300,6 +324,7 @@ jobs:
             extra_apt: ${{ matrix.extra_apt }}
             curl_source: ${{ matrix.curl_source }}
             version_full: ${{ needs.prepare.outputs.version_full }}
+            run_tests: ${{ matrix.run_tests == true }}
 
     build_appimage:
         strategy:

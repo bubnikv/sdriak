@@ -28,7 +28,7 @@ namespace {
 
     struct LocalPort {
         LocalPort() {
-            for (; port < 24490; ++port) {
+            for (; port < 25000; ++port) {
                 try { listener = net::listen("127.0.0.1", port); return; }
                 catch (const std::exception&) {}
             }
@@ -41,7 +41,7 @@ namespace {
             return peer;
         }
 
-        int port = 24450;
+        int port = 24960;
         std::shared_ptr<net::Listener> listener;
     };
 

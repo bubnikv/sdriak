@@ -78,3 +78,14 @@ cpack
 
 cd ..
 mv build/sdriak_debian_pkg.deb .
+
+# The tests are switched on only after packaging, in the same build tree: the
+# package is built exactly as without them, and only the tests are added.
+# convolutional_* (bundled libcorrect) compares a randomly seeded error rate
+# with a limit, so it fails by chance. libcorrect's runners are not part of the
+# default target outside MSVC, hence test_runners.
+if [ "$RUN_TESTS" = "true" ]; then
+    cmake -DOPT_BUILD_TESTS=ON build
+    make -C build -j"$(nproc)" all test_runners
+    (cd build && ctest -j"$(nproc)" --output-on-failure --no-tests=error --timeout 300 -E '^convolutional_')
+fi
