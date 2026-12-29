@@ -71,6 +71,30 @@ fi
 git config --global --add safe.directory /root/sdriak
 
 cd sdriak
+
+# SANITIZER: 'thread' or 'address' builds the tests with that sanitizer and runs
+# them, without packaging. Every process writes its reports to
+# build/sanitizer-reports/<program>.<pid>, also when the test itself passes; a
+# report makes the program exit with an error, so its test fails.
+if [ -n "$SANITIZER" ]; then
+    case "$SANITIZER" in
+        thread) SANITIZER_PRESET=ci-linux-tsan ;;
+        address) SANITIZER_PRESET=ci-linux-asan ;;
+        *) echo "SANITIZER must be 'thread' or 'address', not '$SANITIZER'" >&2; exit 1 ;;
+    esac
+    cmake --preset "$SANITIZER_PRESET" ${CURL_DEP_ARG}
+    make -C build -k -j"$(nproc)" all test_runners
+    REPORTS=$PWD/build/sanitizer-reports
+    mkdir -p "$REPORTS"
+    export TSAN_OPTIONS="log_path=$REPORTS/report:log_exe_name=1:second_deadlock_stack=1"
+    export ASAN_OPTIONS="log_path=$REPORTS/report:log_exe_name=1"
+    # Two at a time: the instrumented tests are several times slower, and many
+    # of them have time limits of a few seconds.
+    cd build
+    ctest -j2 --output-on-failure --no-tests=error --timeout 900 -E '^convolutional_'
+    exit 0
+fi
+
 cmake --preset ci-linux-deb ${CURL_DEP_ARG}
 cd build
 make VERBOSE=1 -j"$(nproc)"

@@ -314,6 +314,37 @@
             }
         },
         {
+            "name": "ci-linux-sanitizer-base",
+            "hidden": true,
+            "description": "ci-linux-deb with the tests on and SDRIAK's own code instrumented. The dependencies stay uninstrumented Release builds.",
+            "inherits": "ci-linux-deb",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+                "SDRPP_DEPS_BUILD_CONFIG": "Release",
+                "OPT_BUILD_TESTS": "ON"
+            }
+        },
+        {
+            "name": "ci-linux-tsan",
+            "displayName": "Linux ThreadSanitizer CI build",
+            "description": "Used by docker_builds/do_build.sh when SANITIZER=thread (sanitizers.yml).",
+            "inherits": "ci-linux-sanitizer-base",
+            "cacheVariables": {
+                "CMAKE_C_FLAGS_RELWITHDEBINFO": "-O1 -g -DNDEBUG -fno-omit-frame-pointer -fsanitize=thread",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O1 -g -DNDEBUG -fno-omit-frame-pointer -fsanitize=thread"
+            }
+        },
+        {
+            "name": "ci-linux-asan",
+            "displayName": "Linux AddressSanitizer CI build",
+            "description": "Used by docker_builds/do_build.sh when SANITIZER=address (sanitizers.yml). Reports leaks too, which the MSVC preset cannot.",
+            "inherits": "ci-linux-sanitizer-base",
+            "cacheVariables": {
+                "CMAKE_C_FLAGS_RELWITHDEBINFO": "-O1 -g -DNDEBUG -fno-omit-frame-pointer -fsanitize=address",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O1 -g -DNDEBUG -fno-omit-frame-pointer -fsanitize=address"
+            }
+        },
+        {
             "name": "ci-appimage",
             "displayName": "Linux AppImage CI build",
             "description": "Used by docker_builds/appimage/make_appimage.sh. Deps live in deps/build-appimage (no config suffix) to match the actions/cache key in build_appimage.yml.",

@@ -1,0 +1,86 @@
+name: Sanitizers
+
+# The test suite under ThreadSanitizer and AddressSanitizer, once a night. It is
+# separate from build_all.yml so that a report never holds back a release.
+on:
+    schedule:
+    - cron: '23 2 * * *'
+    workflow_dispatch:
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
+
+permissions:
+    contents: read
+
+env:
+    FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+    sanitizer:
+        name: ${{ matrix.sanitizer }}
+        runs-on: ubuntu-latest
+        timeout-minutes: 120
+        strategy:
+            fail-fast: false
+            matrix:
+                sanitizer: [thread, address]
+
+        steps:
+        - uses: actions/checkout@v5
+
+        - name: Cache deps
+          uses: ./.github/actions/deps-cache
+
+        - name: Create Docker Image
+          run: docker build --build-arg BASE_IMAGE=debian:trixie -f docker_builds/Dockerfile docker_builds --tag sdriak_build
+
+        # The sanitizers reserve fixed address ranges and abort at start-up when
+        # the kernel randomizes mappings over more than 28 bits. The setting is
+        # the host's; the container shares its kernel. The leak check at exit
+        # needs ptrace.
+        - name: Build and run tests
+          run: |
+            sudo sysctl vm.mmap_rnd_bits=28
+            docker run --name build --cap-add SYS_PTRACE \
+              -v $GITHUB_WORKSPACE:/root/sdriak \
+              --env VOLK_PACKAGE=libvolk-dev \
+              --env SANITIZER=${{ matrix.sanitizer }} \
+              sdriak_build /root/do_build.sh
+
+        - name: Restore file ownership
+          if: always()
+          run: sudo chown -R $(id -u):$(id -g) deps/.pkg_cache build 2>/dev/null || true
+
+        # One line per distinct report, the most frequent first, and the tests
+        # that failed: a test listed without a report failed for another reason,
+        # most often a time limit.
+        - name: Summarize
+          if: always()
+          run: |
+            {
+              echo "## ${{ matrix.sanitizer }} sanitizer"
+              echo "### Reports"
+              echo '```'
+              cat build/sanitizer-reports/* 2>/dev/null | grep '^SUMMARY:' | sort | uniq -c | sort -rn || echo none
+              echo '```'
+              echo "### Programs with reports"
+              echo '```'
+              { ls build/sanitizer-reports 2>/dev/null || true; } | sed -E 's/^report\.//; s/\.[0-9]+$//' | sort | uniq -c
+              echo '```'
+              echo "### Failed tests"
+              echo '```'
+              cat build/Testing/Temporary/LastTestsFailed.log 2>/dev/null || echo none
+              echo '```'
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+
+        - name: Save reports
+          if: always()
+          uses: actions/upload-artifact@v6
+          with:
+              name: sanitizer-reports-${{ matrix.sanitizer }}
+              path: |
+                  build/sanitizer-reports
+                  build/Testing/Temporary/LastTest.log
+              if-no-files-found: ignore
