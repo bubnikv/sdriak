@@ -77,6 +77,7 @@ function(sdrpp_stage_runtime_dlls target)
             "-DDST=$<TARGET_FILE_DIR:${target}>"
             "-DSEED=$<TARGET_FILE:${target}>"
             "-DTAG=${target}"
+            "-DIMPORT_CACHE=${CMAKE_BINARY_DIR}/runtime_dll_imports"
             -DPRUNE=OFF
             "-DRUNTIME_DEPENDENCIES_COMMAND=${SDRPP_DUMPBIN}"
             -P "${CMAKE_SOURCE_DIR}/cmake/copy_runtime_dlls.cmake"

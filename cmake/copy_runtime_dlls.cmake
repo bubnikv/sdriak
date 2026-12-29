@@ -7,6 +7,8 @@ endif ()
 #   -DSEED=<exe> resolve transitive dependencies of this binary and its
 #                listed DLLs only, instead of every .exe/.dll in DST.
 #   -DTAG=<name> distinguishes temporary files of parallel stagings.
+#   -DIMPORT_CACHE=<dir> with SEED: keep the import list of each DLL there and
+#                read it again only when that DLL's size or time changes.
 
 # file(GET_RUNTIME_DEPENDENCIES) below normalizes paths before matching under
 # CMP0207 (CMake 3.31+). NEW is behavior-safe here and silences the per-DLL
@@ -98,6 +100,73 @@ if (DEFINED RUNTIME_DEPENDENCIES_COMMAND AND EXISTS "${RUNTIME_DEPENDENCIES_COMM
     set(CMAKE_GET_RUNTIME_DEPENDENCIES_PLATFORM windows+pe)
     set(CMAKE_GET_RUNTIME_DEPENDENCIES_TOOL dumpbin)
     set(CMAKE_GET_RUNTIME_DEPENDENCIES_COMMAND "${RUNTIME_DEPENDENCIES_COMMAND}")
+endif ()
+
+# The DLL names that a binary imports, also delay-loaded ones. use_cache keeps
+# the answer for the next staging.
+function(_sdrpp_imports binary use_cache out_var)
+    get_filename_component(_name "${binary}" NAME)
+    file(SIZE "${binary}" _size)
+    file(TIMESTAMP "${binary}" _time "%Y%m%d%H%M%S" UTC)
+    set(_stamp "${binary}|${_size}|${_time}")
+    set(_cache "${IMPORT_CACHE}/${_name}.txt")
+    if (use_cache AND EXISTS "${_cache}")
+        file(STRINGS "${_cache}" _lines)
+        list(POP_FRONT _lines _cached_stamp)
+        if (_cached_stamp STREQUAL _stamp)
+            set(${out_var} "${_lines}" PARENT_SCOPE)
+            return()
+        endif ()
+    endif ()
+    execute_process(COMMAND "${RUNTIME_DEPENDENCIES_COMMAND}" /nologo /dependents "${binary}"
+        OUTPUT_VARIABLE _output RESULT_VARIABLE _result)
+    if (NOT _result EQUAL 0)
+        message(FATAL_ERROR "copy_runtime_dlls: cannot read the imports of ${binary}: ${_output}")
+    endif ()
+    string(REGEX MATCHALL "\n    [^ \r\n]+\\.[Dd][Ll][Ll]" _imports "${_output}")
+    list(TRANSFORM _imports STRIP)
+    if (use_cache)
+        # Written under a private name and renamed, like the DLLs.
+        string(REPLACE ";" "\n" _text "${_stamp};${_imports}")
+        file(WRITE "${_cache}.${TAG}.tmp" "${_text}\n")
+        file(RENAME "${_cache}.${TAG}.tmp" "${_cache}" RESULT _rename_result)
+        if (NOT _rename_result EQUAL 0)
+            file(REMOVE "${_cache}.${TAG}.tmp")
+        endif ()
+    endif ()
+    set(${out_var} "${_imports}" PARENT_SCOPE)
+endfunction ()
+
+if (DEFINED SEED AND DEFINED IMPORT_CACHE AND EXISTS "${RUNTIME_DEPENDENCIES_COMMAND}")
+    # file(GET_RUNTIME_DEPENDENCIES) runs dumpbin for every DLL of every test,
+    # over 1 s each. The DLLs are the same for all tests, so remember those.
+    file(MAKE_DIRECTORY "${IMPORT_CACHE}")
+    set(_visited ${_runtime_names})
+    string(TOLOWER "${_visited}" _visited)
+    _sdrpp_imports("${SEED}" FALSE _pending)
+    foreach (_dll IN LISTS SDRPP_RUNTIME_DLLS)
+        if (EXISTS "${_dll}")
+            _sdrpp_imports("${_dll}" TRUE _imports)
+            list(APPEND _pending ${_imports})
+        endif ()
+    endforeach ()
+    while (_pending)
+        list(POP_FRONT _pending _name)
+        string(TOLOWER "${_name}" _name_lower)
+        if (_name_lower IN_LIST _visited)
+            continue()
+        endif ()
+        list(APPEND _visited "${_name_lower}")
+        foreach (_src_dir IN LISTS SDRPP_RUNTIME_SOURCE_DIRS)
+            if (EXISTS "${_src_dir}/${_name}")
+                _sdrpp_stage_dll("${_src_dir}/${_name}")
+                _sdrpp_imports("${_src_dir}/${_name}" TRUE _imports)
+                list(APPEND _pending ${_imports})
+                break()
+            endif ()
+        endforeach ()
+    endwhile ()
+    return()
 endif ()
 
 if (DEFINED SEED)
