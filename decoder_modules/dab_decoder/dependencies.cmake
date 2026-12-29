@@ -37,6 +37,7 @@ dab_fetch(dab_viterbi williamyang98/ViterbiDecoderCpp
 #  0003 Hooks for compiling the Viterbi decoder once per instruction set.
 #  0004 SSE4.1 gate on the 128-bit PLL kernel, which uses _mm_round_ps.
 #  0005 <fmt/format.h> in mp2_audio_decoder.cpp, which calls fmt::format.
+#  0006 Stop flags of the decoder threads: set under the lock or atomic.
 # The stamp tracks the pinned revision and patches, plus the source tree when
 # FETCHCONTENT_SOURCE_DIR_DAB_RADIO points to a local checkout.
 set(dab_patches
@@ -44,7 +45,8 @@ set(dab_patches
     "${CMAKE_CURRENT_SOURCE_DIR}/patches/0002-fic-reconfiguration.patch"
     "${CMAKE_CURRENT_SOURCE_DIR}/patches/0003-viterbi-tier-hooks.patch"
     "${CMAKE_CURRENT_SOURCE_DIR}/patches/0004-apply-pll-sse41-gate.patch"
-    "${CMAKE_CURRENT_SOURCE_DIR}/patches/0005-mp2-include-fmt-format.patch")
+    "${CMAKE_CURRENT_SOURCE_DIR}/patches/0005-mp2-include-fmt-format.patch"
+    "${CMAKE_CURRENT_SOURCE_DIR}/patches/0006-thread-stop-flags.patch")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${dab_patches})
 set(dab_patched_root "${CMAKE_CURRENT_BINARY_DIR}/dab_radio-patched")
 set(dab_patch_stamp "${dab_radio_revision}")

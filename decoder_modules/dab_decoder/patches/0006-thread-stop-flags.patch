@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SDRIAK <sdriak@invalid>
+Date: Tue, 29 Dec 2026 12:00:00 +0100
+Subject: [PATCH 6/6] threads: do not lose the wake-up when the pool stops
+
+BasicThreadPool::StopAll() cleared m_is_running without the lock. A runner
+could check the flag, miss the notify and sleep for good, and StopAll() then
+hung in the join. This also runs when the receiver replaces the radio after a
+multiplex reconfiguration. Clear the flag under the lock, and set
+m_is_wait_all under it too, since the runners read it there.
+
+The OFDM coordinator and pipelines read m_is_terminated outside their locks:
+make it atomic. ThreadSanitizer reported all three flags.
+---
+ src/basic_radio/basic_thread_pool.h | 12 +++++++++---
+ src/ofdm/ofdm_demodulator_threads.h |  5 +++--
+ 2 files changed, 12 insertions(+), 5 deletions(-)
+
+diff --git a/src/basic_radio/basic_thread_pool.h b/src/basic_radio/basic_thread_pool.h
+index 2960563..28db02c 100644
+--- a/src/basic_radio/basic_thread_pool.h
++++ b/src/basic_radio/basic_thread_pool.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include <atomic>
+ #include <functional>
+ #include <mutex>
+ #include <condition_variable>
+@@ -13,7 +14,7 @@ class BasicThreadPool
+ {
+ private:
+     // threads
+-    volatile bool m_is_running;
++    std::atomic<bool> m_is_running;
+     size_t m_nb_threads;
+     std::vector<std::thread> m_task_threads;
+     // tasks
+@@ -46,7 +47,12 @@ public:
+             return;
+         }
+ 
+-        m_is_running = false;
++        {
++            // Under the lock, or a runner can miss the wake-up between checking
++            // the flag and going to sleep.
++            auto lock = std::scoped_lock(m_mutex_total_tasks);
++            m_is_running = false;
++        }
+         m_cv_wait_task.notify_all();
+         for (auto& thread: m_task_threads) {
+             thread.join();
+@@ -59,8 +65,8 @@ public:
+         m_cv_wait_task.notify_one();
+     }
+     void WaitAll() {
+-        m_is_wait_all = true;
+         auto lock = std::unique_lock(m_mutex_total_tasks);
++        m_is_wait_all = true;
+         if (m_total_tasks != 0) {
+             m_cv_wait_done.wait(lock, [this] {
+                 return m_total_tasks == 0;
+diff --git a/src/ofdm/ofdm_demodulator_threads.h b/src/ofdm/ofdm_demodulator_threads.h
+index fb8f167..728c7a0 100644
+--- a/src/ofdm/ofdm_demodulator_threads.h
++++ b/src/ofdm/ofdm_demodulator_threads.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <stddef.h>
++#include <atomic>
+ #include <condition_variable>
+ #include <mutex>
+ 
+@@ -30,7 +31,7 @@ private:
+     std::mutex m_mutex_end;
+     std::condition_variable m_cv_end;
+ 
+-    bool m_is_terminated;
++    std::atomic<bool> m_is_terminated;
+ public:
+     OFDM_Demod_Pipeline(const size_t start, const size_t end);
+     ~OFDM_Demod_Pipeline();
+@@ -70,7 +71,7 @@ private:
+     std::mutex m_mutex_end;
+     std::condition_variable m_cv_end;
+ 
+-    bool m_is_terminated;
++    std::atomic<bool> m_is_terminated;
+ public:
+     OFDM_Demod_Coordinator();
+     ~OFDM_Demod_Coordinator();
