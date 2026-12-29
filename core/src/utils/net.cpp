@@ -4,6 +4,7 @@
 #include <string.h>
 #include <codecvt>
 #include <stdexcept>
+#include <algorithm>
 #include <chrono>
 
 #ifdef _WIN32
@@ -19,14 +20,6 @@
 
 namespace net {
     // === Private functions ===
-
-    static SockHandle_t invalidSocket() {
-#ifdef _WIN32
-        return INVALID_SOCKET;
-#else
-        return -1;
-#endif
-    }
 
     static bool validSocket(SockHandle_t sock) {
 #ifdef _WIN32
@@ -120,10 +113,70 @@ namespace net {
         addr.sin_port = htons(port);
     }
 
+    // === SharedHandle functions ===
+
+    static void shutdownSocket(SockHandle_t sock) {
+#ifdef _WIN32
+        ::shutdown(sock, SD_BOTH);
+#else
+        ::shutdown(sock, SHUT_RDWR);
+#endif
+    }
+
+    SharedHandle::SharedHandle(SockHandle_t sock) {
+        if (!validSocket(sock)) { return; }
+        handle = std::shared_ptr<const SockHandle_t>(new SockHandle_t(sock), [](const SockHandle_t* s) {
+            closeSocket(*s);
+            delete s;
+        });
+    }
+
+    std::shared_ptr<const SockHandle_t> SharedHandle::get() const {
+        std::lock_guard lck(mtx);
+        return handle;
+    }
+
+    void SharedHandle::close() {
+        std::shared_ptr<const SockHandle_t> closing;
+        {
+            std::lock_guard lck(mtx);
+            closing.swap(handle);
+        }
+        if (closing) { shutdownSocket(*closing); }
+    }
+
+    void SharedHandle::shutdown() {
+        if (const auto current = get()) { shutdownSocket(*current); }
+    }
+
+    // Wait until a socket can be read or accepts a connection. Returns select()'s
+    // result, or -1 once the socket is closed. Shutting a socket down does not
+    // wake select() for UDP or on every system, so look again every 100 ms.
+    static int waitReadable(const SharedHandle& sock, SockHandle_t handle, int timeout) {
+        constexpr int SLICE_MS = 100;
+        const auto started = std::chrono::steady_clock::now();
+        while (true) {
+            if (!sock.get()) { return -1; }
+
+            int wait = SLICE_MS;
+            if (timeout > 0) {
+                wait = std::min(wait, detail::remainingTimeoutMs(started, timeout));
+                if (wait <= 0) { return 0; }
+            }
+            fd_set set;
+            FD_ZERO(&set);
+            FD_SET(handle, &set);
+            timeval tv;
+            tv.tv_sec = 0;
+            tv.tv_usec = wait * 1000;
+            const int err = select((int)(handle + 1), &set, NULL, &set, &tv);
+            if (err != 0) { return err; }
+        }
+    }
+
     // === Socket functions ===
 
-    Socket::Socket(SockHandle_t sock, const Address* raddr) {
-        this->sock = sock;
+    Socket::Socket(SockHandle_t sock, const Address* raddr) : sock(sock) {
 #if !defined(_WIN32) && defined(SO_NOSIGPIPE)
         const int enabled = 1;
         setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled));
@@ -139,27 +192,15 @@ namespace net {
     }
 
     void Socket::close() {
-        // Every error path and the destructor funnels through here. Taking
-        // the handle exactly once prevents a concurrent recv/send failure and
-        // an external stop from closing a recycled native descriptor twice.
-        closeSocket(sock.exchange(invalidSocket()));
-    }
-
-    static void shutdownSocket(SockHandle_t sock) {
-        if (!validSocket(sock)) { return; }
-#ifdef _WIN32
-        ::shutdown(sock, SD_BOTH);
-#else
-        ::shutdown(sock, SHUT_RDWR);
-#endif
+        sock.close();
     }
 
     void Socket::shutdown() {
-        shutdownSocket(sock.load());
+        sock.shutdown();
     }
 
     bool Socket::isOpen() {
-        return validSocket(sock.load());
+        return sock.get() != nullptr;
     }
 
     SocketType Socket::type() {
@@ -170,20 +211,22 @@ namespace net {
         if (raddr) { return *raddr; }
         Address peer;
         socklen_t length = sizeof(peer.addr);
-        if (getpeername(sock.load(), reinterpret_cast<sockaddr*>(&peer.addr), &length) != 0) {
+        const auto held = sock.get();
+        if (!held || getpeername(*held, reinterpret_cast<sockaddr*>(&peer.addr), &length) != 0) {
             throw std::runtime_error("Could not get the remote socket address");
         }
         return peer;
     }
 
     bool Socket::setNonblocking() {
-        const auto handle = sock.load();
-        return validSocket(handle) && net::setNonblocking(handle);
+        const auto held = sock.get();
+        return held && net::setNonblocking(*held);
     }
 
     int Socket::send(const uint8_t* data, size_t len, const Address* dest) {
-        SockHandle_t handle = sock.load();
-        if (!validSocket(handle)) { return -1; }
+        const auto held = sock.get();
+        if (!held) { return -1; }
+        const SockHandle_t handle = *held;
 
         // Report a peer that closes during a command as a socket error.
 #ifdef MSG_NOSIGNAL
@@ -207,28 +250,16 @@ namespace net {
     }
 
     int Socket::recv(uint8_t* data, size_t maxLen, bool forceLen, int timeout, Address* dest) {
-        SockHandle_t handle = sock.load();
-        if (!validSocket(handle)) { return -1; }
+        const auto held = sock.get();
+        if (!held) { return -1; }
+        const SockHandle_t handle = *held;
 
-        // Create FD set
-        fd_set set;
-        FD_ZERO(&set);
-        
         int read = 0;
         bool blocking = (timeout != NONBLOCKING);
         do {
-            // Wait for data or error if 
+            // Wait for data or error
             if (blocking) {
-                // Enable FD in set
-                FD_SET(handle, &set);
-
-                // Set timeout
-                timeval tv;
-                tv.tv_sec = timeout / 1000;
-                tv.tv_usec = (timeout - tv.tv_sec*1000) * 1000;
-
-                // Wait for data
-                int err = select((int)(handle + 1), &set, NULL, &set, (timeout > 0) ? &tv : NULL);
+                int err = waitReadable(sock, handle, timeout);
                 if (err <= 0) { return err; }
             }
 
@@ -268,43 +299,32 @@ namespace net {
 
     // === Listener functions ===
 
-    Listener::Listener(SockHandle_t sock) {
-        this->sock = sock;
-    }
+    Listener::Listener(SockHandle_t sock) : sock(sock) {}
 
     Listener::~Listener() {
         stop();
     }
 
     void Listener::stop() {
-        closeSocket(sock.exchange(invalidSocket()));
+        sock.close();
     }
 
     void Listener::shutdown() {
-        shutdownSocket(sock.load());
+        sock.shutdown();
     }
 
     bool Listener::listening() {
-        return validSocket(sock.load());
+        return sock.get() != nullptr;
     }
 
     std::shared_ptr<Socket> Listener::accept(Address* dest, int timeout) {
-        SockHandle_t handle = sock.load();
-        if (!validSocket(handle)) { return NULL; }
-
-        // Create FD set
-        fd_set set;
-        FD_ZERO(&set);
-        FD_SET(handle, &set);
-
-        // Define timeout
-        timeval tv;
-        tv.tv_sec = timeout / 1000;
-        tv.tv_usec = (timeout - tv.tv_sec*1000) * 1000;
+        const auto held = sock.get();
+        if (!held) { return NULL; }
+        const SockHandle_t handle = *held;
 
         // Wait for data or error
         if (timeout != NONBLOCKING) {
-            int err = select((int)(handle + 1), &set, NULL, &set, (timeout > 0) ? &tv : NULL);
+            int err = waitReadable(sock, handle, timeout);
             if (err <= 0) { return NULL; }
         }
 

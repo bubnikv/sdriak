@@ -168,6 +168,10 @@ if (OPT_BUILD_TESTS AND NOT ANDROID)
     target_link_libraries(networking_tests PRIVATE sdrpp_core)
     add_test(NAME networking_tests COMMAND networking_tests)
 
+    add_executable(net_socket_tests tests/net_socket_tests.cpp)
+    target_link_libraries(net_socket_tests PRIVATE sdrpp_core)
+    add_test(NAME net_socket_tests COMMAND net_socket_tests)
+
     add_executable(websock_tests tests/websock_tests.cpp)
     target_link_libraries(websock_tests PRIVATE sdrpp_core)
     add_test(NAME websock_tests COMMAND websock_tests)

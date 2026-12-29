@@ -1,6 +1,5 @@
 #pragma once
 #include <stdint.h>
-#include <atomic>
 #include <string>
 #include <mutex>
 #include <memory>
@@ -37,6 +36,25 @@ namespace net {
 
     class Socket;
     class Listener;
+
+    // Owns a native socket. Every call in progress holds a reference, so
+    // close() from another thread cannot free a descriptor number that the
+    // call is still using and that the system could give to a new socket.
+    class SharedHandle {
+    public:
+        explicit SharedHandle(SockHandle_t sock);
+
+        // Empty after close().
+        std::shared_ptr<const SockHandle_t> get() const;
+
+        // Shut down now; released when the last call in progress returns.
+        void close();
+        void shutdown();
+
+    private:
+        mutable std::mutex mtx;
+        std::shared_ptr<const SockHandle_t> handle;
+    };
 
     struct InterfaceInfo {
         IP_t address;
@@ -119,15 +137,16 @@ namespace net {
         ~Socket();
 
         /**
-         * Close socket. The socket can no longer be used after this.
+         * Close socket. The socket can no longer be used after this. Safe while
+         * other threads send or receive on it: a blocked recv() returns within
+         * 100 ms, and the descriptor is released when the last call returns.
          */
         void close();
 
         /**
-         * Shut down both directions without releasing the descriptor. Wakes a
-         * thread blocked in recv()/send() on this socket; that thread can then
-         * close() it. Use instead of close() from a thread that does not own
-         * the I/O, so an in-flight call can never hit a recycled descriptor.
+         * Shut down both directions without closing the socket. Wakes a thread
+         * blocked in recv()/send() on a TCP socket; that thread can then
+         * close() it.
          */
         void shutdown();
 
@@ -189,7 +208,7 @@ namespace net {
 
     private:
         Address* raddr = NULL;
-        std::atomic<SockHandle_t> sock;
+        SharedHandle sock;
 
     };
 
@@ -202,7 +221,8 @@ namespace net {
         ~Listener();
 
         /**
-         * Stop listening. The listener can no longer be used after this.
+         * Stop listening. The listener can no longer be used after this. A
+         * blocked accept() returns within 100 ms and then frees the port.
          */
         void stop();
 
@@ -227,7 +247,7 @@ namespace net {
         std::shared_ptr<Socket> accept(Address* dest = NULL, int timeout = NO_TIMEOUT);
 
     private:
-        std::atomic<SockHandle_t> sock;
+        SharedHandle sock;
 
     };
 
