@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Check a change before it is called done: architecture rules, build, tests.
 
-Usage: scripts/check.py [--all] [--no-build] [--tree DIR]
+Usage: scripts/check.py [--no-build] [--tree DIR]
 
-    --all        also run the slow tests that CI runs
     --no-build   architecture rules only (about a second)
     --tree DIR   build tree, configured with OPT_BUILD_TESTS=ON
                  (default: build-msvc-x64-bench on Windows, build-linux elsewhere)
@@ -26,7 +25,6 @@ DEFAULT_TREE = 'build-msvc-x64-bench' if os.name == 'nt' else 'build-linux'
 # convolutional_* compares a randomly seeded error rate with a limit and fails
 # by chance; CI leaves it out too.
 RANDOM_TESTS = 'convolutional_'
-SLOW_TESTS = 'reed_solomon_'
 TEST_TIMEOUT_S = 300
 
 
@@ -58,7 +56,6 @@ def step(title, command, env=None):
 
 def main():
     parser = argparse.ArgumentParser(description='Architecture rules, build and tests.')
-    parser.add_argument('--all', action='store_true', help='also run the slow tests that CI runs')
     parser.add_argument('--no-build', action='store_true', help='architecture rules only')
     parser.add_argument('--tree', default=DEFAULT_TREE, help='build tree (default: %(default)s)')
     args = parser.parse_args()
@@ -79,16 +76,15 @@ def main():
     env = msvc_environment() if os.name == 'nt' and not shutil.which('cl') else None
     jobs = str(os.cpu_count() or 4)
     build = [cache_value(cache, 'CMAKE_COMMAND'), '--build', str(tree), '--parallel', jobs]
-    if os.name != 'nt' and args.all:
+    if os.name != 'nt':
         # Outside MSVC the libcorrect tests are not part of the default target.
         build += ['--target', 'all', 'test_runners']
     if not step('Build', build, env):
         return 1
 
-    skipped = RANDOM_TESTS if args.all else f'{RANDOM_TESTS}|{SLOW_TESTS}'
     tests_ok = step('Tests', [cache_value(cache, 'CMAKE_CTEST_COMMAND'), '--test-dir', str(tree), '-j', jobs,
                               '--output-on-failure', '--no-tests=error', '--timeout', str(TEST_TIMEOUT_S),
-                              '--progress', '-E', f'^({skipped})'], env)
+                              '--progress', '-E', f'^{RANDOM_TESTS}'], env)
     return 0 if rules_ok and tests_ok else 1
 
 
