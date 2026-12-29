@@ -86,6 +86,7 @@ mv build/sdriak_debian_pkg.deb .
 # default target outside MSVC, hence test_runners.
 if [ "$RUN_TESTS" = "true" ]; then
     cmake -DOPT_BUILD_TESTS=ON build
-    make -C build -j"$(nproc)" all test_runners
+    # -k: one run reports every test that does not compile, not only the first.
+    make -C build -k -j"$(nproc)" all test_runners
     (cd build && ctest -j"$(nproc)" --output-on-failure --no-tests=error --timeout 300 -E '^convolutional_')
 fi

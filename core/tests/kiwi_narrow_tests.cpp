@@ -3,12 +3,14 @@
 // amplitude; its mirror and anything beyond ±2.6 kHz must be gone.
 #include <utils/proto/kiwisdr_narrow.h>
 
+#include <algorithm>
 #include <cmath>
 #include <complex>
 #include <cstdio>
 #include <stdexcept>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
