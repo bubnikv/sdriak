@@ -73,8 +73,11 @@ namespace {
 
     // Ports below the Linux (32768+) and Windows (49152+) ephemeral ranges;
     // a different block from networking_tests so the two can run in parallel.
+    // Each test group has its own 20 ports, as ctest runs the groups in parallel.
+    uint16_t firstTestPort = 24460;
+
     net::Listener listenOnTestPort(uint16_t& port) {
-        for (port = 24460; port < 24480; port++) {
+        for (port = firstTestPort; port < firstTestPort + 20; port++) {
             try { return net::listen("127.0.0.1", port); }
             catch (const std::exception&) {}
         }
@@ -2062,6 +2065,22 @@ int main(int argc, char** argv) {
         return live(argv[2], argc >= 4 && std::string(argv[3]) == "--kiwi");
     }
 
+    // --group websocket | kiwi | kiwi-refusal runs a part of the offline cases.
+    std::string wantedGroup;
+    if (argc > 1) {
+        if (argc != 3 || std::string(argv[1]) != "--group") {
+            std::fprintf(stderr, "unknown arguments\n");
+            return 2;
+        }
+        wantedGroup = argv[2];
+        if (wantedGroup == "kiwi") { firstTestPort = 24640; }
+        else if (wantedGroup == "kiwi-refusal") { firstTestPort = 24660; }
+    }
+    const auto groupOf = [](const std::string& name) -> std::string {
+        if (name.rfind("kiwi: ", 0) != 0) { return "websocket"; }
+        return name == "kiwi: no app slot is a refusal" ? "kiwi-refusal" : "kiwi";
+    };
+
     // Offline cases talk to loopback only: start without any proxy, whatever
     // this machine's settings are.
     net::proxy::Config direct;
@@ -2115,7 +2134,10 @@ int main(int argc, char** argv) {
         { "kiwi: fake server waterfall busy", kiwiFakeWaterfallBusy },
     };
     int failures = 0;
+    int selected = 0;
     for (const auto& [name, fn] : tests) {
+        if (!wantedGroup.empty() && groupOf(name) != wantedGroup) { continue; }
+        selected++;
         const auto t0 = Clock::now();
         try {
             fn();
@@ -2126,6 +2148,10 @@ int main(int argc, char** argv) {
             failures++;
         }
         std::fflush(stdout);
+    }
+    if (!selected) {
+        std::fprintf(stderr, "no test in group '%s'\n", wantedGroup.c_str());
+        return 2;
     }
     return failures == 0 ? 0 : 1;
 }

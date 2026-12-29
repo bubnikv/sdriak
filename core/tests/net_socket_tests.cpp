@@ -23,9 +23,9 @@ namespace {
     }
 
     // Ports below the Linux (32768+) and Windows (49152+) ephemeral ranges, and
-    // apart from those of networking_tests, which may run at the same time.
+    // apart from those of the other tests, which may run at the same time.
     std::shared_ptr<net::Listener> listenOnTestPort(int& port) {
-        for (port = 24460; port < 24480; port++) {
+        for (port = 24680; port < 24699; port++) {
             try { return net::listen("127.0.0.1", port); }
             catch (const std::exception&) {}
         }
@@ -77,13 +77,13 @@ namespace {
     }
 
     void closeWakesUdpReceive() {
-        auto socket = net::openudp("127.0.0.1", 9, "127.0.0.1", 24481);
+        auto socket = net::openudp("127.0.0.1", 9, "127.0.0.1", 24699);
         int result = 1;
         uint8_t byte;
         closeDuring("UDP receive", [&] { result = socket->recv(&byte, 1); }, [&] { socket->close(); });
         require(result <= 0, "a receive across close() did not fail");
         // The old object still exists: the last call must have freed the port.
-        auto again = net::openudp("127.0.0.1", 9, "127.0.0.1", 24481);
+        auto again = net::openudp("127.0.0.1", 9, "127.0.0.1", 24699);
         require(again->isOpen(), "the port was not freed");
     }
 
@@ -97,7 +97,7 @@ namespace {
     }
 
     void receiveTimeoutIsKept() {
-        auto socket = net::openudp("127.0.0.1", 9, "127.0.0.1", 24481);
+        auto socket = net::openudp("127.0.0.1", 9, "127.0.0.1", 24699);
         uint8_t byte;
         for (const auto timeout : { 30ms, 250ms }) {
             const auto started = clock_type::now();

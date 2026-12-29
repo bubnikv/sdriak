@@ -174,7 +174,10 @@ if (OPT_BUILD_TESTS AND NOT ANDROID)
 
     add_executable(websock_tests tests/websock_tests.cpp)
     target_link_libraries(websock_tests PRIVATE sdrpp_core)
-    add_test(NAME websock_tests COMMAND websock_tests)
+    # The Kiwi refusal test waits 9 s for retries, so it runs beside the others.
+    add_test(NAME websock_tests COMMAND websock_tests --group websocket)
+    add_test(NAME websock_kiwi_tests COMMAND websock_tests --group kiwi)
+    add_test(NAME websock_kiwi_refusal_tests COMMAND websock_tests --group kiwi-refusal)
 
     add_executable(curl_http_tests tests/curl_http_tests.cpp)
     target_link_libraries(curl_http_tests PRIVATE sdrpp_core)

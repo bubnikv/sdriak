@@ -5,8 +5,12 @@
 
 #include <algorithm>
 #include <cstring>
+#include <iostream>
+#include <iterator>
 #include <optional>
+#include <string>
 #include <thread>
+#include <vector>
 
 namespace {
     using namespace std::chrono_literals;
@@ -224,12 +228,15 @@ namespace {
         }
     };
 
+    // Each program that ctest runs at the same time has its own 20 ports.
+    uint16_t firstTestPort = 25030;
+
     struct Fixture {
-        uint16_t port = 25030;
+        uint16_t port = firstTestPort;
         std::shared_ptr<net::Listener> listener;
 
         Fixture() {
-            for (; port < 25050; ++port) {
+            for (; port < firstTestPort + 20; ++port) {
                 try { listener = net::listen("127.0.0.1", port); return; }
                 catch (const std::exception&) {}
             }
@@ -1396,18 +1403,36 @@ namespace {
 }
 
 int main(int argc, char** argv) {
-    if (argc == 2 && std::string(argv[1]) == "--startup-draft") {
-        return test_support::run("Startup draft", [] {
+    // ctest runs the groups that wait for time limits as programs of their own.
+    // Without arguments every group runs.
+    struct Group {
+        std::string flag;
+        uint16_t firstPort;
+        void (*run)();
+    };
+    const Group groups[] = {
+        { "--session", 25030, [] {
+            testConnectionDiagnostics();
+            testRecoverableSourceFailure();
+            testSampleRateBoundary();
+            testRemoteState();
+            testFirstIqTimeoutKeepsConnection();
+            testMenuActionPrecedesStart();
+            testMenuQueueCoalescing();
+            testDisabledWidgetIgnoresDiff();
+            testDisabledDiffIsReported();
+            testRemoteInputFlagsAreReserved();
+            testRemoteSourceComboClosesOnPlay();
+        } },
+        { "--startup-draft", 25030, [] {
             testStartupDraftWhileFocused(0);
             testStartupDraftWhileFocused(1000);
             testStartupIntButtonsStayInRange();
             testTypedStartupDependencies();
             testMenuValidationRejectsIncompleteRecords();
             testRemoteFloatInputFormatSuffix();
-        });
-    }
-    if (argc == 2 && std::string(argv[1]) == "--startup-ordering") {
-        return test_support::run("Startup ordering", [] {
+        } },
+        { "--startup-ordering", 25030, [] {
             testStartupEditsBeforeStart(true);
             testStartupEditsBeforeStart(false);
             testRejectedStartupBlurEdit();
@@ -1416,35 +1441,22 @@ int main(int argc, char** argv) {
             testConnectWithFocusedPort("spyserver", ConnectReply::Started);
             testConnectWithFocusedPort("rfspace", ConnectReply::StaleButton);
             testConnectWithFocusedPort("rfspace", ConnectReply::EndpointRejected);
-        });
+        } },
+        { "--playback", 25050, testPlayback },
+        { "--late-ack", 25070, testMissingTuneAck },
+    };
+    const std::vector<std::string> wanted(argv + 1, argv + argc);
+    for (const auto& flag : wanted) {
+        if (std::none_of(std::begin(groups), std::end(groups), [&](const Group& g) { return g.flag == flag; })) {
+            std::cerr << "unknown test group " << flag << '\n';
+            return 2;
+        }
     }
-    return test_support::run("SDRIAK Server session", [] {
-        testConnectionDiagnostics();
-        testPlayback();
-        testRecoverableSourceFailure();
-        testSampleRateBoundary();
-        testRemoteState();
-        testMissingTuneAck();
-        testFirstIqTimeoutKeepsConnection();
-        testMenuActionPrecedesStart();
-        testMenuQueueCoalescing();
-        testDisabledWidgetIgnoresDiff();
-        testDisabledDiffIsReported();
-        testRemoteInputFlagsAreReserved();
-        testStartupDraftWhileFocused(0);
-        testStartupDraftWhileFocused(1000);
-        testStartupIntButtonsStayInRange();
-        testTypedStartupDependencies();
-        testMenuValidationRejectsIncompleteRecords();
-        testRemoteFloatInputFormatSuffix();
-        testStartupEditsBeforeStart(true);
-        testStartupEditsBeforeStart(false);
-        testRejectedStartupBlurEdit();
-        testTypedStartupPlay(true);
-        testTypedStartupPlay(false);
-        testConnectWithFocusedPort("spyserver", ConnectReply::Started);
-        testConnectWithFocusedPort("rfspace", ConnectReply::StaleButton);
-        testConnectWithFocusedPort("rfspace", ConnectReply::EndpointRejected);
-        testRemoteSourceComboClosesOnPlay();
-    });
+    int failures = 0;
+    for (const auto& group : groups) {
+        if (!wanted.empty() && std::find(wanted.begin(), wanted.end(), group.flag) == wanted.end()) { continue; }
+        firstTestPort = group.firstPort;
+        failures += test_support::run(("SDRIAK Server " + group.flag.substr(2)).c_str(), group.run);
+    }
+    return failures == 0 ? 0 : 1;
 }
