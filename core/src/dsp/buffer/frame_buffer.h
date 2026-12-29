@@ -1,5 +1,6 @@
 #pragma once
 #include "../block.h"
+#include <atomic>
 #define TEST_BUFFER_SIZE 32
 
 // IMPORTANT: THIS IS TRASH AND MUST BE REWRITTEN IN THE FUTURE
@@ -112,7 +113,8 @@ namespace dsp::buffer {
         int writeCur = 0;
         int readCur = 0;
 
-        bool bypass = false;
+        // Changed by the UI while the input worker reads it.
+        std::atomic<bool> bypass{false};
 
     private:
         void doStart() {
@@ -123,7 +125,12 @@ namespace dsp::buffer {
         void doStop() {
             _in->stopReader();
             out.stopWriter();
-            stopWorker = true;
+            {
+                // Under the lock, or the worker can miss the wake-up between
+                // checking the flag and going to sleep.
+                std::lock_guard<std::mutex> lck(bufMtx);
+                stopWorker = true;
+            }
             cnd.notify_all();
 
             if (base_type::workerThread.joinable()) { base_type::workerThread.join(); }
