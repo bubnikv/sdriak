@@ -78,6 +78,7 @@ is.
 - [mirisdr-agc.md](todo/mirisdr-agc.md) — MiriSDR AGC (deferred)
 - [smgui-typed-controls.md](todo/smgui-typed-controls.md) — further SmGui typed controls
 - [cleanup.md](todo/cleanup.md) — mechanical improvements and small leftover defects
+- [nr2-frame-probability.md](todo/nr2-frame-probability.md) — Audio NR2: speech probability while the level falls (idea)
 
 **Bugs**
 - [desktop-module-teardown.md](bugs/desktop-module-teardown.md) — module destructors and source registration at exit

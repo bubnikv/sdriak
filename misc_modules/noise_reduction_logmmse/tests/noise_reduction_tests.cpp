@@ -101,6 +101,30 @@ void testOmlsaRunsForHours() {
     expect(before > 18.0 && std::fabs(10 * std::log10(outPower / inPower)) < 1.0, "NR2 lost the signal after 32768 frames");
 }
 
+// Overlapping frames of a full-scale signal add up to slightly more than full scale.
+void testOmlsaLimitsFullScale() {
+    Datablock_Read nr(48000, 10000);
+    std::vector<short> in(4608), out(3 * 4608);
+    long long time = 0;
+    int previous = 0, largestStep = 0, peak = 0;
+    for (int b = 0; b < 60; b++) {
+        for (short& v : in) {
+            v = b < 10 ? 0 : (short)std::lrint(32767 * std::sin(2 * M_PI * 1000 * time / 48000.0));
+            time++;
+        }
+        int count = 0;
+        expect(nr.Data_procese(in.data(), out.data(), (int)in.size(), count) >= 0, "NR2 reported an error");
+        for (int i = 0; i < count; i++) {
+            largestStep = std::max(largestStep, std::abs(out[i] - previous));
+            peak = std::max<int>(peak, out[i]);
+            previous = out[i];
+        }
+    }
+    expect(peak > 32000, "NR2 attenuated a full-scale tone");
+    // The tone itself moves by at most 4300 per sample.
+    expect(largestStep < 10000, "NR2 wrapped a full-scale tone around");
+}
+
 // ---------------------------------------------------------------------------
 // Baseband NR (LogMMSE)
 // ---------------------------------------------------------------------------
@@ -220,6 +244,7 @@ int main() {
     return test_support::run("noise_reduction_tests", [] {
         testOmlsaReducesNoise();
         testOmlsaRunsForHours();
+        testOmlsaLimitsFullScale();
         testGainMatchesTheFormula();
         testBasebandSurvivesSilence();
         testCalibrationSkipsInvalidFrames();

@@ -1,14 +1,8 @@
 #include "LSA_denoise.h"
-#include <algorithm>
 #include <cmath>
 
 // Fixed-point scale of the magnitudes in G_calculate
 static constexpr float kScale = 64.0f;
-
-static short toSample(float v)
-{
-	return (short)std::lrintf(std::clamp(v, -32768.0f, 32767.0f));
-}
 
 void LSA_denoise::Initialize(short wlen)
 {
@@ -28,7 +22,7 @@ void LSA_denoise::Initialize(short wlen)
 	Gc.Initialize(m_frame);
 }
 
-short LSA_denoise::Denoise_process(const short* data_in, short* data_out, int blockInd)
+short LSA_denoise::Denoise_process(const short* data_in, float* data_out, int blockInd)
 {
 	if (data_in == NULL) return -17;
 	if (data_out == NULL) return -18;
@@ -78,7 +72,7 @@ short LSA_denoise::Denoise_process(const short* data_in, short* data_out, int bl
 	fftwf_execute(m_inverse);
 
 	const float scale = 1.0f / (kScale * m_frame);
-	for (int i = 0; i < m_frame; i++) data_out[i] += toSample(time[2 * i] * window[i] * scale);
-	for (int i = 0; i < m_frame; i++) data_out[i + m_hop] += toSample(time[2 * i + 1] * window[i] * scale);
+	for (int i = 0; i < m_frame; i++) data_out[i] += time[2 * i] * window[i] * scale;
+	for (int i = 0; i < m_frame; i++) data_out[i + m_hop] += time[2 * i + 1] * window[i] * scale;
 	return 0;
 }

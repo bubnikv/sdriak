@@ -1,4 +1,6 @@
 #include <math.h>
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include "Datablock_Read.h"
 using namespace std;
@@ -24,15 +26,15 @@ void Datablock_Read::Initial(int MaxDataLen) {
 
 	m_inc_move = log(m_inc) / log(2);
 
-	m_DoubDataBuffer.reset(new short[MaxDataLen + m_wlen]);
+	m_DoubDataBuffer.reset(new float[MaxDataLen + m_wlen]);
 	m_data_in.reset(new short[m_wlen15]);
 	m_data_storage.reset(new short[m_wlen15]);
-	m_process_storage.reset(new int[m_wlen15]);
-	m_data_out.reset(new short[m_wlen15]);
+	m_process_storage.reset(new float[m_wlen15]);
+	m_data_out.reset(new float[m_wlen15]);
 	m_data_resize.reset(new short[MaxDataLen + m_wlen]);
 
-	memset(m_process_storage.get(), 0, m_wlen15 * sizeof(int));
-	memset(m_DoubDataBuffer.get(), 0, (MaxDataLen + m_wlen) * sizeof(short));
+	memset(m_process_storage.get(), 0, m_wlen15 * sizeof(float));
+	memset(m_DoubDataBuffer.get(), 0, (MaxDataLen + m_wlen) * sizeof(float));
 	m_data_rest_length = 0;
 	m_blockInd = 0;
 	LSA.Initialize(m_wlen15);
@@ -69,7 +71,7 @@ short Datablock_Read::Data_procese(short* pInBuffer, short* pOutBuffer,int read_
 
 	for (int k = 0; k < current_frame-1; k+=2, m_blockInd+=2){
 		memcpy(m_data_in.get(), m_data_resize.get() + data_use, m_wlen15 * sizeof(short)); // split into frames
-		memset(m_data_out.get(), 0, sizeof(short)*m_wlen15);
+		memset(m_data_out.get(), 0, sizeof(float)*m_wlen15);
 		m_derr_code=LSA.Denoise_process(m_data_in.get(), m_data_out.get(), m_blockInd);
 
 		if (m_derr_code < 0) return m_derr_code;
@@ -105,14 +107,14 @@ short Datablock_Read::Data_procese(short* pInBuffer, short* pOutBuffer,int read_
 				}
 			}
 		}
-		for (int i = 0; i < Out_Length; i++) {
-			pOutBuffer[i] = m_DoubDataBuffer[i];
-		}
 		data_use += m_wlen;
 	}
+	// Limited only here: the overlapping frames can add up to more than full scale.
+	for (int i = 0; i < Out_Length; i++)
+		pOutBuffer[i] = (short)std::lrintf(std::clamp(m_DoubDataBuffer[i], -32768.0f, 32767.0f));
 	// store the residual samples
 	memcpy(m_data_storage.get(), m_data_resize.get() + data_use, (m_data_rest_length) * sizeof(short));
-	memset(m_DoubDataBuffer.get(), 0, (m_maxdata + m_wlen) * sizeof(short));
+	memset(m_DoubDataBuffer.get(), 0, (m_maxdata + m_wlen) * sizeof(float));
 	}
 	return 0;
 }

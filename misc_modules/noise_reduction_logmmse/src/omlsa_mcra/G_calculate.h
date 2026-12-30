@@ -16,10 +16,10 @@ private:
 	short m_amp_para_double;
 	short m_snpramin;
 	short m_cosen_max, m_cosen_min;  // %:0.1 : 10
-	int m_cosen_pmin, m_cosen_max_min;
+	int m_cosen_max_min;
 	int m_linc, m_linc_move;
 	int m_lwlen, N_wlen1;
-	int m_cosen_pmax, m_w_global, m_wt_global;
+	int m_w_global, m_wt_global;
 	// One value per bin. The upper half mirrors the lower one where it is used.
 	std::vector<int> m_init_S_min, m_init_S, m_init_S_tmp, m_init_p1;
 	std::vector<int> m_post_SNR, m_E_pr_SNR, m_pr_SNR;

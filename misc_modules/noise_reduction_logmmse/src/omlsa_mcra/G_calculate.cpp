@@ -24,8 +24,6 @@ void G_calculate::Initialize(int wlen) {
 	m_snpramin = 0.03*m_num_mag_pow;
 	m_cosen_max = 0.8*m_num_mag_pow;  // %:0.1 : 10
 	m_cosen_min = 0.1*m_num_mag_pow;  // :0.1:10  
-	m_cosen_pmax = 5 * m_num_mag_pow;			// experiments show it must exceed 1.3; no definite upper bound
-	m_cosen_pmin = 1 * m_num_mag_pow;			// best between 1.0 and 1.1
 	m_cosen_max_min = log(8) *m_num_mag_pow;
 	m_w_global = 8; m_wt_global = 17;
 
@@ -101,8 +99,6 @@ int G_calculate::probability(int snr, double logMin) const
 void G_calculate::SpeechAbsenceEstm()
 {
 	unsigned long long sum = 0;
-	int p_frame, mu, cosen_peak;
-	int old_cosen_frame = 0, cosen_frame = 0;  // Q14, far above short in loud frames
 
 	for (int k = 0; k <= (m_linc + m_w_global); k++) {   // needed by the calculations below
 		m_cosen[k] = (m_old_cosen[k] >> 1) + (m_old_cosen[k] >> 2) + (m_E_pr_SNR[k] >> 2);
@@ -137,30 +133,11 @@ void G_calculate::SpeechAbsenceEstm()
 		sum += cosen[k];
 	}
 
-	cosen_frame = sum >> m_linc_move; //10000
-	sum = 0;
-	cosen_peak = std::min(std::max(cosen_frame, m_cosen_pmin), m_cosen_pmax);//10000
+	// Without speech in the frame no bin has any. The level in Q14 is far above
+	// short in loud frames.
+	const int cosen_frame = sum >> m_linc_move;
+	const int p_frame = cosen_frame > m_cosen_min ? m_num_mag_pow : 0;
 
-	if (cosen_frame <= ((cosen_peak * m_cosen_min) >> m_amp_para_double))   // (27)
-		mu = 0;
-	else if (cosen_frame >= ((cosen_peak * m_cosen_max) >> m_amp_para_double))
-		mu = m_num_mag_pow;
-	else
-		mu = m_num_mag_pow * log(cosen_frame  * m_num_mag_pow / cosen_peak / m_cosen_min) / log(m_cosen_max / m_cosen_min);
-
-	if (cosen_frame > m_cosen_min)
-	{
-		if (cosen_frame > old_cosen_frame)
-			p_frame = m_num_mag_pow;
-		else
-		{
-			p_frame = mu;  // rarely taken; for extremely poor SNR conditions
-		}
-	}
-	else
-	{
-		p_frame = 0;
-	}
 	for (int k = 0; k <= m_linc; k++)
 	{
 		m_q[k] = m_num_mag_pow - ((int64_t)m_plocal[k] * m_pglobal[k] * p_frame >> 28);//10000

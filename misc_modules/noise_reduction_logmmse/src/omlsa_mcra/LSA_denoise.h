@@ -10,7 +10,7 @@ public:
 	// wlen: samples in both frames together, 3/2 of one frame. Throws when it
 	// cannot allocate.
 	void Initialize(short wlen);
-	short Denoise_process(const short* data_in, short* data_out, int blockInd);
+	short Denoise_process(const short* data_in, float* data_out, int blockInd);
 
 private:
 	struct Spectrum { std::vector<float> re, im; };  // bins 0 to m_frame/2

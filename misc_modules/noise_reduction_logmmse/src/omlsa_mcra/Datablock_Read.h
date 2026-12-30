@@ -17,10 +17,10 @@ public:
 	int m_sample_rate,m_data_rest_length ;
 	std::unique_ptr<short[]> m_data_in;
 	std::unique_ptr<short[]> m_data_storage;
-	std::unique_ptr<int[]> m_process_storage;
+	std::unique_ptr<float[]> m_process_storage;
 	std::unique_ptr<short[]> m_data_resize;
-	std::unique_ptr<short[]> m_DoubDataBuffer;
-	std::unique_ptr<short[]> m_data_out;
+	std::unique_ptr<float[]> m_DoubDataBuffer;
+	std::unique_ptr<float[]> m_data_out;
 	LSA_denoise LSA;
 	void Initial(int MaxDataLen);  // throws when it cannot allocate
 
