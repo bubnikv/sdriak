@@ -123,7 +123,8 @@ One receiver at a time, with pauses.
 - [ ] **DAB start and reconfiguration** (`c90e8e9e`, `da82c60a`). Enable DAB and
   play an ensemble; replay the Bayern recording across its reconfiguration.
 - [ ] **Audio NR2** (`54d988f0`). Switch it on during long playback: the delay
-  does not grow.
+  does not grow. Speech sounds as clear as before at low volume, and the level
+  beside the switch follows the audio (`af_nr.h`).
 - [ ] **rigctl server** (`d6e199bc`). A logging program reads and sets frequency
   and mode while the GUI is in use.
 - [ ] **Configuration from 1.4.0-rc** (`3657e4b4`). Started on such a

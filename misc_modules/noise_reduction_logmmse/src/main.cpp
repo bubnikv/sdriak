@@ -239,11 +239,10 @@ private:
                                   "Output is mono. Adds roughly one block (~32 ms) of latency.");
             }
             ImGui::SameLine();
-            ImGui::Text("%0.01f", 32767.0 / v->scaled);
+            ImGui::Text("%0.01f", v->recentPeak.load());
             if (ImGui::IsItemHovered()) {
                 ImGui::SetTooltip("Recent peak audio level into the denoiser (1.0 = full scale).\n"
-                                  "The NR processes in 16-bit fixed point and auto-scales to\n"
-                                  "this level to preserve headroom.");
+                                  "Louder than 4.0 is cut off.");
             }
         }
 

@@ -266,27 +266,49 @@ void testAudioSurvivesInvalidSamples() {
     expect(!nr.failed, "Audio NR2 gave up");
 }
 
-// A single huge sample must neither amplify the audio around it nor silence
-// what follows.
+// The denoiser holds audio back over a block. A huge or a loud sample must not
+// change the audio before it, nor silence what follows.
 void testAudioSurvivesHugeSamples() {
-    for (const float huge : { 1000.0f, -1000.0f, std::numeric_limits<float>::max() }) {
+    constexpr int kBlock = 4608;
+    constexpr int kSpikeBlock = 20;
+    constexpr int kSpike = (kSpikeBlock + 1) * kBlock - 1;
+    const auto denoise = [=](float spike) {
         dsp::AFNR_OMLSA_MCRA nr;
         nr.allowed = true;
-        constexpr int kBlock = 4608;
         std::vector<dsp::stereo_t> in(kBlock), out(4 * kBlock);
-        for (int block = 0; block < 30; block++) {
+        std::vector<float> all;
+        for (int block = 0; block < 40; block++) {
             for (int i = 0; i < kBlock; i++) {
-                const float value = 0.3f * std::sin(0.05f * (block * kBlock + i));
+                const int t = block * kBlock + i;
+                // Silence first, so that the tone is not taken for noise.
+                const float value = block < kSpikeBlock - 1 ? 0.0f : 0.7f * std::sin(0.05f * t);
                 in[i] = { value, value };
+                if (t == kSpike && spike != 0.0f) { in[i].l = spike; }
             }
-            if (block == 20) { in[kBlock - 1].l = huge; }
             int wrote = 0;
             nr.process(in.data(), kBlock, out.data(), wrote, (int)out.size());
-            float peak = 0.0f;
-            for (int i = 0; i < wrote; i++) { peak = std::max(peak, std::fabs(out[i].l)); }
-            if (block >= 20) { expect(peak < 5.0f, "Audio NR2 amplified the audio around a huge sample"); }
-            if (block >= 23) { expect(peak > 1e-4f, "Audio NR2 is silent after a huge sample"); }
+            for (int i = 0; i < wrote; i++) { all.push_back(out[i].l); }
         }
+        return all;
+    };
+    // The output has no delay beyond its frames of 1024 samples.
+    constexpr int kFrame = 1024;
+    const auto peak = [](const std::vector<float>& audio, int from, int to) {
+        float result = 0.0f;
+        for (int i = from; i < to; i++) { result = std::max(result, std::fabs(audio[i])); }
+        return result;
+    };
+    const auto control = denoise(0.0f);
+    expect(peak(control, kSpike - 2 * kFrame, kSpike - kFrame) > 0.5f, "Audio NR2 removed the tone of the control run");
+    for (const float spike : { 2.0f, 1000.0f, -1000.0f, std::numeric_limits<float>::max() }) {
+        const auto audio = denoise(spike);
+        expect(audio.size() == control.size(), "a loud sample changed the length of the output");
+        for (int i = 0; i < kSpike - kFrame; i++) {
+            expect(std::fabs(audio[i] - control[i]) < 1e-3f, "a loud sample changed the audio before it");
+        }
+        expect(peak(audio, 0, (int)audio.size()) < 5.0f, "Audio NR2 amplified a loud sample");
+        expect(peak(audio, kSpike + 4 * kBlock, kSpike + 5 * kBlock) > 0.1f * peak(control, kSpike + 4 * kBlock, kSpike + 5 * kBlock),
+               "Audio NR2 is silent after a loud sample");
     }
 }
 

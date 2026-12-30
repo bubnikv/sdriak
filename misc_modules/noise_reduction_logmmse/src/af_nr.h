@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <exception>
 #include <vector>
 #include "omlsa_mcra.h"
@@ -35,14 +36,18 @@ namespace dsp {
             if (sampleRate > 0) { targetSampleRate = sampleRate; }
         }
 
-        // Full scale is 1. The denoiser holds back audio at the previous scale:
-        // an unlimited sample would amplify it, and silence what follows.
+        // Full scale of the audio is 1; louder samples are limited, invalid ones
+        // become silence. The scale must not change: the denoiser holds back
+        // audio of earlier blocks, which would come out at the wrong level.
         static constexpr float kMaxLevel = 4.0f;
-        static float limited(float sample) {
-            return std::isfinite(sample) ? std::clamp(sample, -kMaxLevel, kMaxLevel) : 0.0f;
+        static constexpr float kScale = 32767.0f / kMaxLevel;
+        static short toFixed(float sample) {
+            return std::isfinite(sample) ? (short)(std::clamp(sample, -kMaxLevel, kMaxLevel) * kScale) : 0;
         }
 
-        float scaled = 32767.0;      // amplitude shaper
+        // Falls to a third in about 3 s. Shown in the menu.
+        static constexpr float kPeakDecay = 0.97f;
+        std::atomic<float> recentPeak { 0.0f };
 
         // IN-PLACE: safe (readBuf == writeBuf): the input is copied into
         // `buffer` before any output is written. `capacity` is what writeBuf
@@ -87,19 +92,12 @@ namespace dsp {
             wrote = 0;
             while (buffer.size() - consumed >= (size_t)blockSize && wrote + 3 * blockSize <= capacity) {
                 const stereo_t* block = buffer.data() + consumed;
-                double max = 0;
-                if (scaled < 32757) {
-                    scaled += 10;
-                }
-                // The scale comes first: every sample must fit a short.
+                int peak = 0;
                 for (int q = 0; q < blockSize; q++) {
-                    const float level = std::fabs(limited(block[q].l));
-                    if (level > max) { max = level; }
+                    processIn[q] = toFixed(block[q].l);
+                    peak = std::max<int>(peak, std::abs(processIn[q]));
                 }
-                if (max > 32767/scaled) { scaled = 32767 / max; }
-                for (int q = 0; q < blockSize; q++) {
-                    processIn[q] = limited(block[q].l) * scaled;
-                }
+                recentPeak = std::max(peak / kScale, recentPeak * kPeakDecay);
                 int blockWrote = 0;
                 if (!omlsa_mcra.process(processIn.data(), blockSize, processOut.data(), blockWrote)) {
                     // Not transient, so disable permanently instead of failing on
@@ -114,7 +112,7 @@ namespace dsp {
                 }
                 consumed += blockSize;
                 for (int q = 0; q < blockWrote; q++) {
-                    writeBuf[wrote + q].r = writeBuf[wrote + q].l = processOut[q] / scaled;
+                    writeBuf[wrote + q].r = writeBuf[wrote + q].l = processOut[q] / kScale;
                 }
                 wrote += blockWrote;
             }
