@@ -525,9 +525,10 @@ is only inserted.
     OMLSA engine buffers internally.
 * **Mono.** It processes the left channel only and copies the result to the
   right, so stereo WFM becomes mono.
-* **Stale sample rate (defect).** `setAudioSampleRate()` is called only in
-  `attachAFToRadio()`. A later change of the sink's rate, from a different
-  device or sample-rate setting, is not passed on.
+* **Stale sample rate (defect).** `setAudioSampleRate()` is called in
+  `attachAFToRadio()` and while the module's menu is drawn. With the menu
+  closed, a later change of the sink's rate, from a different device or
+  sample-rate setting, is not passed on.
 
 ---
 
@@ -1029,7 +1030,7 @@ Ordered by payoff for the effort.
    comment argues this gives lower latency there.
 9. **Thread-count reductions.** These buy little latency but cut scheduling
    noise:
-   * start the WFM RDS branch only when RDS is enabled (5 threads);
+   * start the WFM RDS branch only when RDS is enabled (2 threads);
    * fold `Volume` into the stream splitter or the last AF stage;
    * delete `s2m` and `monoPacker` from `audio_sink`;
    * fuse `resamp` and `deemp` into the demodulator.
@@ -1038,7 +1039,8 @@ Ordered by payoff for the effort.
     * a compact single-thread mode for graphs with one VFO and one sink.
 
     Both remove the condition-variable wake-ups between stages. Both are
-    large changes.
+    large changes. The second is worked out in
+    [dsp-pipeline-redesign.md](../todo/dsp-pipeline-redesign.md).
 
 ---
 

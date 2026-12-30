@@ -118,6 +118,8 @@ flags as one snapshot, read by rigctl, Discord and the recorder's filename.
 
 ### 4.2 Fewer DSP threads
 
+Worked out in [dsp-pipeline-redesign.md](dsp-pipeline-redesign.md).
+
 - **Receiver thread.** Replace `dsp::chain` in a radio with one block that
   runs the VFO kernel, IF kernels, demodulator and AF kernels in place.
   Enabling a stage is a flag; no relinking, no idle streams. The pieces are

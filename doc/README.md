@@ -66,9 +66,12 @@ is.
 - [spyserver-streams.md](research/spyserver-streams.md) — SpyServer measured on public servers
 - [ubersdr.md](research/ubersdr.md) — UberSDR directory and native API
 - [openwebrx.md](research/openwebrx.md) — OpenWebRX/OpenWebRX+ protocol and the `iq` mode
+- [dsp-pipelines.md](research/dsp-pipelines.md) — buffers, annotation, threads and rebuilding in 50 other projects (receivers, web servers, drivers, DSP libraries), compared with ours; measurements
 - IQ, audio and waterfall codecs: measured in a separate private study, whose recommendations set the stream-quality defaults
 
 **Todo**
+- [architecture-review.md](todo/architecture-review.md) — shortcomings from driver to loudspeaker, ideas taken from other programs, one order of work across the plans
+- [dsp-pipeline-redesign.md](todo/dsp-pipeline-redesign.md) — proposal: packets with rate, centre and position; bounded queues; one thread per receiver
 - [threading-review.md](todo/threading-review.md) — open threading and receiver-lifecycle work, thread census (~22 → ~8), proposals
 - [kiwisdr-narrow-mode.md](todo/kiwisdr-narrow-mode.md) — KiwiSDR mono SSB as a 4.8 kHz IQ window (design)
 - [openwebrx-bookmarks.md](todo/openwebrx-bookmarks.md) — the receiver's bookmarks on the waterfall

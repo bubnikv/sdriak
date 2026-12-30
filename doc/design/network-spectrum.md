@@ -99,4 +99,4 @@ with `nullptr` restores the splitter feed.
 | OpenWebRX+ ≥ 1.2.129 | the profile's shared FFT | one fixed span | 48 kS/s `iq` window |
 
 Open issues for these paths are in
-[threading-review.md](../todo/threading-review.md) §5.
+[threading-review.md](../todo/threading-review.md) §2.

@@ -719,7 +719,14 @@ Where the code is:
   * libairspy, libairspyhf and libhydrasdr report `transfer->dropped_samples`,
     and the modules ignore it.
   * Dragonlabs' callback receives a `drops` argument, also ignored.
-  * USRP does not check `meta.error_code` for overflow.
+  * USRP does not check `meta.error_code` for overflow. SoapySDR's `OVERFLOW`
+    code is treated like a time-out.
+  * SDRplay's callback receives the number of its first sample and flags for a
+    changed frequency, rate or gain, all ignored.
+  * LimeSDR gets a time stamp with every read, unused. The bladeRF stream is
+    opened in the format without metadata, so it cannot report an overrun.
+  * Hermes, RFspace and SpyServer packets carry sequence numbers that are not
+    checked for gaps. KiwiSDR counts its gaps and shows them.
   * Pattern-B drivers (HackRF, RTL-SDR, Perseus, SDDC, Fobos) report nothing.
 * **The ring does not cover every stall.** At 20 MS/s on HackRF the ring holds
   ~210 ms. A longer stall laps it and loses the whole ring.
@@ -737,10 +744,14 @@ Where the code is:
 
 Removing the ring outright would expose SDDC, FobosSDR, LimeSDR, Perseus, QMX
 and RTL-SDR to any DSP stall longer than 5–35 ms, which is the size of the
-stalls listed in §4.3. Order of work:
+stalls listed in §4.3.
+[dsp-pipeline-redesign.md](../todo/dsp-pipeline-redesign.md) replaces the ring
+as a whole; steps 1, 2 and 4 below are useful with or without it, and step 3 is
+the smaller alternative. Order of work:
 
 1. **Make drops visible.** Log, at a limited rate, `dropped_samples` for the
-   Airspy family, `drops` for Dragonlabs and UHD overflows. It costs little and
+   Airspy family, `drops` for Dragonlabs, UHD and SoapySDR overflows, gaps in
+   SDRplay's sample numbers and in network sequence numbers. It costs little and
    gives the measurement that every later step needs.
 2. **Raise the tolerance at the driver where it is a setting.**
    * RTL-SDR: larger async transfers, for example 16 ms each, giving ~240 ms.
