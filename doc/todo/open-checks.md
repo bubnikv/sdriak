@@ -80,7 +80,9 @@ One receiver at a time, with pauses.
   releases its KiwiSDR receivers when the reception time is over (one local
   receiver), the rigctl client reconnects after the rig's server restarts, the
   scanner goes on and Discord shows a changed frequency. On Android the first
-  three with the screen dark, and the first two with the app in the background.
+  three with the screen dark. Leaving the app there releases the WebSDR
+  receivers at once, and returning reconnects a rig lost meanwhile, also after
+  the activity was destroyed ("Don't keep activities").
 - [ ] **DAB start and reconfiguration** (`c90e8e9e`, `da82c60a`). Enable DAB and
   play an ensemble; replay the Bayern recording across its reconfiguration.
 - [ ] **Audio NR2** (`54d988f0`). Switch it on during long playback: the delay

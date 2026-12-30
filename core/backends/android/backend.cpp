@@ -25,6 +25,7 @@
 #include <gui/icons.h>
 #include <gui/style.h>
 #include <gui/menus/theme.h>
+#include <gui/app_suspension.h>
 #include <gui/ui_dispatcher.h>
 #include <filesystem>
 
@@ -60,6 +61,7 @@ namespace backend {
     // EGL and ImGui contexts, so APP_CMD_INIT_WINDOW must not.
     static bool waitingForWindow = false;
     static bool wasPlayingBeforeSuspend = false;
+    static bool resumePending = false; // announced by the render loop
     static bool restartOnResume = true;
     static common::ScaleState scaleState;
     // Sleep-reset heartbeat state — accessed only from the app thread (same thread as render loop).
@@ -223,6 +225,8 @@ namespace backend {
             // to disk instead of waiting for the auto-save interval.
             saveLifecycleState("APP_CMD_PAUSE");
             gui::mainWindow.setPlayState(false);
+            resumePending = false;
+            gui::setAppSuspended(true);
             break;
         case APP_CMD_STOP:
             flog::warn("APP_CMD_STOP");
@@ -230,6 +234,7 @@ namespace backend {
             break;
         case APP_CMD_RESUME:
             flog::warn("APP_CMD_RESUME");
+            resumePending = true;
             if (sleepScreenDimmed) {
                 resetSleepToActive();
             }
@@ -951,6 +956,13 @@ namespace backend {
                     gui::mainWindow.setPlayState(false);
                     return 0;
                 }
+            }
+
+            // Not in the event handler: it also runs before the dispatcher is
+            // open, which would reject the timers started on resume.
+            if (resumePending) {
+                resumePending = false;
+                gui::setAppSuspended(false);
             }
 
             tasksPending = gui::uiDispatcher().drain();

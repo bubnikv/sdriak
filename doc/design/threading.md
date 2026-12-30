@@ -88,6 +88,13 @@ work that repeats starts the timer again from its callback, so intervals missed
 during a pause are not caught up. The callback runs before the frame, ahead of
 the frame's input handling, and also without a frame.
 
+Android stops playback when the user leaves the app, and may end the process
+then. Timers go on: a deadline must hold, and a frozen process runs an overdue
+one once when it continues. A module that has no use for its work in that time
+handles [`gui::onAppSuspended()`](../../core/src/gui/app_suspension.h):
+`rigctl_client` pauses its timer, `websdr_view` releases its receivers. The dark
+sleep phase is no suspension.
+
 Which mechanism for what:
 
 | Need | Use |

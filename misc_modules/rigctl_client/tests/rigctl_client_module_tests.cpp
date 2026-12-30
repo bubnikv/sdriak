@@ -5,6 +5,7 @@
 #include "frameless_ui.h"
 
 #include <core.h>
+#include <gui/app_suspension.h>
 #include <gui/gui.h>
 #include <module.h>
 #include <signal_path/signal_path.h>
@@ -111,12 +112,27 @@ namespace {
                 return command.find("F 7250000") != std::string::npos;
             }, 2s), "the reconnected rig is not tuned");
 
+            // A suspended app leaves a lost rig alone and resumes it later.
+            gui::setAppSuspended(true);
+            rig->close();
+            const auto until = Clock::now() + 1500ms; // the first retry is due after 1 s
+            frameless_ui::passesUntil([&] { return Clock::now() >= until; }, 2s);
+            expect(!listener->accept(nullptr, 50), "the client reconnected while the app was suspended");
+            gui::setAppSuspended(false);
+            rig = acceptRig(*listener, "7300000");
+            expect(showsFrequency(7300000), "the client did not take over the rig after a resume");
+
             module->disable();
             expect(frameless_ui::passesUntil([&] {
                 uint8_t byte;
                 rig->recv(&byte, 1, false, 1);
                 return !rig->isOpen();
             }, 2s), "disabling the module did not disconnect the rig");
+            gui::setAppSuspended(true);
+            gui::setAppSuspended(false);
+            const auto end = Clock::now() + 200ms;
+            frameless_ui::passesUntil([&] { return Clock::now() >= end; }, 1s);
+            expect(!listener->accept(nullptr, 50), "a resume connected a stopped client");
         }
         _DELETE_INSTANCE_(module);
         gui::uiDispatcher().close();

@@ -2,6 +2,7 @@
 
 #include <config.h>
 #include <core.h>
+#include <gui/app_suspension.h>
 #include <gui/gui.h>
 #include <gui/style.h>
 #include <gui/ui_timer.h>
@@ -41,9 +42,11 @@ public:
             if (saved.tryGet("ifFreq", savedIf) && std::isfinite(savedIf)) { ifFreq = savedIf; }
         }
         gui::menu.registerEntry(this->name, menuHandler, this, nullptr);
+        gui::onAppSuspended().bindHandler(&suspendHandler);
     }
 
     ~RigctlClientModule() {
+        gui::onAppSuspended().unbindHandler(&suspendHandler);
         stop();
         gui::menu.removeEntry(name);
     }
@@ -72,7 +75,8 @@ private:
         }
     }
 
-    // From start() to stop(), also while the window draws no frame.
+    // From start() to stop(), also while the window draws no frame, but not
+    // while the app is suspended.
     void serviceSession() {
         const auto now = Connection::Clock::now();
         serviceTimer.start(now + kServiceInterval);
@@ -92,6 +96,14 @@ private:
         if (const auto frequency = connection.initialFrequency()) {
             sigpath::sourceManager.reportPanadapterFrequency(*frequency);
         }
+    }
+
+    // Nothing plays while the app is suspended. The connection stays open; a
+    // loss is noticed on resume.
+    static void suspended(bool suspended, void* ctx) {
+        auto& module = *static_cast<RigctlClientModule*>(ctx);
+        if (suspended) { module.serviceTimer.stop(); }
+        else if (module.connection.state() != Connection::State::Idle) { module.serviceSession(); }
     }
 
     static void menuHandler(void* ctx) {
@@ -160,6 +172,7 @@ private:
 
     Connection connection;
     gui::UiTimer serviceTimer{[this] { serviceSession(); }};
+    EventHandler<bool> suspendHandler{suspended, this};
 };
 
 MOD_EXPORT void _INIT_() {

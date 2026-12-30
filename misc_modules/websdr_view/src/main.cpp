@@ -11,6 +11,7 @@
 
 #include <imgui.h>
 #include <module.h>
+#include <gui/app_suspension.h>
 #include <gui/gui.h>
 #include <gui/style.h>
 #include <gui/ui_timer.h>
@@ -312,9 +313,11 @@ public:
         frameDrawHandler.ctx = this;
         frameDrawHandler.handler = _frameDrawHandler;
         gui::mainWindow.onFrameDraw.bindHandler(&frameDrawHandler);
+        gui::onAppSuspended().bindHandler(&suspendHandler);
     }
 
     ~ReportsMonitorModule() {
+        gui::onAppSuspended().unbindHandler(&suspendHandler);
         gui::mainWindow.onFrameDraw.unbindHandler(&frameDrawHandler);
         gui::menu.removeEntry(name);
         for (auto &receiver: receivers) {
@@ -449,6 +452,13 @@ private:
     std::string name;
     bool enabled = true;
     EventHandler<MainWindow::FrameDrawArgs> frameDrawHandler;
+    // Nobody watches a suspended app: free the receivers' slots at once.
+    EventHandler<bool> suspendHandler{
+        [](bool suspended, void* ctx) {
+            if (!suspended) { return; }
+            for (auto& receiver : static_cast<ReportsMonitorModule*>(ctx)->receivers) { receiver->stop(); }
+        }, this
+    };
 };
 
 MOD_EXPORT void _INIT_() {
