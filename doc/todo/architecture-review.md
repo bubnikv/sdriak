@@ -236,17 +236,17 @@ decision (§7).
 
 ### 3.8 Every source and sink repeats the same plumbing
 
-34 source modules hold 20 240 lines in their main files. Most contain their own
+34 source modules hold about 20 200 lines in their main files. Most contain their own
 receive loop or callback, sample conversion, collection into blocks, block size
 rule and shutdown order. The six sinks do the same with packers and callbacks.
 Consequences:
 
-- **A lost device goes unnoticed.** 21 of the 34 sources have no code that
+- **A lost device goes unnoticed.** 19 of the 34 sources have no code that
   reports a failed stream to the application; one of them, QMX, shows the error
   in its own menu. In bladeRF, LimeSDR and USRP the receive loop ends on an
   error and Play stays on (read from the code, not reproduced).
 - **Improvements do not spread.** The common play request with a time-out for the
-  first samples (`sources::PlaybackRequest`) exists, but only five sources use
+  first samples (`sources::PlaybackRequest`) exists, but only seven sources use
   it.
 - **Conversions differ.** SDRplay converts sample by sample; others use VOLK.
 
@@ -315,7 +315,7 @@ OpenWebRX+ prints its tree of stages. FFmpeg logs why a graph was rebuilt.
 | Wanted frequency and bandwidth of a VFO | Tuning model in the core, as an offset | The same, absolute | Snapshot; the waterfall draws it and sends commands |
 | Radio settings | 26 fields in `RadioModule`, copied to the filters by setters | One settings value per receiver | Snapshot |
 | Spectrum, level, SNR | Waterfall widget | Spectrum service in the core | Frames with a header |
-| Play, starting, failed | Main window, and `running` in every source | Source session in the core | Snapshot |
+| Play, starting, failed | `sources::PlaybackSession` in the core, and `running` in every source | The session alone | Snapshot |
 
 The rule is the one of the UI plan: one owner, commands in, snapshots out. The
 wanted frequency is **absolute**. An offset from the centre changes its meaning
