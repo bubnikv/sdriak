@@ -70,5 +70,6 @@
         "core/src/signal_path/source.cpp": 2,
         "core/src/signal_path/vfo_manager.cpp": 1,
         "core/src/signal_path/vfo_manager.h": 1
-    }
+    },
+    "source-not-unregistered": {}
 }

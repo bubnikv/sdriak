@@ -37,7 +37,7 @@ in lexical instance-name order. Source removal emits `onSourceUnregistered`.
 The source-menu callback refreshes its list and immediately reselects the
 current source, or the first remaining source if that name disappeared.
 
-The confirmed failure sequence in the current desktop build is:
+The confirmed failure sequence, with a FobosSDR module that did not unregister, is:
 
 1. Removing `File Source` makes the menu fall back to `FobosSDR`.
 2. `FobosSDR Source` is deleted next. Its destructor does not call
@@ -55,20 +55,12 @@ HackRF appears in the call stack because its unregister operation triggers the
 event that next touches the stale FobosSDR handler; HackRF is not the owner of
 the corrupted handler.
 
-## Known registration imbalances
+## Registration balance
 
-The audit found source modules that register a handler but do not unregister it
-from their destructor:
-
-- `dragonlabs_source`
-- `fobossdr_source`
-- `harogic_source`
-- `kcsdr_source`
-- `rfnm_source`
-- `sddc_source`
-
-Fixing FobosSDR alone removes the confirmed crash path but leaves equivalent
-use-after-free paths in other module combinations.
+Every source module stops its device and unregisters its handler in its
+destructor, which rules out step 2 of the sequence above;
+`scripts/check_architecture.py` enforces the unregister call. The shutdown phase
+below is still missing.
 
 ## Required post-release fix
 
@@ -85,7 +77,7 @@ instance destruction:
 6. Call every module's `_END_()` only after its instances are gone.
 7. Shut down the backend and core config in a documented dependency order.
 
-Also make every source registration ownership-balanced. A typical source
+Every source registration must stay ownership-balanced. A typical source
 destructor should stop its device and unregister its handler before the object
 or its native-library state becomes invalid:
 
