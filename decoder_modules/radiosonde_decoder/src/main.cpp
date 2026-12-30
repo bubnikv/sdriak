@@ -81,13 +81,11 @@ RadiosondeDecoderModule::RadiosondeDecoderModule(std::string name)
 	outputSessions.erase(std::remove_if(outputSessions.begin(), outputSessions.end(),
 		[](const auto& session) { return session.expired(); }), outputSessions.end());
 	outputSessions.push_back(log);
-	gui::mainWindow.onFrameDraw.bindHandler(&frameHandler);
 	gui::menu.registerEntry(name, menuHandler, this, this);
 }
 
 RadiosondeDecoderModule::~RadiosondeDecoderModule()
 {
-	gui::mainWindow.onFrameDraw.unbindHandler(&frameHandler);
 	gui::menu.removeEntry(name);
 	disable();
 	log->retire();
@@ -347,6 +345,7 @@ RadiosondeDecoderModule::changeOutput(SondeLog::File file, LogOutput& output, bo
 	if (output.enabled) path = output.filename;
 	if (const auto request = log->setFile(file, std::move(path))) {
 		output.request = request;
+		outputTimer.start(gui::UiTimer::Clock::now() + OutputPollInterval);
 		output.committedFilename = output.filename;
 	} else {
 		output.enabled = previouslyEnabled;
@@ -372,6 +371,9 @@ RadiosondeDecoderModule::pollOutputs()
 {
 	pollOutput(SondeLog::GPX, gpxOutput, "gpxPath");
 	pollOutput(SondeLog::PTU, ptuOutput, "ptuPath");
+	if (gpxOutput.request || ptuOutput.request) {
+		outputTimer.start(gui::UiTimer::Clock::now() + OutputPollInterval);
+	}
 }
 
 void

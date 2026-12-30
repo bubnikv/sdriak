@@ -8,7 +8,8 @@
 #include <signal_path/signal_path.h>
 #include "decode/decoder.hpp"
 #include "sonde_log.h"
-#include <gui/main_window.h>
+#include <gui/ui_timer.h>
+#include <chrono>
 
 /* Display name, bandwidth, decoder */
 typedef std::tuple<const char*, float, radiosonde::DecoderBlock*> sondespec_t;
@@ -62,9 +63,9 @@ private:
 	Snapshot displayedTelemetry;
 	std::shared_ptr<SondeLog> log = std::make_shared<SondeLog>();
 	uint64_t track = 1; // Advanced on the owner after the active decoder has stopped.
-	EventHandler<MainWindow::FrameDrawArgs> frameHandler{
-		[](MainWindow::FrameDrawArgs, void* ctx) { static_cast<RadiosondeDecoderModule*>(ctx)->pollOutputs(); }, this
-	};
+	// Runs while a log file is being opened or closed, also without a frame.
+	static constexpr std::chrono::milliseconds OutputPollInterval{50};
+	gui::UiTimer outputTimer{[this] { pollOutputs(); }};
 
 	static void menuHandler(void *ctx);
 	static void sondeDataHandler(SondeFullData *data, void *ctx);

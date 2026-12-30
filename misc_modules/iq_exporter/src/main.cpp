@@ -4,10 +4,12 @@
 #include <module.h>
 #include <utils/freq_formatting.h>
 #include <gui/gui.h>
+#include <gui/ui_timer.h>
 #include <gui/style.h>
 #include <utils/optionlist.h>
 #include <utils/session_worker.h>
 #include <algorithm>
+#include <chrono>
 #include <dsp/sink/handler_sink.h>
 #include <signal_path/signal_path.h>
 #include <gui/dialogs/dialog_box.h>
@@ -116,11 +118,9 @@ public:
 
         // Register menu entry
         gui::menu.registerEntry(name, menuHandler, this, this);
-        if (!core::args["server"].b()) { gui::mainWindow.onFrameDraw.bindHandler(&frameHandler); }
     }
 
     ~IQExporterModule() {
-        if (!core::args["server"].b()) { gui::mainWindow.onFrameDraw.unbindHandler(&frameHandler); }
         // Un-register menu entry
         gui::menu.removeEntry(name);
 
@@ -174,6 +174,7 @@ public:
             if (!networkWorker) { networkWorker = std::make_unique<SessionWorker>(); }
             networkWorker->submit([next] { next->run(); });
             std::atomic_store(&session, std::move(next));
+            scheduleService();
         }
         catch (const std::exception& e) {
             reportError(e.what());
@@ -181,6 +182,7 @@ public:
     }
 
     void stop() {
+        serviceTimer.stop();
         if (auto previous = std::atomic_exchange(&session, std::shared_ptr<ExportSession>{})) {
             previous->cancel();
         }
@@ -356,13 +358,15 @@ private:
         flog::error("[IQExporter] {}", reason);
     }
 
-    static void serviceSession(MainWindow::FrameDrawArgs, void* ctx) {
-        auto& module = *static_cast<IQExporterModule*>(ctx);
-        if (const auto active = module.activeSession()) {
-            const auto status = active->status();
-            if (status == ExportSession::Status::Failed) { module.reportError(active->error()); }
-            if (status == ExportSession::Status::Failed || status == ExportSession::Status::Closed) { module.stop(); }
-        }
+    void scheduleService() { serviceTimer.start(gui::UiTimer::Clock::now() + ServiceInterval); }
+
+    void serviceSession() {
+        const auto active = activeSession();
+        if (!active) { return; }
+        const auto status = active->status();
+        if (status == ExportSession::Status::Failed) { reportError(active->error()); }
+        if (status == ExportSession::Status::Failed || status == ExportSession::Status::Closed) { stop(); }
+        else { scheduleService(); }
     }
 
     static void dataHandler(dsp::complex_t* data, int count, void* ctx) {
@@ -401,9 +405,11 @@ private:
     dsp::stream<dsp::complex_t> iqStream;
     dsp::sink::Handler<dsp::complex_t> handler;
 
-    EventHandler<MainWindow::FrameDrawArgs> frameHandler{serviceSession, this};
     std::unique_ptr<SessionWorker> networkWorker;
     std::shared_ptr<ExportSession> session;
+    // Ends a closed or failed session, also while the window draws no frame.
+    static constexpr std::chrono::milliseconds ServiceInterval{250};
+    gui::UiTimer serviceTimer{[this] { serviceSession(); }};
 };
 
 MOD_EXPORT void _INIT_() {
