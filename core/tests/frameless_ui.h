@@ -3,10 +3,13 @@
 // app loop run without drawing a frame.
 #include "test_support.h"
 
+#include <gui/gui.h>
 #include <gui/ui_dispatcher.h>
 #include <imgui.h>
 #include <imgui_internal.h>
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <thread>
 
@@ -44,6 +47,35 @@ namespace frameless_ui {
         test_support::expect(target != nullptr, "the module did not draw its window");
         ImGui::ActivateItemByID(ImHashStr(label, 0, target->ID));
         frame(draw);
+    }
+
+    // Sends the main waterfall an empty spectrum at the default rate, as the
+    // receive path does with or without frames.
+    class EmptySpectrum {
+    public:
+        EmptySpectrum() : m_thread([this] {
+            while (!m_stop) {
+                if (float* line = gui::waterfall.getFFTBuffer()) {
+                    std::fill_n(line, gui::waterfall.getRawFFTSize(), -140.0f);
+                    gui::waterfall.pushFFT();
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+        }) {}
+        ~EmptySpectrum() { m_stop = true; m_thread.join(); }
+
+    private:
+        std::atomic<bool> m_stop{false};
+        std::thread m_thread;
+    };
+
+    // Shows this span and selects the VFO for the user.
+    inline void showSpan(double centre, double width, const std::string& vfo) {
+        gui::waterfall.setRawFFTSize(1024);
+        gui::waterfall.setBandwidth(width);
+        gui::waterfall.setViewBandwidth(width);
+        gui::waterfall.setCenterFrequency(centre);
+        gui::waterfall.selectedVFO = vfo;
     }
 
     // Passes of the app loop without a frame, until the predicate holds.

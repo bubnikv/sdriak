@@ -78,8 +78,9 @@ One receiver at a time, with pauses.
   `\stop` over rigctl. On Android: playback resumes after suspend.
 - [ ] **Work without a frame** (`ui_timer.h`). Window minimized: WebSDR View
   releases its KiwiSDR receivers when the reception time is over (one local
-  receiver), and the rigctl client reconnects after the rig's server restarts.
-  On Android the same with the app in the background.
+  receiver), the rigctl client reconnects after the rig's server restarts, the
+  scanner goes on and Discord shows a changed frequency. On Android the first
+  three with the screen dark, and the first two with the app in the background.
 - [ ] **DAB start and reconfiguration** (`c90e8e9e`, `da82c60a`). Enable DAB and
   play an ensemble; replay the Bayern recording across its reconfiguration.
 - [ ] **Audio NR2** (`54d988f0`). Switch it on during long playback: the delay

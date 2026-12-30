@@ -1,6 +1,7 @@
 #include <core.h>
 #include <discord_rpc.h>
 #include <gui/gui.h>
+#include <gui/ui_timer.h>
 #include <module.h>
 #include <radio_interface.h>
 #include <utils/session_worker.h>
@@ -131,13 +132,11 @@ namespace {
 class DiscordIntegrationModule : public ModuleManager::Instance {
 public:
     ~DiscordIntegrationModule() override {
-        if (attached) { gui::mainWindow.onFrameDraw.unbindHandler(&frameHandler); }
         disable();
     }
 
     void postInit() override {
         if (attached || core::args["server"].b()) { return; }
-        gui::mainWindow.onFrameDraw.bindHandler(&frameHandler);
         attached = true;
         if (enabled) { enable(); }
     }
@@ -147,7 +146,7 @@ public:
         if (!attached || session) { return; }
         session = std::make_shared<PresenceSession>();
         activeSession = session;
-        nextSample = {};
+        sampleTimer.start(Clock::now());
         presenceWorker().submit([lease = session] {
             try { lease->run(); }
             catch (const std::exception& e) { flog::warn("Discord presence worker: {}", e.what()); }
@@ -157,6 +156,7 @@ public:
 
     void disable() override {
         enabled = false;
+        sampleTimer.stop();
         if (!session) { return; }
         session->cancel();
         session.reset();
@@ -168,10 +168,7 @@ public:
 
 private:
     void sample() {
-        if (!session) { return; }
-        const auto now = Clock::now();
-        if (now < nextSample) { return; }
-        nextSample = now + 250ms;
+        sampleTimer.start(Clock::now() + 250ms);
 
         PresenceSnapshot snapshot{static_cast<double>(gui::freqSelect.frequency), gui::waterfall.selectedVFO};
         if (!snapshot.vfo.empty()) {
@@ -184,11 +181,8 @@ private:
 
     bool enabled = true;
     bool attached = false;
-    Clock::time_point nextSample{};
     std::shared_ptr<PresenceSession> session;
-    EventHandler<MainWindow::FrameDrawArgs> frameHandler{
-        [](MainWindow::FrameDrawArgs, void* ctx) { static_cast<DiscordIntegrationModule*>(ctx)->sample(); }, this
-    };
+    gui::UiTimer sampleTimer{[this] { sample(); }};
 };
 
 MOD_EXPORT void _INIT_() {}

@@ -5,6 +5,7 @@
 #include <gui/menus/source.h>
 #include <gui/style.h>
 #include <gui/ui_dispatcher.h>
+#include <gui/ui_timer.h>
 #include <gui/widgets/narrow_iq_notice.h>
 #include <signal_path/playback_session.h>
 #include <signal_path/signal_path.h>
@@ -29,7 +30,6 @@ public:
     explicit ScannerModule(std::string name) : name(std::move(name)) {
         if (core::args["server"].b()) { return; }
         gui::menu.registerEntry(this->name, menuHandler, this, NULL);
-        gui::mainWindow.onFrameDraw.bindHandler(&frameHandler);
         sources::playbackSession().onPlayingChanged.bindHandler(&playHandler);
         sigpath::vfoManager.onVfoDeleted.bindHandler(&vfoDeletedHandler);
         attached = true;
@@ -40,7 +40,6 @@ public:
         if (!attached) { return; }
         sigpath::vfoManager.onVfoDeleted.unbindHandler(&vfoDeletedHandler);
         sources::playbackSession().onPlayingChanged.unbindHandler(&playHandler);
-        gui::mainWindow.onFrameDraw.unbindHandler(&frameHandler);
         gui::menu.removeEntry(name);
     }
 
@@ -63,6 +62,8 @@ private:
     using Clock = scanner::Clock;
     static constexpr int MaxBins = 16384;
     static constexpr auto ScanPeriod = std::chrono::milliseconds(100);
+    // Shorter than a frame at 60 Hz: with frames, each one checks the scan.
+    static constexpr auto TickInterval = std::chrono::milliseconds(15);
 
     struct Target {
         double frequency;
@@ -212,10 +213,12 @@ private:
         reception = {true, {}};
         running = true;
         tune(settings.start);
+        tickTimer.start(Clock::now() + TickInterval);
     }
 
     void stop() {
         running = false;
+        tickTimer.stop();
         reception = {};
         cancelSearch();
     }
@@ -252,8 +255,13 @@ private:
         nextSample = settledAt;
     }
 
+    // The next frame applies the user's tuning.
+    static bool inputPending() { return gui::freqSelect.frequencyChanged || gui::waterfall.centerFreqMoved; }
+
+    // From start() to stop(), also while the window draws no frame.
     void tick() {
-        if (!running) { return; }
+        tickTimer.start(Clock::now() + TickInterval);
+        if (inputPending()) { return; }
         const auto observed = selectedTarget();
         if (!observed || generation != gui::uiDispatcher().generation()) { stop(); return; }
         const auto now = Clock::now();
@@ -301,13 +309,12 @@ private:
     }
 
     void apply(std::shared_ptr<SearchJob> job) {
-        // Frame ticks also consume a ready result if the dispatcher rejected
+        // Ticks also consume a ready result if the dispatcher rejected
         // the notification. In either path only the still-pending job wins.
         if (job != pending || !job->ready.load(std::memory_order_acquire)) { return; }
         cancelSearch();
         const auto observed = selectedTarget();
-        if (!observed || !observed->matches(job->target) ||
-            gui::freqSelect.frequencyChanged || gui::waterfall.centerFreqMoved) { return; }
+        if (!observed || !observed->matches(job->target) || inputPending()) { return; }
 
         reception = job->result.reception;
         if (job->result.tune) {
@@ -336,9 +343,7 @@ private:
     std::shared_ptr<SearchJob> pending;
     SessionWorker worker;
 
-    EventHandler<MainWindow::FrameDrawArgs> frameHandler{
-        [](MainWindow::FrameDrawArgs, void* ctx) { static_cast<ScannerModule*>(ctx)->tick(); }, this
-    };
+    gui::UiTimer tickTimer{[this] { tick(); }};
     EventHandler<bool> playHandler{
         [](bool playing, void* ctx) {
             if (!playing) { static_cast<ScannerModule*>(ctx)->stop(); }
