@@ -3,6 +3,7 @@
 #include <utils/flog.h>
 #include <module.h>
 #include <gui/gui.h>
+#include <signal_path/playback_session.h>
 #include <signal_path/signal_path.h>
 #include <core.h>
 #include <gui/style.h>
@@ -95,7 +96,7 @@ public:
     ~SDRIAKServerSourceModule() {
         // Server mode: the constructor returned before registering.
         if (core::args["server"].b()) { return; }
-        if (running) { gui::mainWindow.setPlayState(false); }
+        if (running) { sources::playbackSession().stop(); }
         retireSession();
         sigpath::remoteRegistry.unregisterHandler(remote::RemoteKind::SDRIAKServer);
         sigpath::sourceManager.unregisterSource("SDRIAK Server");
@@ -108,7 +109,7 @@ public:
     }
 
     void disable() {
-        if (running) { gui::mainWindow.setPlayState(false); }
+        if (running) { sources::playbackSession().stop(); }
         enabled = false;
     }
 
@@ -123,14 +124,14 @@ private:
             // The source manager attaches our stream after this callback.
             source.remoteStateNeedsApply = true;
         }
-        gui::mainWindow.playButtonLocked = !source.connected();
+        sources::playbackSession().playLocked = !source.connected();
     }
 
     static void menuDeselected(void* ctx) {
         auto& source = *static_cast<SDRIAKServerSourceModule*>(ctx);
         if (source.connecting()) { source.retireSession(); }
         source.playbackFailure.reset();
-        gui::mainWindow.playButtonLocked = false;
+        sources::playbackSession().playLocked = false;
         sigpath::sourceManager.clearTuningLimits();
     }
 
@@ -155,7 +156,7 @@ private:
                 }
             }
         }
-        gui::mainWindow.playButtonLocked = !connected() || session->startupActionPending();
+        sources::playbackSession().playLocked = !connected() || session->startupActionPending();
         if (!connected()) {
             if (running && !session) { connectionFailed(connectionError); }
             return;
@@ -165,12 +166,12 @@ private:
         session->takeStartupActionError(startupActionError);
         server::Session::PlaybackFailure failure;
         if (session->takePlaybackFailure(failure) && failure.playbackId == playRequest) {
-            gui::mainWindow.reportPlaybackFailure(failure.reason);
+            sources::playbackSession().fail(failure.reason);
             playbackFailure = std::move(failure);
         }
         if (playbackFailure && playbackFailure->sourceId != client->remoteSourceId()) {
             playbackFailure.reset();
-            gui::mainWindow.clearPlaybackFailure();
+            sources::playbackSession().clearFailure();
         }
 
         // A pending rate must reach the local graph before new playback.
@@ -196,12 +197,12 @@ private:
         if (!playRequest) {
             std::vector<server::Client::MenuAction> edits;
             if (auto error = client->collectStartupEdits(edits); !error.empty()) {
-                gui::mainWindow.reportPlaybackFailure(std::move(error));
+                sources::playbackSession().fail(std::move(error));
                 return;
             }
             playRequest = session->play(frequency, std::move(edits));
             if (!playRequest) {
-                gui::mainWindow.reportPlaybackFailure("The remote menu is busy. Press Play again after its settings have synced");
+                sources::playbackSession().fail("The remote menu is busy. Press Play again after its settings have synced");
                 return;
             }
             client->markStartupEditsSubmitted();
@@ -211,7 +212,7 @@ private:
         if (session->receivedFirstIq(playRequest)) {
             client->clearStartupEdits();
             playbackFailure.reset();
-            gui::mainWindow.confirmPlaybackStarted();
+            sources::playbackSession().confirm();
         }
     }
 
@@ -232,7 +233,7 @@ private:
         auto& source = *static_cast<SDRIAKServerSourceModule*>(ctx);
         if (source.running) { return; }
         source.running = true;
-        gui::mainWindow.deferPlaybackStart();
+        sources::playbackSession().defer();
         if (!source.session) { source.tryConnect(); }
     }
 
@@ -440,17 +441,17 @@ private:
 
     void connectionFailed(std::string error) {
         if (error.empty()) { error = "Could not connect to the SDRIAK server"; }
-        if (running) { gui::mainWindow.reportPlaybackFailure(error); }
+        if (running) { sources::playbackSession().fail(error); }
         retireSession();
         connectionError = std::move(error);
         serverBusy = connectionError == "Server busy";
         authFailed = connectionError == "Authentication failed";
-        gui::mainWindow.playButtonLocked = true;
+        sources::playbackSession().playLocked = true;
     }
 
     // The remote browser's Connect: the browser has selected this source.
     void connectRemote(const remote::RemoteEntry& entry) {
-        if (running) { gui::mainWindow.setPlayState(false); }
+        if (running) { sources::playbackSession().stop(); }
         retireSession();
         std::snprintf(hostname, sizeof hostname, "%s", entry.target.host.c_str());
         port = entry.target.port;

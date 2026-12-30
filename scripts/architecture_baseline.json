@@ -22,7 +22,6 @@
         "source_modules/qmx_source": 3,
         "source_modules/qmxserver_source": 4,
         "source_modules/rfspace_source": 2,
-        "source_modules/sdriak_server_source": 14,
         "source_modules/sdrplay_source": 1,
         "source_modules/spectran_http_source": 2,
         "source_modules/spectran_source": 5,
