@@ -7,7 +7,6 @@
 #include "../dsp/window/blackman_harris.h"
 #include "../dsp/window/blackman_harris7.h"
 #include <utils/flog.h>
-#include <gui/gui.h>
 #include <core.h>
 #include <memory>
 #include <vector>
@@ -515,7 +514,7 @@ void IQFrontEnd::genFFTWindow(float* buf, int size) {
     }
 }
 
-void IQFrontEnd::updateFFTPath(bool updateWaterfall, int newFFTSize) {
+void IQFrontEnd::updateFFTPath(bool restartDisplay, int newFFTSize) {
     // A provider owns the waterfall and fftIn gets no samples: keep the
     // request for setSpectrumProvider(nullptr), which rebuilds everything.
     if (_spectrumProvider) {
@@ -581,8 +580,8 @@ void IQFrontEnd::updateFFTPath(bool updateWaterfall, int newFFTSize) {
     // Clear the rest of the FFT input buffer
     dsp::buffer::clear<fftwf_complex>(fftInBuf, _fftSize - _nzFFTSize, _nzFFTSize);
 
-    // Update waterfall (TODO: This is annoying, it makes this module non testable and will constantly clear the waterfall for any reason)
-    if (updateWaterfall) { gui::waterfall.setRawFFTSize(_fftSize); }
+    // Before the next line in the new size is written.
+    if (restartDisplay) { onFFTRestart.emit(_fftSize); }
 
     // The branch is restarted by the guards above, on the way out.
 }

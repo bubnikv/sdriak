@@ -1,6 +1,5 @@
 #include "test_support.h"
 
-#include <gui/gui.h>
 #include <signal_path/signal_path.h>
 #include <signal_path/server_zoom.h>
 #include <signal_path/spectrum_frame.h>
@@ -128,6 +127,10 @@ void testLocalFftHandoff() {
     };
     frontend.init(&input, localSize, false, 1, false, localSize, 1, IQFrontEnd::RECTANGULAR,
                   acquire, release, &destination);
+    // A display must have the local size back before the first local line.
+    int displaySize = localSize;
+    EventHandler<int> restarted{ [](int size, void* ctx) { *static_cast<int*>(ctx) = size; }, &displaySize };
+    frontend.onFFTRestart.bindHandler(&restarted);
     Stop stop{frontend, destination};
     frontend.start();
     for (int i = 0; i < 3; ++i) {
@@ -153,10 +156,10 @@ void testLocalFftHandoff() {
         const bool wroteBeforeHandoff = destination.rows.load() == i + 1;
         allowWrite.join();
         expect(acquired && wroteBeforeHandoff, "server provider took ownership while the local FFT was writing");
-        gui::waterfall.setRawFFTSize(serverSize);
+        displaySize = serverSize;
         destination.bins.resize(serverSize);
         frontend.setSpectrumProvider(nullptr);
-        expect(gui::waterfall.getRawFFTSize() == localSize, "fallback did not restore local FFT size");
+        expect(displaySize == localSize, "fallback did not restore local FFT size");
         destination.bins.resize(localSize);
     }
 }

@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <complex>
 #include <gui/widgets/waterfall.h>
+#include <gui/widgets/volume_slider.h>
 #include <gui/widgets/frequency_select.h>
 #include <signal_path/iq_frontend.h>
 #include <gui/icons.h>
@@ -668,7 +669,7 @@ void MainWindow::draw() {
         // the row. meterMin wins if the labels need more than 350 dp.
         meterDrawWidth = std::min(meterWidth, std::max(350.0f * style::uiScale, meterMin));
     }
-    sigpath::sinkManager.showVolumeSlider(gui::waterfall.selectedVFO, "##_sdrpp_main_volume_", volumeWidth, btnSize.x, toolbarButtonPadding, true);
+    ImGui::VolumeSlider(gui::waterfall.selectedVFO, "##_sdrpp_main_volume_", volumeWidth, btnSize.x, toolbarButtonPadding, true);
 
     ImGui::SameLine();
 

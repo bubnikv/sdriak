@@ -101,6 +101,11 @@ One receiver at a time, with pauses.
   changing the profile moves the display to the new band.
   VFOs keep their colours after a restart, and the frequency display stops at
   the limits of a source that has them, such as an RTL-SDR.
+- [ ] **Sinks menu, volume and FFT size** (`volume_slider.cpp`, `tuning_display.cpp`).
+  The volume slider and mute button look and work as before in the top bar and in
+  the Sinks menu, and a selected audio device is kept after a restart. Changing
+  the FFT size clears the waterfall and goes on in the new resolution, also after
+  a source with a server waterfall was used.
 - [ ] **DAB start and reconfiguration** (`c90e8e9e`, `da82c60a`). Enable DAB and
   play an ensemble; replay the Bayern recording across its reconfiguration.
 - [ ] **Audio NR2** (`54d988f0`). Switch it on during long playback: the delay

@@ -25,6 +25,7 @@ namespace gui {
         EventHandler<std::string> vfoAdded{ [](std::string name, void*) {
             waterfall.addVFO(name, *sigpath::tuningModel.findVfo(name));
         }, nullptr };
+        EventHandler<int> fftRestart{ [](int size, void*) { waterfall.setRawFFTSize(size); }, nullptr };
         EventHandler<std::string> vfoRemove{ [](std::string name, void*) { waterfall.removeVFO(name); }, nullptr };
     }
 
@@ -34,6 +35,7 @@ namespace gui {
         connected = true;
         sigpath::sourceManager.setDisplay({ inputPending, showCenter });
         for (const auto& [name, vfo] : sigpath::tuningModel.vfos()) { waterfall.addVFO(name, *vfo); }
+        sigpath::iqFrontEnd.onFFTRestart.bindHandler(&fftRestart);
         sigpath::tuningModel.onVfoAdded.bindHandler(&vfoAdded);
         sigpath::tuningModel.onVfoRemove.bindHandler(&vfoRemove);
     }

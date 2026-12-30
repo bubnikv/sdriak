@@ -1,12 +1,9 @@
 #include <signal_path/sink.h>
 #include <utils/flog.h>
-#include <imgui/imgui.h>
-#include <gui/style.h>
-#include <gui/icons.h>
-
 #include <core.h>
 
-#define CONCAT(a, b) ((std::string(a) + b).c_str())
+#include <algorithm>
+#include <iterator>
 
 SinkManager::SinkManager() {
     SinkManager::SinkProvider prov;
@@ -50,12 +47,20 @@ void SinkManager::Stream::stop() {
 }
 
 void SinkManager::Stream::setVolume(float volume) {
-    guiVolume = volume;
+    _volume = volume;
     volumeAjust.setVolume(volume);
 }
 
 float SinkManager::Stream::getVolume() {
-    return guiVolume;
+    return _volume;
+}
+
+void SinkManager::Stream::setMuted(bool muted) {
+    volumeAjust.setMuted(muted);
+}
+
+bool SinkManager::Stream::getMuted() {
+    return volumeAjust.getMuted();
 }
 
 float SinkManager::Stream::getSampleRate() {
@@ -95,9 +100,6 @@ void SinkManager::registerSinkProvider(std::string name, SinkProvider provider) 
     providers[name] = provider;
     providerNames.push_back(name);
 
-    // Recreatd the text list for the menu
-    refreshProviders();
-
     // Update the IDs of every stream
     for (auto& [streamName, stream] : streams) {
         stream->providerId = std::distance(providerNames.begin(), std::find(providerNames.begin(), providerNames.end(), stream->providerName));
@@ -123,9 +125,6 @@ void SinkManager::unregisterSinkProvider(std::string name) {
     // Erase the provider from the lists
     providers.erase(name);
     providerNames.erase(std::find(providerNames.begin(), providerNames.end(), name));
-
-    // Recreatd the text list for the menu
-    refreshProviders();
 
     // Update the IDs of every stream
     for (auto& [streamName, stream] : streams) {
@@ -236,77 +235,6 @@ void SinkManager::setStreamSink(std::string name, std::string providerName) {
     }
 }
 
-void SinkManager::showVolumeSlider(std::string name, std::string prefix, float width, float btnHeight, int btnBorder, bool sameLine) {
-    // TODO: Replace map with some hashmap for it to be faster
-    float height = ImGui::GetTextLineHeightWithSpacing() + 2;
-    if (btnHeight > 0) {
-        height = btnHeight;
-    }
-    // The mute button is drawn as a `height`-sized glyph inside `btnBorder`
-    // padding, so it occupies more than `height`. Budgeting with `height` alone
-    // made the group overrun its requested width by 2 * btnBorder, shifting
-    // everything after it in the top bar.
-    float btnFootprint = height + 2.0f * (float)btnBorder;
-    // The slider's own height, not a stand-in: GetTextLineHeightWithSpacing()+2
-    // happens to equal it under the desktop style (ItemSpacing.y 4 + 2 ==
-    // 2 * FramePadding.y 3) but is 13 px short under the touch style, which
-    // pushed the slider off the button's centre line on Android. Centre it in
-    // whichever of the two is taller -- in the menu (no button border) the
-    // slider is the taller one, and it must not be pulled above the row.
-    float sliderHeight = ImGui::GetFrameHeight();
-    float sliderYOfs   = std::max(btnFootprint - sliderHeight, 0.0f) / 2.0f;
-
-    float ypos = ImGui::GetCursorPosY();
-    float sliderOffset = ImGui::GetStyle().ItemSpacing.x; // SameLine() gap between button and slider
-    float minSliderWidth = style::dp(80.0f);
-    width = std::max(width, btnFootprint + sliderOffset + minSliderWidth);
-
-    if (streams.find(name) == streams.end() || name == "") {
-        float dummy = 0.0f;
-        style::beginDisabled();
-        ImGui::PushID(ImGui::GetID(("sdrpp_unmute_btn_" + name).c_str()));
-        ImGui::ImageButtonPadded("##btn", icons::MUTED, ImVec2(height, height), btnBorder, ImVec4(0, 0, 0, 0), ImGui::GetStyleColorVec4(ImGuiCol_Text));
-        ImGui::PopID();
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(std::max(width - btnFootprint - sliderOffset, minSliderWidth));
-        ImGui::SetCursorPosY(ypos + sliderYOfs);
-        ImGui::SliderFloat((prefix + name).c_str(), &dummy, 0.0f, 1.0f, "");
-        style::endDisabled();
-        if (sameLine) { ImGui::SetCursorPosY(ypos); }
-        return;
-    }
-
-    SinkManager::Stream* stream = streams[name];
-
-    if (stream->volumeAjust.getMuted()) {
-        ImGui::PushID(ImGui::GetID(("sdrpp_unmute_btn_" + name).c_str()));
-        if (ImGui::ImageButtonPadded("##btn", icons::MUTED, ImVec2(height, height), btnBorder, ImVec4(0, 0, 0, 0), ImGui::GetStyleColorVec4(ImGuiCol_Text))) {
-            stream->volumeAjust.setMuted(false);
-            saveStreamConfig(name);
-        }
-        ImGui::PopID();
-    }
-    else {
-        ImGui::PushID(ImGui::GetID(("sdrpp_mute_btn_" + name).c_str()));
-        if (ImGui::ImageButtonPadded("##btn", icons::UNMUTED, ImVec2(height, height), btnBorder, ImVec4(0, 0, 0, 0), ImGui::GetStyleColorVec4(ImGuiCol_Text))) {
-            stream->volumeAjust.setMuted(true);
-            saveStreamConfig(name);
-        }
-        ImGui::PopID();
-    }
-
-    ImGui::SameLine();
-
-    ImGui::SetNextItemWidth(std::max(width - btnFootprint - sliderOffset, minSliderWidth));
-    ImGui::SetCursorPosY(ypos + sliderYOfs);
-    if (ImGui::SliderFloat((prefix + name).c_str(), &stream->guiVolume, 0.0f, 1.0f, "")) {
-        stream->setVolume(stream->guiVolume);
-        saveStreamConfig(name);
-    }
-    if (sameLine) { ImGui::SetCursorPosY(ypos); }
-    //ImGui::SetCursorPosY(ypos);
-}
-
 void SinkManager::loadStreamConfig(std::string name) {
     // Read the stored block under its own lock and let go of it before applying:
     // creating and starting a sink runs module code, which reaches for the config
@@ -353,48 +281,6 @@ void SinkManager::loadSinksFromConfig() {
     }
 }
 
-void SinkManager::showMenu() {
-    float menuWidth = ImGui::GetContentRegionAvail().x;
-    int count = 0;
-    int maxCount = streams.size();
-
-    std::string provStr = "";
-    for (auto const& name : providerNames) {
-        provStr += name;
-        provStr += '\0';
-    }
-
-    for (auto const& [name, stream] : streams) {
-        ImGui::SetCursorPosX((menuWidth / 2.0f) - (ImGui::CalcTextSize(name.c_str()).x / 2.0f));
-        ImGui::Text("%s", name.c_str());
-
-        ImGui::SetNextItemWidth(menuWidth);
-        if (ImGui::Combo(CONCAT("##_sdrpp_sink_select_", name), &stream->providerId, provStr.c_str())) {
-            setStreamSink(name, providerNames[stream->providerId]);
-            saveStreamConfig(name);
-        }
-
-        stream->sink->menuHandler();
-
-        showVolumeSlider(name, "##_sdrpp_sink_menu_vol_", menuWidth);
-
-        count++;
-        if (count < maxCount) {
-            ImGui::Spacing();
-            ImGui::Separator();
-        }
-        ImGui::Spacing();
-    }
-}
-
 std::vector<std::string> SinkManager::getStreamNames() {
     return streamNames;
-}
-
-void SinkManager::refreshProviders() {
-    providerNamesTxt.clear();
-    for (auto& provName : providerNames) {
-        providerNamesTxt += provName;
-        providerNamesTxt += '\0';
-    }
 }

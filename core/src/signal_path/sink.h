@@ -34,6 +34,8 @@ public:
 
         void setVolume(float volume);
         float getVolume();
+        void setMuted(bool muted);
+        bool getMuted();
 
         void setSampleRate(float sampleRate);
         float getSampleRate();
@@ -42,6 +44,10 @@ public:
 
         dsp::stream<dsp::stereo_t>* bindStream();
         void unbindStream(dsp::stream<dsp::stereo_t>* stream);
+
+        // The output in use, and the name of its provider.
+        SinkManager::Sink* getSink() { return sink; }
+        const std::string& getProviderName() const { return providerName; }
 
         friend SinkManager;
         friend SinkManager::Sink;
@@ -62,7 +68,7 @@ public:
         std::string providerName = "";
         bool running = false;
 
-        float guiVolume = 1.0f;
+        float _volume = 1.0f; // as set, also while muted
     };
 
     struct SinkProvider {
@@ -101,15 +107,18 @@ public:
 
     void setStreamSink(std::string name, std::string providerName);
 
-    void showVolumeSlider(std::string name, std::string prefix, float width, float btnHeight = -1.0f, int btnBorder = 0, bool sameLine = false);
-
     dsp::stream<dsp::stereo_t>* bindStream(std::string name);
     void unbindStream(std::string name, dsp::stream<dsp::stereo_t>* stream);
 
     void loadSinksFromConfig();
-    void showMenu();
+    // Stores a stream's sink, volume and mute after the user changed them.
+    void saveStreamConfig(std::string name);
 
     std::vector<std::string> getStreamNames();
+
+    // For display. UI thread.
+    const std::map<std::string, Stream*>& getStreams() const { return streams; }
+    const std::vector<std::string>& getProviderNames() const { return providerNames; }
 
     Event<std::string> onSinkProviderRegistered;
     Event<std::string> onSinkProviderUnregister;
@@ -121,12 +130,9 @@ public:
 
 private:
     void loadStreamConfig(std::string name);
-    void saveStreamConfig(std::string name);
-    void refreshProviders();
 
     std::map<std::string, SinkProvider> providers;
     std::map<std::string, Stream*> streams;
     std::vector<std::string> providerNames;
-    std::string providerNamesTxt;
     std::vector<std::string> streamNames;
 };

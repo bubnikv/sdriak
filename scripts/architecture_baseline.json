@@ -66,13 +66,8 @@
     "private-reference": {
         "AGENTS.md": 1
     },
-    "signal-path-gui-access": {
-        "core/src/signal_path/iq_frontend.cpp": 1
-    },
-    "signal-path-gui-include": {
-        "core/src/signal_path/iq_frontend.cpp": 1,
-        "core/src/signal_path/sink.cpp": 3
-    },
+    "signal-path-gui-access": {},
+    "signal-path-gui-include": {},
     "source-instance-limit": {},
     "source-not-unregistered": {}
 }

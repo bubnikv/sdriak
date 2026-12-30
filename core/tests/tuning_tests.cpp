@@ -222,6 +222,24 @@ namespace {
         source().expectTuned({}, "requested centre");
     }
 
+    // The waterfall must have the new size before a line of it arrives.
+    void fftSize() {
+        std::vector<int> announced;
+        EventHandler<int> handler{ [](int size, void* ctx) { static_cast<std::vector<int>*>(ctx)->push_back(size); }, &announced };
+        auto& frontEnd = sigpath::iqFrontEnd;
+        frontEnd.onFFTRestart.bindHandler(&handler);
+        frontEnd.setFFTSize(2048);
+        equal(gui::waterfall.getRawFFTSize(), 2048, "FFT size of the waterfall");
+        frontEnd.setFFTRate(2);
+        frontEnd.setFFTWindow(IQFrontEnd::HANN);
+        expect(announced == std::vector<int>{ 2048 }, "a new FFT rate or window clears the display");
+        frontEnd.setFFTSize(1024);
+        frontEnd.setFFTSize(1024); // clears the display again
+        frontEnd.onFFTRestart.unbindHandler(&handler);
+        expect(announced == std::vector<int>{ 2048, 1024, 1024 }, "wrong FFT sizes announced");
+        equal(gui::waterfall.getRawFFTSize(), 1024, "FFT size of the waterfall");
+    }
+
     // rigctl reads a VFO on its network thread while the user tunes. Whether
     // that is a data race shows under ThreadSanitizer.
     void readFromAnotherThread() {
@@ -483,6 +501,7 @@ int main() {
         centreTuning();
         iqOnlyTuning();
         readFromAnotherThread();
+        fftSize();
         movedCentre();
         lockedTuning();
         reportedFrequency();

@@ -95,6 +95,12 @@ public:
     void setFFTRate(double rate);
     void setFFTWindow(FFTWindow fftWindow);
 
+    // The FFT size for the lines to come, from setFFTSize(), also if it stays
+    // the same, and when the local FFT returns after a spectrum provider. The
+    // FFT is stopped during the call, so a display can take the new size and
+    // clear itself before the first such line. On the caller's thread.
+    Event<int> onFFTRestart;
+
     void flushInputBuffer();
 
     void start();
@@ -123,7 +129,7 @@ protected:
     void runFFT();
     // newFFTSize > 0 replaces _fftSize, which is committed at the same point as
     // the buffers and the plan built for it -- see the definition.
-    void updateFFTPath(bool updateWaterfall = false, int newFFTSize = -1);
+    void updateFFTPath(bool restartDisplay = false, int newFFTSize = -1);
     void genFFTWindow(float* buf, int size);
 
     static inline double genDCBlockRate(double sampleRate) {

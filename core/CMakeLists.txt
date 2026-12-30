@@ -128,6 +128,10 @@ if (OPT_BUILD_TESTS AND NOT ANDROID)
     target_link_libraries(tuning_tests PRIVATE sdrpp_core)
     add_test(NAME tuning_tests COMMAND tuning_tests)
 
+    add_executable(sink_menu_tests tests/sink_menu_tests.cpp)
+    target_link_libraries(sink_menu_tests PRIVATE sdrpp_core)
+    add_test(NAME sink_menu_tests COMMAND sink_menu_tests)
+
     add_executable(waterfall_history_tests tests/waterfall_history_tests.cpp)
     target_include_directories(waterfall_history_tests PRIVATE src)
     add_test(NAME waterfall_history_tests COMMAND waterfall_history_tests)
