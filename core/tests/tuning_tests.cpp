@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <initializer_list>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -96,6 +97,7 @@ namespace {
     };
 
     void expectCentre(double wanted, const std::string& what) {
+        equal(sigpath::tuningModel.centerFrequency(), wanted, what + ", model's centre");
         equal(gui::waterfall.getCenterFrequency(), wanted, what + ", centre");
     }
 
@@ -117,6 +119,17 @@ namespace {
             samples += n;
         }
         return samples ? power / samples : 0.0;
+    }
+
+    void sharedModel() {
+        Display display;
+        sigpath::tuningModel.setCenterFrequency(7.3e6);
+        expectCentre(7.3e6, "set in the model");
+        // A panel with a waterfall of its own does not follow the receiver.
+        const auto panel = std::make_unique<ImGui::WaterFall>(); // 4 MB
+        panel->setCenterFrequency(2500);
+        expectCentre(7.3e6, "another waterfall");
+        equal(panel->getCenterFrequency(), 2500, "another waterfall, own centre");
     }
 
     void normalTuning() {
@@ -327,6 +340,7 @@ int main() {
         sigpath::sourceManager.registerSource("Test", &source().handler);
         sigpath::sourceManager.selectSource("Test");
 
+        sharedModel();
         normalTuning();
         centreTuning();
         iqOnlyTuning();

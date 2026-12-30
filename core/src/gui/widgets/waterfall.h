@@ -7,6 +7,7 @@
 #include <functional>
 #include <gui/widgets/bandplan.h>
 #include <gui/widgets/waterfall_history.h>
+#include <signal_path/tuning_model.h>
 #include <imgui/imgui.h>
 #include <imgui/imgui_internal.h>
 #include <utils/event.h>
@@ -90,7 +91,9 @@ namespace ImGui {
 
     class WaterFall {
     public:
-        WaterFall();
+        // Shows and changes this tuning, which must outlive the widget. Without
+        // one, the widget has its own.
+        explicit WaterFall(TuningModel* tuning = nullptr);
 
         void init();
 
@@ -103,7 +106,7 @@ namespace ImGui {
         void updatePalletteFromArray(const float* colors, int colorCount);
 
         void setCenterFrequency(double freq);
-        double getCenterFrequency();
+        double getCenterFrequency() const;
 
         void setBandwidth(double bandWidth);
         double getBandwidth();
@@ -295,8 +298,9 @@ namespace ImGui {
         double viewBandwidth;
         double viewOffset;
 
-        double lowerFreq;
-        double upperFreq;
+        // Frequencies at the edges of the view.
+        double lowerFreq() const { return (getCenterFrequency() + viewOffset) - (viewBandwidth / 2.0); }
+        double upperFreq() const { return (getCenterFrequency() + viewOffset) + (viewBandwidth / 2.0); }
         double range;
 
         float lastDrag;
@@ -304,9 +308,8 @@ namespace ImGui {
         int vfoRef = REF_CENTER;
 
         // Absolute values
-        // Written on the UI thread only. Atomic because getCenterFrequency()
-        // is also read off it (rigctl's network thread).
-        std::atomic<double> centerFreq{0.0};
+        TuningModel m_ownTuning;
+        TuningModel& m_tuning;
         double wholeBandwidth;
 
         // Ranges

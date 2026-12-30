@@ -87,7 +87,7 @@ inline void doZoom(int offset, int width, int inSize, int outSize, const float* 
 }
 
 namespace ImGui {
-    WaterFall::WaterFall() {
+    WaterFall::WaterFall(TuningModel* tuning) : m_tuning(tuning ? *tuning : m_ownTuning) {
         fftMin = -70.0;
         fftMax = 0.0;
         waterfallMin = -70.0;
@@ -158,11 +158,11 @@ namespace ImGui {
         }
 
         // Horizontal scale
-        double startFreq = ceilf(lowerFreq / range) * range;
+        double startFreq = ceilf(lowerFreq() / range) * range;
         double horizScale = (double)dataWidth / viewBandwidth;
         float scaleVOfsset = (float)style::scale(7.0f);
-        for (double freq = startFreq; freq < upperFreq; freq += range) {
-            double xPos = fftAreaMin.x + ((freq - lowerFreq) * horizScale);
+        for (double freq = startFreq; freq < upperFreq(); freq += range) {
+            double xPos = fftAreaMin.x + ((freq - lowerFreq()) * horizScale);
             window->DrawList->AddLine(ImVec2(roundf(xPos), fftAreaMin.y + 1),
                                       ImVec2(roundf(xPos), fftAreaMax.y),
                                       IM_COL32(50, 50, 50, 255), style::lineWidth());
@@ -203,8 +203,8 @@ namespace ImGui {
         FFTRedrawArgs args;
         args.min = fftAreaMin;
         args.max = fftAreaMax;
-        args.lowFreq = lowerFreq;
-        args.highFreq = upperFreq;
+        args.lowFreq = lowerFreq();
+        args.highFreq = upperFreq();
         args.freqToPixelRatio = horizScale;
         args.pixelToFreqRatio = viewBandwidth / (double)dataWidth;
         args.window = window;
@@ -301,7 +301,7 @@ namespace ImGui {
             // See normalTuningLocked()
             // Tune the radio while maintaining the view offset and view bandwidth.
             //FIXME respectCenterFrequencyLock is ignored on purpose.
-            centerFreq = centerFreq + viewDelta;
+            m_tuning.setCenterFrequency(getCenterFrequency() + viewDelta);
             centerFreqMoved = true;
         } else {
             viewOffset += viewDelta;
@@ -309,7 +309,7 @@ namespace ImGui {
                 double freqOffset = (viewOffset + (viewBandwidth / 2.0)) - (wholeBandwidth / 2.0);
                 viewOffset = (wholeBandwidth / 2.0) - (viewBandwidth / 2.0);
                 if (!respectCenterFrequencyLock || !centerFrequencyLocked) {
-                    centerFreq = centerFreq + freqOffset;
+                    m_tuning.setCenterFrequency(getCenterFrequency() + freqOffset);
                     centerFreqMoved = true;
                 }
             }
@@ -317,14 +317,12 @@ namespace ImGui {
                 double freqOffset = (viewOffset - (viewBandwidth / 2.0)) + (wholeBandwidth / 2.0);
                 viewOffset = (viewBandwidth / 2.0) - (wholeBandwidth / 2.0);
                 if (!respectCenterFrequencyLock || !centerFrequencyLocked) {
-                    centerFreq = centerFreq + freqOffset;
+                    m_tuning.setCenterFrequency(getCenterFrequency() + freqOffset);
                     centerFreqMoved = true;
                 }
             }
         }
 
-        lowerFreq = (centerFreq + viewOffset) - (viewBandwidth / 2.0);
-        upperFreq = (centerFreq + viewOffset) + (viewBandwidth / 2.0);
 
         // updateAllVFOs() and updateWaterfallFb() do nothing with tuner::vfoLockedToCenter(), but that may change in the future.
         if (! tuner::vfoLockedToCenter() && viewBandwidth != wholeBandwidth) {
@@ -427,8 +425,8 @@ namespace ImGui {
                     int refCenter = mousePos.x - fftAreaMin.x;
                     if (refCenter >= 0 && refCenter < dataWidth) {
                         double off = ((((double)refCenter / ((double)dataWidth / 2.0)) - 1.0) * (viewBandwidth / 2.0)) + viewOffset;
-                        off += centerFreq;
-                        off = (round(off / selVfo->snapInterval) * selVfo->snapInterval) - centerFreq;
+                        off += getCenterFrequency();
+                        off = (round(off / selVfo->snapInterval) * selVfo->snapInterval) - getCenterFrequency();
                         selVfo->setOffset(off);
                     }
                 }
@@ -635,8 +633,8 @@ namespace ImGui {
                 int refCenter = mousePos.x - fftAreaMin.x;
                 if (refCenter >= 0 && refCenter < dataWidth) {
                     double off = ((((double)refCenter / ((double)dataWidth / 2.0)) - 1.0) * (viewBandwidth / 2.0)) + viewOffset;
-                    off += centerFreq;
-                    off = (round(off / selVfo->snapInterval) * selVfo->snapInterval) - centerFreq;
+                    off += getCenterFrequency();
+                    off = (round(off / selVfo->snapInterval) * selVfo->snapInterval) - getCenterFrequency();
                     selVfo->setOffset(off);
                 }
             }
@@ -653,7 +651,7 @@ namespace ImGui {
 
                     if (ImGui::IsPhysicalCtrlDown()) {
                         ImGui::Separator();
-                        utils::formatScaledLabel(_vfo->generalOffset + centerFreq, buf);
+                        utils::formatScaledLabel(_vfo->generalOffset + getCenterFrequency(), buf);
                         ImGui::Text("Frequency: %sHz", buf);
                         utils::formatScaledLabel(_vfo->bandwidth, buf);
                         ImGui::Text("Bandwidth: %sHz", buf);
@@ -844,20 +842,20 @@ namespace ImGui {
         for (int i = 0; i < count; i++) {
             start = bandplan->bands[i].start;
             end = bandplan->bands[i].end;
-            if (start < lowerFreq && end < lowerFreq) {
+            if (start < lowerFreq() && end < lowerFreq()) {
                 continue;
             }
-            if (start > upperFreq && end > upperFreq) {
+            if (start > upperFreq() && end > upperFreq()) {
                 continue;
             }
-            startVis = (start > lowerFreq);
-            endVis = (end < upperFreq);
-            start = std::clamp<double>(start, lowerFreq, upperFreq);
-            end = std::clamp<double>(end, lowerFreq, upperFreq);
+            startVis = (start > lowerFreq());
+            endVis = (end < upperFreq());
+            start = std::clamp<double>(start, lowerFreq(), upperFreq());
+            end = std::clamp<double>(end, lowerFreq(), upperFreq());
             center = (start + end) / 2.0;
-            aPos = fftAreaMin.x + ((start - lowerFreq) * horizScale);
-            bPos = fftAreaMin.x + ((end - lowerFreq) * horizScale);
-            cPos = fftAreaMin.x + ((center - lowerFreq) * horizScale);
+            aPos = fftAreaMin.x + ((start - lowerFreq()) * horizScale);
+            bPos = fftAreaMin.x + ((end - lowerFreq()) * horizScale);
+            cPos = fftAreaMin.x + ((center - lowerFreq()) * horizScale);
             width = bPos - aPos;
             txtSz = ImGui::CalcTextSize(bandplan->bands[i].name.c_str());
             if (bandplan::colorTable.find(bandplan->bands[i].type.c_str()) != bandplan::colorTable.end()) {
@@ -1112,8 +1110,8 @@ namespace ImGui {
             args.freqScaleRectMax = freqAreaMax;
             args.waterfallRectMin = wfMin;
             args.waterfallRectMax = wfMax;
-            args.lowFreq = lowerFreq;
-            args.highFreq = upperFreq;
+            args.lowFreq = lowerFreq();
+            args.highFreq = upperFreq();
             args.freqToPixelRatio = (double)dataWidth / viewBandwidth;
             args.pixelToFreqRatio = viewBandwidth / (double)dataWidth;
             onInputProcess.emit(args);
@@ -1419,14 +1417,12 @@ namespace ImGui {
     }
 
     void WaterFall::setCenterFrequency(double freq) {
-        centerFreq = freq;
-        lowerFreq = (centerFreq + viewOffset) - (viewBandwidth / 2.0);
-        upperFreq = (centerFreq + viewOffset) + (viewBandwidth / 2.0);
+        m_tuning.setCenterFrequency(freq);
         updateAllVFOs();
     }
 
-    double WaterFall::getCenterFrequency() {
-        return centerFreq;
+    double WaterFall::getCenterFrequency() const {
+        return m_tuning.centerFrequency();
     }
 
     void WaterFall::setBandwidth(double bandWidth) {
@@ -1462,8 +1458,6 @@ namespace ImGui {
             }
         }
         viewBandwidth = bandWidth;
-        lowerFreq = (centerFreq + viewOffset) - (viewBandwidth / 2.0);
-        upperFreq = (centerFreq + viewOffset) + (viewBandwidth / 2.0);
         range = findBestRange(bandWidth, maxHSteps);
         if (_fullUpdate) { updateWaterfallFb(); };
         updateAllVFOs();
@@ -1485,8 +1479,6 @@ namespace ImGui {
             offset = (wholeBandwidth / 2.0) - (viewBandwidth / 2.0);
         }
         viewOffset = offset;
-        lowerFreq = (centerFreq + viewOffset) - (viewBandwidth / 2.0);
-        upperFreq = (centerFreq + viewOffset) + (viewBandwidth / 2.0);
         if (_fullUpdate) { updateWaterfallFb(); };
         updateAllVFOs();
     }

@@ -2,6 +2,7 @@
 #include <atomic>
 
 namespace sigpath {
+    TuningModel tuningModel;
     IQFrontEnd iqFrontEnd;
     VFOManager vfoManager;
     SourceManager sourceManager;
