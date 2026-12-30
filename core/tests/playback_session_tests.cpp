@@ -23,10 +23,14 @@ namespace {
             events.push_back("start");
             if (onStart) { onStart(); }
         }
-        void stop() override { events.push_back("stop"); }
+        void stop() override {
+            events.push_back("stop");
+            if (onStop) { onStop(); }
+        }
 
         Events events;
         std::function<void()> onStart;
+        std::function<void()> onStop;
         EventHandler<bool> handler;
         PlaybackSession session{*this};
     };
@@ -104,13 +108,43 @@ namespace {
         expect(f.session.starting(), "the first play confirmed the second");
     }
 
+    // A driver may throw after its device already runs, and again when stopped.
     void startThatThrows() {
+        for (const bool stopThrows : {false, true}) {
+            Fixture f;
+            f.onStart = [] { throw std::runtime_error("no such device"); };
+            if (stopThrows) { f.onStop = [] { throw std::runtime_error("stop"); }; }
+            f.session.play();
+            expect(!f.session.requested(), "a start that throws left the play requested");
+            expect(f.session.failure() == "no such device", "the reason of the exception is not shown");
+            expect(f.events == Events{"start", "stop"}, "a start that throws left the source running");
+
+            f.onStart = nullptr;
+            f.session.play();
+            expect(f.session.isPlaying() && f.session.failure().empty(), "no play after a start that threw");
+        }
+    }
+
+    // An exception of a play that has already ended says nothing about the next.
+    void startThatThrowsAfterItEnded() {
         Fixture f;
-        f.onStart = [] { throw std::runtime_error("start"); };
-        bool thrown = false;
-        try { f.session.play(); }
-        catch (const std::runtime_error&) { thrown = true; }
-        expect(thrown && !f.session.requested(), "a start that throws left the play requested");
+        f.onStart = [&] {
+            f.onStart = nullptr;
+            f.session.stop();
+            f.session.play();
+            throw std::runtime_error("late");
+        };
+        f.session.play();
+        expect(f.session.isPlaying() && f.session.failure().empty(), "the first play ended the second");
+
+        Fixture g;
+        g.onStart = [&] {
+            g.session.fail("no device");
+            throw std::runtime_error("late");
+        };
+        g.session.play();
+        expect(g.session.failure() == "no device", "the exception replaced the reason of the source");
+        expect(g.events == Events{"start", "stop"}, "a failed source was stopped twice");
     }
 }
 
@@ -122,5 +156,6 @@ int main() {
         failureWhileStarting();
         playAgainWhileStarting();
         startThatThrows();
+        startThatThrowsAfterItEnded();
     });
 }

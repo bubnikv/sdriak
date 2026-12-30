@@ -83,6 +83,7 @@ is.
 **Bugs**
 - [desktop-module-teardown.md](bugs/desktop-module-teardown.md) — module destructors and source registration at exit
 - [state-ownership-bypass.md](bugs/state-ownership-bypass.md) — split module/VFO/UI/config ownership and bypass audit
+- [source-start-exceptions.md](bugs/source-start-exceptions.md) — USRP, SoapySDR and the headless server after a start that throws
 
 ## Related projects
 

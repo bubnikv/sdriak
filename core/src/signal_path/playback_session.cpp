@@ -1,7 +1,9 @@
 #include <signal_path/playback_session.h>
 
 #include <signal_path/signal_path.h>
+#include <utils/flog.h>
 
+#include <exception>
 #include <utility>
 
 namespace sources {
@@ -14,11 +16,28 @@ namespace sources {
         try {
             m_receiver.start();
         }
+        catch (const std::exception& e) {
+            startThrew(attempt, e.what());
+            return;
+        }
         catch (...) {
-            if (attempt == m_attempt) { m_state = State::Stopped; }
-            throw;
+            startThrew(attempt, "Unknown error");
+            return;
         }
         if (attempt == m_attempt && !m_deferred) { confirm(); }
+    }
+
+    void PlaybackSession::startThrew(uint64_t attempt, const char* reason) {
+        flog::error("Starting the source failed: {}", reason);
+        // The attempt may have ended before it threw, or a newer one may run.
+        if (attempt != m_attempt || !requested()) { return; }
+        try {
+            stop();
+        }
+        catch (...) {
+            flog::error("Stopping the source failed too");
+        }
+        fail(reason);
     }
 
     void PlaybackSession::stop() {

@@ -35,6 +35,9 @@ not tried. No later commit records the check; ordinary use may have covered it.
 
 - [ ] **Hermes Lite 2: missing, mute or lost device** (`d0e86892`). Play, then
   disconnect the network cable: playback ends with a reason after about 5 s.
+- [ ] **USRP or SoapySDR device that is gone** (`playback_session.cpp`). Select the
+  source, unplug the device, press Play: the notice shows the driver's message and
+  the application goes on. See [the open defect](../bugs/source-start-exceptions.md).
 - [ ] **Spectran V6 over HTTP** (`19dbda7b`). Play confirms IQ although the chunk
   centre is compared to the exact Hz.
 - [ ] **Dragonlabs, Harogic, KCSDR, SDDC** (`e3f2eea5`, `df9b46cb`). The modules

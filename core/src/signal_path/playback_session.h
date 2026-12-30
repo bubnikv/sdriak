@@ -37,7 +37,8 @@ namespace sources {
         bool isPlaying() const { return state() == State::Playing; }
 
         // Starts the receiver. It plays when its start returns, unless the
-        // source has called defer(), fail() or stop() by then.
+        // source has called defer(), fail() or stop() by then. An exception from
+        // its start is a failure with that reason, and stops it.
         void play();
         // Announces the end of a play before it stops the receiver.
         void stop();
@@ -62,6 +63,8 @@ namespace sources {
         bool playLocked = false;
 
     private:
+        void startThrew(uint64_t attempt, const char* reason);
+
         Receiver& m_receiver;
         std::atomic<State> m_state{State::Stopped};
         uint64_t m_attempt = 0; // tells a play from one started after it ended
