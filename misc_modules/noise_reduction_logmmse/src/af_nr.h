@@ -35,6 +35,13 @@ namespace dsp {
             if (sampleRate > 0) { targetSampleRate = sampleRate; }
         }
 
+        // Full scale is 1. The denoiser holds back audio at the previous scale:
+        // an unlimited sample would amplify it, and silence what follows.
+        static constexpr float kMaxLevel = 4.0f;
+        static float limited(float sample) {
+            return std::isfinite(sample) ? std::clamp(sample, -kMaxLevel, kMaxLevel) : 0.0f;
+        }
+
         float scaled = 32767.0;      // amplitude shaper
 
         // IN-PLACE: safe (readBuf == writeBuf): the input is copied into
@@ -84,15 +91,14 @@ namespace dsp {
                 if (scaled < 32757) {
                     scaled += 10;
                 }
-                // The scale comes first: every sample must fit a short. Invalid
-                // ones become silence.
+                // The scale comes first: every sample must fit a short.
                 for (int q = 0; q < blockSize; q++) {
-                    const float level = std::fabs(block[q].l);
-                    if (std::isfinite(level) && level > max) { max = level; }
+                    const float level = std::fabs(limited(block[q].l));
+                    if (level > max) { max = level; }
                 }
                 if (max > 32767/scaled) { scaled = 32767 / max; }
                 for (int q = 0; q < blockSize; q++) {
-                    processIn[q] = std::isfinite(block[q].l) ? block[q].l * scaled : 0;
+                    processIn[q] = limited(block[q].l) * scaled;
                 }
                 int blockWrote = 0;
                 if (!omlsa_mcra.process(processIn.data(), blockSize, processOut.data(), blockWrote)) {

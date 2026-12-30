@@ -266,6 +266,30 @@ void testAudioSurvivesInvalidSamples() {
     expect(!nr.failed, "Audio NR2 gave up");
 }
 
+// A single huge sample must neither amplify the audio around it nor silence
+// what follows.
+void testAudioSurvivesHugeSamples() {
+    for (const float huge : { 1000.0f, -1000.0f, std::numeric_limits<float>::max() }) {
+        dsp::AFNR_OMLSA_MCRA nr;
+        nr.allowed = true;
+        constexpr int kBlock = 4608;
+        std::vector<dsp::stereo_t> in(kBlock), out(4 * kBlock);
+        for (int block = 0; block < 30; block++) {
+            for (int i = 0; i < kBlock; i++) {
+                const float value = 0.3f * std::sin(0.05f * (block * kBlock + i));
+                in[i] = { value, value };
+            }
+            if (block == 20) { in[kBlock - 1].l = huge; }
+            int wrote = 0;
+            nr.process(in.data(), kBlock, out.data(), wrote, (int)out.size());
+            float peak = 0.0f;
+            for (int i = 0; i < wrote; i++) { peak = std::max(peak, std::fabs(out[i].l)); }
+            if (block >= 20) { expect(peak < 5.0f, "Audio NR2 amplified the audio around a huge sample"); }
+            if (block >= 23) { expect(peak > 1e-4f, "Audio NR2 is silent after a huge sample"); }
+        }
+    }
+}
+
 int main() {
     return test_support::run("noise_reduction_tests", [] {
         testOmlsaReducesNoise();
@@ -275,6 +299,7 @@ int main() {
         testBasebandSurvivesSilence();
         testCalibrationSkipsInvalidFrames();
         testBasebandSurvivesNaN();
+        testAudioSurvivesHugeSamples();
         testAudioSurvivesInvalidSamples();
     });
 }
