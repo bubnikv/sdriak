@@ -43,45 +43,77 @@ effective_rig_freq = rig_freq + rit_hz
 
 See `qmxRigToIqOffset()`, `rigFrequencyToCenterFrequency()`,
 `centerFrequencyToRigFrequency()`, `effectiveReceiveRigFrequency()` in
-`main.cpp`.
+`src/FreqModeSync.cpp`.
 
 ---
 
 ## Threading Model
 
 ```
-┌─────────────────────────────┐
-│  GUI thread (ImGui)         │
-│                             │
-│  menuHandler()              │  ← SDRIAK calls per frame when source panel visible
-│  frameDraw()                │  ← SDRIAK calls every frame unconditionally
-│    ├─ syncSdrToQmx()        │
-│    ├─ syncVfoToQmx()        │
-│    └─ applyPendingStatus()  │
-│                             │
-│  tune()                     │  ← SDRIAK calls when IQ center changes
-│                             │
-└─────────────────────────────┘
-           ▲ pendingStatus (mutex-protected)
-           │
-┌──────────┴──────────────────┐
-│  CatPoller thread           │
-│                             │
-│  pollLoop()                 │
-│    ├─ drain command queue   │  ← enqueueCommand() from GUI thread
-│    ├─ sendCommand()         │
-│    ├─ readResponsesFor()    │
-│    └─ publishBatch()        │
-│         └─ statusHandler()  │  → writes pendingStatus
-│                             │
-└─────────────────────────────┘
+┌──────────────────────────────────┐
+│  GUI thread                      │
+│                                  │
+│  tune()                          │  ← the IQ center changed
+│    └─ sync.onIqCenterChanged()   │  → setFrequency()
+│                                  │
+│  frameDraw()                     │  ← MainWindow::onFrameDraw
+│    └─ sync.tick()                │  → tuner::tune(), setMode()
+│                                  │
+└──────────────────────────────────┘
+     │ command queue     ▲ CatStatusMailbox
+     ▼                   │
+┌──────────────────────────────────┐
+│  CatPoller thread                │
+│                                  │
+│  pollLoop()                      │
+│    ├─ send queued commands       │
+│    ├─ sendCommand()              │
+│    ├─ readResponsesFor()         │
+│    └─ publishBatch()             │
+│         └─ statusHandler()       │  → sync.onStatusReceived()
+│                                  │
+└──────────────────────────────────┘
 ```
 
-**Key invariant:** Only the CatPoller thread touches the serial port
-(`sendCommand` / `readBytes`).  The GUI thread sends commands by
-enqueuing them via `CatPoller::enqueueCommand()`, which returns a
-`std::future<bool>` that resolves once the poller thread has sent the
-command.  This eliminates all locking on the serial handle.
+**Key invariant:** Only the CatPoller thread touches the serial port while it
+runs.  The GUI thread enqueues a command with `CatPoller::enqueueCommand()` and
+**waits** for the returned `std::future<bool>`, which resolves once the poller
+has sent the command.  The poller sends commands between two poll cycles, thus
+a command can hold up the frame for the rest of the cycle: the poller reads
+responses for up to 120 ms.
+
+Status snapshots cross the threads through `CatStatusMailbox`, which holds the
+latest one only.  The GUI thread never waits for it: if the poller is just
+writing, `tick()` returns and reads the snapshot in the next frame.
+
+---
+
+## Position in the Frame
+
+`frameDraw()` is bound to `MainWindow::onFrameDraw` and runs once per frame,
+whether or not the source panel is visible.  `MainWindow::draw()` works in this
+order:
+
+1. It handles the user's VFO moves, the frequency entry and the dragged
+   frequency scale.  Through `tuner::tune()` they reach `tune()`, which sends
+   the new frequency to QMX and stores it in the cached status.
+2. `onFrameDraw` → `tick()`: applies what QMX reported.
+3. It draws the menu and the waterfall.
+
+**Do not move `tick()` to another place, a timer or `uiTick`:**
+
+- After step 1, the user's change is already in the cached status, and an older
+  report from QMX is suppressed.  A report applied before it would move the VFO
+  from under the user's input.
+- Before step 3, the center frequency, VFO and mode set by QMX are shown in the
+  same frame.  Applied later, the waterfall would be drawn once with the old
+  frequency.
+
+The mouse wheel and arrow keys over the waterfall are handled at the end of the
+frame, after step 3, and take the same path through `tune()`.
+
+Without a frame, on a minimized window or a dark screen, nothing is
+synchronized.  The mailbox then keeps the latest report for the next frame.
 
 ---
 
@@ -106,10 +138,14 @@ anything changed or an IF response was seen.
 
 ### CAT Setter Commands
 
-Setter commands (`FA<freq>;`, `MD<mode>;`, `Q9<0|1>;`) produce **no
+Setter commands (`FA<freq>;`, `FB<freq>;`, `MD<mode>;`, `Q9<0|1>;`) produce **no
 response** from QMX when well-formed.  A malformed command returns `?;`.
 Because setters produce no response, the poller drains the command queue
-and sends them without adjusting `expectedReplies`.
+and sends them without adjusting `expectedReplies`.  It then clears the affected
+fields of its sticky status and waits 10 ms, so that the next poll does not
+return the old values.
+
+The frequency goes to the active receive VFO, with `FA` or `FB`.
 
 ---
 
@@ -125,83 +161,58 @@ measuring, then subtraction.  Transmitting resets it.
 
 ---
 
-## Synchronization Modes
+## Synchronization
 
-A `syncVfo` config flag (exposed as a "Sync VFO" checkbox) selects
-between two modes.
+`FreqModeSync` keeps `m_status`, a copy of the QMX status owned by the GUI
+thread.  It is the single source of truth for frequency and mode.  Nothing is
+synchronized before QMX has reported its frequency.
 
-### Mode 1: IQ Center Sync Only (`syncVfo = false`)
+The `syncVfo` flag ("Sync VFO" checkbox) selects what follows QMX: only the IQ
+center frequency, or also the selected VFO and its mode.
 
-This is the basic mode.  Only the IQ center frequency is kept in sync
-between SDRIAK and QMX.  SDRIAK VFO position and radio mode are
-independent.
+### SDRIAK → QMX: frequency (`onIqCenterChanged`)
 
-#### SDRIAK → QMX (`syncSdrToQmx`)
+Called by `tune()` whenever the IQ center frequency changes:
 
-Runs every GUI frame.  If the current SDRIAK IQ center frequency (`freq`),
-converted to a rig frequency, differs from the QMX reported rig
-frequency, send `FA<newfreq>;` to QMX.
+1. Convert the new center to a rig frequency.  If it is the cached one, stop.
+2. Send it with `setFrequency()`.  If that fails, the cached status stays.
+3. Store it in the cached status, as if QMX had confirmed it already, and
+   suppress the frequency of reports delivered so far.
 
-```
-rigFreqFromSdr = centerFrequencyToRigFrequency(freq, currentStatus)
-rigFreqFromQmx = effectiveReceiveRigFrequency(currentStatus)
-if rigFreqFromSdr != rigFreqFromQmx → device.setFrequency(rigFreqFromSdr)
-```
+### QMX → SDRIAK: frequency (`tick`)
 
-After sending, `patchPendingFrequency()` overwrites the pending status
-frequency to prevent `applyPendingStatus()` from bouncing the stale QMX
-frequency back before the next poll confirms the change.
+If a report changed the frequency and the corresponding center differs from the
+current one by at least 1 Hz:
 
-This function is **skipped** when `syncVfo` is on (VFO sync handles it
-instead).
+- With `syncVfo`, a selected VFO that is not at the rig frequency yet is tuned
+  with `tuner::tune(TUNER_MODE_NORMAL, vfoName, rigFreq)`.  The center follows,
+  because the VFO is locked to it.
+- Otherwise `tuner::tune(TUNER_MODE_IQ_ONLY, "", centerFrequency)` moves the
+  center only.
 
-#### QMX → SDRIAK (`applyPendingStatus`)
+### VFO locked to the center
 
-When new status arrives from the poller and `syncVfo` is off:
+With `syncVfo`, `tuner::lockVFOtoCenter()` holds the selected VFO at
+`offset(status)` from the IQ center, where QMX demodulates.  Moving the VFO thus
+moves the center, and `onIqCenterChanged()` is the only way to QMX.  Until QMX
+has reported its mode, the plain 12 kHz offset is used.  In normal tuning mode
+the VFO moves by a click and not by dragging.
 
-```
-centerFrequency = rigFrequencyToCenterFrequency(effectiveRigFreq, status)
-if llround(freq) != llround(centerFrequency) → tuner::tune(TUNER_MODE_IQ_ONLY, "", centerFrequency)
-```
+### Mode (`tick`, only with `syncVfo`)
 
-`TUNER_MODE_IQ_ONLY` updates the waterfall center and calls the source
-`tune` callback, which updates `freq`.  The `llround` comparison
-prevents feedback loops from sub-Hz floating-point discrepancies.
+Runs if the selected VFO belongs to a `radio` module and its mode differs from
+the cached QMX mode:
 
-#### `tune()` callback
-
-Called by SDRIAK whenever the IQ center frequency changes (user drag,
-`tuner::tune`, etc.).  Always stores the new `freq`.  In mode 1 this is
-sufficient — `syncSdrToQmx()` on the next frame will push it to QMX.
-
-### Mode 2: VFO + Mode Sync (`syncVfo = true`)
-
-Extends Mode 1 with bidirectional VFO frequency and radio mode
-synchronization between QMX and the currently selected SDRIAK radio VFO.
-
-#### SDRIAK VFO → QMX (`syncVfoToQmx`)
-
-Runs every GUI frame when `syncVfo` is on.
-
-**Frequency:** Computes the absolute frequency of the selected SDRIAK VFO
-(`waterfall center + VFO offset`) and compares to the QMX rig frequency.
-If they differ, sends `FA<vfoRigFreq>;`.
-
-**Mode:** Reads the SDRIAK radio module's current demod mode via
-`core::modComManager.callInterface(vfoName, RADIO_IFACE_CMD_GET_MODE)`.
-Maps it to a QMX mode.  If it differs from `currentStatus.mode`, sends
-`MD<mode>;`.
-
-#### QMX → SDRIAK VFO (`applyPendingStatus`, syncVfo branch)
-
-When new status arrives and `syncVfo` is on:
-
-1. **IQ center:** Same as Mode 1 — update via `TUNER_MODE_IQ_ONLY`.
-2. **VFO position:** Move the selected VFO to the QMX rig frequency via
-   `tuner::tune(TUNER_MODE_NORMAL, vfoName, rigFreq)`.  This handles
-   waterfall scrolling and VFO repositioning.
-3. **Mode:** Read QMX mode, map to `RADIO_IFACE_MODE_*`, set via
-   `core::modComManager.callInterface(vfoName, RADIO_IFACE_CMD_SET_MODE)`.
+- **QMX reported a new mode:** lock the VFO at the new offset and set the mode of
+  the radio module.
+- **The user changed the mode in SDRIAK:** store it in the cached status, send it
+  with `setMode()`, suppress the mode of reports delivered so far, and retune if
+  the offset changed.
+- **CW and CW-R:** the sign of the CW offset configured in QMX decides which of
+  the two is available.  The other one is set back.  Without a known CW offset,
+  neither is sent.
+- **A mode that QMX does not have** is refused by `setMode()`.  The radio module
+  keeps its mode; the call that should set it back passes the current mode.
 
 #### Mode Mapping
 
@@ -227,68 +238,26 @@ mode-specific correction.
 
 ## Feedback Loop Prevention
 
-Bidirectional sync creates a classic feedback loop risk:
-
 ```
 SDRIAK sets freq → QMX echoes back → SDRIAK re-applies → ...
 ```
 
-### Mechanisms
+1. **The cached status is updated at once** when a command is sent.  A report
+   with the same value then changes nothing, and `tuner::tune()` called by
+   `tick()` ends in `onIqCenterChanged()` with the cached rig frequency, which
+   sends nothing.
+2. **Reports that predate a command are suppressed.**  Reports are numbered.
+   After a command, `CatStatusMailbox` drops the frequency or the mode of every
+   report delivered so far, and keeps their other fields.
+3. **The poller clears the field** it has sent from its sticky status and gives
+   QMX 10 ms, so that no later report repeats the old value.
+4. **Comparison in whole Hz.**  The IQ center is a `double`, the rig frequency an
+   `int64_t`.  `std::llround()` hides the difference below 1 Hz, which is the
+   precision of QMX.
+5. **No frequency is synchronized while transmitting**, in either direction.
 
-1. **Integer comparison with `std::llround()`.**  The IQ center frequency
-   is a `double`.  The rig frequency is an `int64_t`.  The round-trip
-   `double → int64 → double` can introduce sub-Hz discrepancies.
-   Comparing with `llround()` truncates these to 1 Hz resolution, which
-   is the QMX's precision.
-
-2. **`patchPendingFrequency()`.**  After sending a frequency to QMX,
-   immediately overwrite the pending status frequency (under
-   `statusMutex`).  This prevents `applyPendingStatus()` from seeing a
-   stale polled frequency and bouncing it back as an IQ center change
-   before the next poll cycle confirms the new value.
-
-3. **`lastRigFreqSentToQmx` / `lastModeSentToQmx`.**  When
-   `applyPendingStatus()` pushes a QMX frequency/mode to the SDRIAK VFO,
-   it records the value.  `syncVfoToQmx()` skips sending to QMX if the
-   VFO value matches what was just received.  This breaks the
-   QMX→SDRIAK→QMX echo.
-
-4. **Skipping during TX.**  All sync is suppressed while
-   `currentStatus.transmit` is true to avoid disturbing an active
-   transmission.
-
-5. **`syncSdrToQmx()` is disabled when `syncVfo` is on.**  VFO sync
-   (`syncVfoToQmx`) handles the SDRIAK→QMX direction instead, using the
-   VFO frequency rather than the IQ center.  Running both would conflict.
-
-### Steady-State Convergence
-
-In the steady state with no user action:
-
-- `syncSdrToQmx` / `syncVfoToQmx` see matching frequencies → no-op.
-- `applyPendingStatus` receives a poll with the same frequency →
-  `llround` comparison matches → no-op.
-- No commands are sent, no tuner calls are made.
-
----
-
-## Execution Points
-
-All sync functions run on the **GUI thread** only.  They are called from
-two places:
-
-| Call site | When |
-|-----------|------|
-| `menuHandler()` | Every frame when the QMX source panel is visible |
-| `frameDraw()` | Every frame unconditionally (bound to `onFrameDraw`) |
-
-Both call the same sequence: `syncSdrToQmx()` → `syncVfoToQmx()` →
-`applyPendingStatus()`.  This means sync runs at ImGui frame rate
-(typically 60 fps) even when the source panel is not visible.
-
-The `tune()` callback may be called from any context that invokes
-`sigpath::sourceManager.tune()`.  It only stores `freq` and sets a flag;
-it does not touch the serial port.
+With nobody tuning, reports change nothing, no command is sent and the tuner is
+not called.
 
 ---
 
@@ -297,6 +266,7 @@ it does not touch the serial port.
 | API | Purpose |
 |-----|---------|
 | `tuner::tune(TUNER_MODE_IQ_ONLY, "", freq)` | Set IQ center frequency without moving VFOs |
+| `tuner::lockVFOtoCenter(offset)`, `tuner::unlockVFO()` | Hold the VFO at the offset where QMX demodulates |
 | `tuner::tune(TUNER_MODE_NORMAL, vfoName, freq)` | Set VFO to absolute frequency, scrolling waterfall if needed |
 | `gui::waterfall.selectedVFO` | Name of the currently selected VFO |
 | `gui::waterfall.getCenterFrequency()` | Current IQ center frequency |
@@ -318,6 +288,8 @@ Persisted in `qmx_source_config.json`:
 | `audioDevice` | `string` | `""` | Selected audio device (desktop) |
 | `serialPort` | `string` | `""` | Selected CAT serial port (desktop) |
 | `device` | `string` | `""` | Selected USB device (Android) |
+| `suppressBirdies` | `bool` | `false` | Enable the birdie suppressor |
+| `suppressorTime` | `float` | `10.0` | Time constant of the birdie suppressor in seconds |
 
 ---
 
@@ -325,7 +297,10 @@ Persisted in `qmx_source_config.json`:
 
 | File | Role |
 |------|------|
-| `src/main.cpp` | SDRIAK module: UI, sync logic, sample forwarding |
+| `src/main.cpp` | SDRIAK module: UI, sample forwarding, calls into the synchronization |
+| `src/FreqModeSync.h/.cpp` | Frequency and mode synchronization |
+| `src/CatStatusMailbox.h` | Hands the latest status to the GUI thread, suppresses outdated fields |
+| `tests/cat_status_tests.cpp` | Tests of the CAT status path |
 | `libqmx/src/CatPoller.h/.cpp` | CAT poll loop, command queue, response batching |
 | `libqmx/src/QmxCatStatus.h/.cpp` | CAT response parser, sticky `QmxStatus` accumulation |
 | `libqmx/src/SerialCat.h/.cpp` | Serial port transport (`CatTransport` impl for desktop) |

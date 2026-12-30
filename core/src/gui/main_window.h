@@ -74,6 +74,11 @@ public:
     bool& playButtonLocked = sources::playbackSession().playLocked;
 
     Event<bool>& onPlayStateChange = sources::playbackSession().onPlayingChanged;
+    // In every frame after the VFO moves, frequency entry and dragged frequency
+    // scale were handled, and before the menu and the waterfall are drawn.
+    // qmx_source synchronizes the radio here and relies on this position, see
+    // its SYNCHRONIZATION.md. Work that needs no place in the frame uses
+    // gui::UiTimer, which also runs while the window draws no frame.
     Event<FrameDrawArgs> onFrameDraw;
 
 private:
