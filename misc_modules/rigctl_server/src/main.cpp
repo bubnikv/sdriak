@@ -5,6 +5,7 @@
 #include <gui/gui.h>
 #include <gui/style.h>
 #include <gui/ui_dispatcher.h>
+#include <signal_path/playback_session.h>
 #include <signal_path/signal_path.h>
 #include <core.h>
 #include <recorder_interface.h>
@@ -777,7 +778,7 @@ private:
         else if (parts[0] == "\\start" || parts[0] == "\\stop") {
             const bool play = parts[0] == "\\start";
             // Legacy clients send these commands without reading a reply.
-            if (!gui::uiDispatcher().post([play] { gui::mainWindow.setPlayState(play); })) {
+            if (!gui::uiDispatcher().post([play] { play ? sources::playbackSession().play() : sources::playbackSession().stop(); })) {
                 flog::warn("Rigctl command '{}' rejected by the UI dispatcher", parts[0]);
             }
         }

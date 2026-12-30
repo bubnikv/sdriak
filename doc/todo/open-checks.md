@@ -69,8 +69,10 @@ One receiver at a time, with pauses.
   notices, Play disabled without a file in File source, `--autostart`, changing
   the source while playing. With SDRIAK Server: Play disabled until connected,
   Play and Stop, the server stopped while playing. With OpenWebRX+ and
-  UberSDR: Play, Stop and the remote browser's Connect. On Android: playback
-  resumes after suspend.
+  UberSDR: Play, Stop and the remote browser's Connect. Without a module test:
+  Play and Stop with KiwiSDR, QMX Server, RFspace, SpyServer, Spectran (HTTP),
+  Airspy HF+ and MiriSDR; Airspy HF+ unplugged while playing; `\start` and
+  `\stop` over rigctl. On Android: playback resumes after suspend.
 - [ ] **DAB start and reconfiguration** (`c90e8e9e`, `da82c60a`). Enable DAB and
   play an ensemble; replay the Bayern recording across its reconfiguration.
 - [ ] **Audio NR2** (`54d988f0`). Switch it on during long playback: the delay

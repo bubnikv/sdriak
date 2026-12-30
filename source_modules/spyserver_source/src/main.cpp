@@ -6,6 +6,7 @@
 #include <module.h>
 #include <gui/gui.h>
 #include <gui/main_window.h>
+#include <signal_path/playback_session.h>
 #include <signal_path/signal_path.h>
 #include <core.h>
 #include <gui/style.h>
@@ -237,7 +238,7 @@ private:
     static void menuSelected(void* ctx) {
         SpyServerSourceModule* _this = (SpyServerSourceModule*)ctx;
         _this->applySampleRate();
-        if (!core::args["server"].b()) { gui::mainWindow.playButtonLocked = false; }
+        if (!core::args["server"].b()) { sources::playbackSession().playLocked = false; }
         flog::info("SpyServerSourceModule '{0}': Menu Select!", _this->name);
     }
 

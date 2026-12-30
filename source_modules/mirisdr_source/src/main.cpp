@@ -9,6 +9,7 @@
 #include <gui/smgui.h>
 #include <module.h>
 #include <signal_path/playback_request.h>
+#include <signal_path/playback_session.h>
 #include <signal_path/signal_path.h>
 #include <utils/flog.h>
 
@@ -332,7 +333,7 @@ public:
     void enable() override { enabled = true; }
     void disable() override {
         enabled = false;
-        if (playback.requested() && !core::args["server"].b()) { gui::mainWindow.setPlayState(false); }
+        if (playback.requested() && !core::args["server"].b()) { sources::playbackSession().stop(); }
         else { stop(); }
     }
     bool isEnabled() override { return enabled; }

@@ -1,6 +1,7 @@
 #include <utils/flog.h>
 #include <module.h>
 #include <gui/gui.h>
+#include <signal_path/playback_session.h>
 #include <signal_path/signal_path.h>
 #include <core.h>
 #include <gui/style.h>
@@ -353,7 +354,7 @@ private:
         playbackError = std::move(reason);
         // The Play handler is still on the stack. Report failure on the next
         // source tick so the caller cannot overwrite it with a playing state.
-        if (!core::args["server"].b()) { gui::mainWindow.deferPlaybackStart(); }
+        if (!core::args["server"].b()) { sources::playbackSession().defer(); }
     }
 
     // libairspyhf ends streaming on its own when a USB transfer or the event
@@ -370,7 +371,7 @@ private:
         auto& source = *static_cast<AirspyHFSourceModule*>(ctx);
         source.checkStreaming();
         if (!source.playbackError.empty()) {
-            gui::mainWindow.reportPlaybackFailure(std::exchange(source.playbackError, {}));
+            sources::playbackSession().fail(std::exchange(source.playbackError, {}));
         }
     }
 

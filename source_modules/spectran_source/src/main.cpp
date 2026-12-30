@@ -5,6 +5,7 @@
 #include <gui/gui.h>
 #include <gui/smgui.h>
 #include <module.h>
+#include <signal_path/playback_session.h>
 #include <signal_path/signal_path.h>
 #include <utils/flog.h>
 #include <utils/first_iq_timeout.h>
@@ -55,7 +56,7 @@ public:
     }
 
     ~SpectranSourceModule() {
-        if (requested && !headless) { gui::mainWindow.setPlayState(false); }
+        if (requested && !headless) { sources::playbackSession().stop(); }
         session->retire();
         sigpath::sourceManager.unregisterSource("Spectran");
     }
@@ -65,7 +66,7 @@ public:
     void disable() override {
         if (requested) {
             if (headless) { stop(this); }
-            else { gui::mainWindow.setPlayState(false); }
+            else { sources::playbackSession().stop(); }
         }
         enabled = false;
     }
@@ -82,7 +83,7 @@ private:
         if (source.requested) { return; }
         source.requested = true;
         source.status = "Starting Spectran...";
-        if (!source.headless) { gui::mainWindow.deferPlaybackStart(); }
+        if (!source.headless) { sources::playbackSession().defer(); }
     }
 
     static void stop(void* ctx) {
@@ -194,7 +195,7 @@ private:
             if (state->streaming && !streaming) {
                 streaming = true;
                 status = "Streaming IQ";
-                if (!headless) { gui::mainWindow.confirmPlaybackStarted(); }
+                if (!headless) { sources::playbackSession().confirm(); }
             }
         }
         settings.frequency = frequency.load();
@@ -204,7 +205,7 @@ private:
 
     bool fail(std::string reason) {
         if (headless) { stop(this); }
-        else { gui::mainWindow.reportPlaybackFailure(reason); }
+        else { sources::playbackSession().fail(reason); }
         status = std::move(reason);
         flog::warn("Spectran '{}': {}", name, status);
         return false;

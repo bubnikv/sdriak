@@ -4,6 +4,7 @@
 #include <signal_path/playback_request.h>
 #include <module.h>
 #include <gui/gui.h>
+#include <signal_path/playback_session.h>
 #include <signal_path/signal_path.h>
 #include <core.h>
 #include <config.h>
@@ -150,7 +151,7 @@ private:
         // Keep an established idle connection across source changes. An
         // in-flight admission belongs to the selection that requested it.
         if (!source.client) { source.retireSession(); }
-        if (!core::args["server"].b()) { gui::mainWindow.playButtonLocked = false; }
+        if (!core::args["server"].b()) { sources::playbackSession().playLocked = false; }
     }
 
     static void start(void* ctx) {
@@ -186,7 +187,7 @@ private:
     bool playbackRequested() const { return playback.requested(); }
 
     void updatePlayButton() {
-        if (!core::args["server"].b()) { gui::mainWindow.playButtonLocked = !client && !playbackRequested(); }
+        if (!core::args["server"].b()) { sources::playbackSession().playLocked = !client && !playbackRequested(); }
     }
 
     void retireConnection() {

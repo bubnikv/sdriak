@@ -5,6 +5,7 @@
 #include <gui/gui.h>
 #include <gui/smgui.h>
 #include <module.h>
+#include <signal_path/playback_session.h>
 #include <signal_path/signal_path.h>
 #include <signal_path/playback_request.h>
 
@@ -64,14 +65,14 @@ private:
         auto& source = *static_cast<SpectranHTTPSourceModule*>(ctx);
         core::setInputSampleRate(source.appliedSampleRate);
         // Play opens the connection.
-        if (!headless()) { gui::mainWindow.playButtonLocked = false; }
+        if (!headless()) { sources::playbackSession().playLocked = false; }
     }
 
     static void deselected(void* ctx) {
         auto& source = *static_cast<SpectranHTTPSourceModule*>(ctx);
         source.retireSession();
         source.startupFrequency.reset();
-        if (!headless()) { gui::mainWindow.playButtonLocked = false; }
+        if (!headless()) { sources::playbackSession().playLocked = false; }
     }
 
     static void start(void* ctx) {

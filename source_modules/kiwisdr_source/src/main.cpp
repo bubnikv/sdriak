@@ -31,6 +31,7 @@
 #include <module.h>
 #include <gui/gui.h>
 #include <gui/widgets/simple_widgets.h>
+#include <signal_path/playback_session.h>
 #include <signal_path/signal_path.h>
 #include <core.h>
 #include <config.h>
@@ -137,7 +138,7 @@ struct KiwiSDRSourceModule : public ModuleManager::Instance {
 
         // Not served headless: re-streaming an already networked source adds
         // a pointless hop (a client should connect to the KiwiSDR directly),
-        // and the disconnect handling relies on gui::mainWindow, which is
+        // and the disconnect handling relies on the play state, which is
         // never driven on a server. Skip registration so the source doesn't
         // appear in the server's list. Also the remote browser is a custom canvas widget
         // that can't be serialized over the server protocol, so it has no counterpart
@@ -386,7 +387,7 @@ struct KiwiSDRSourceModule : public ModuleManager::Instance {
         std::optional<FrequencyBand> band;
         if (!entry.ranges.empty()) { band = FrequencyBand{ entry.ranges.front().first, entry.ranges.front().second }; }
         commitServer(entry.target.host, entry.target.port, entry.location, band, entry.target.scheme == "https");
-        gui::mainWindow.setPlayState(true);
+        sources::playbackSession().play();
     }
 
     // Apply a hand-typed host/port (from the text boxes on commit). A typed
@@ -448,7 +449,7 @@ struct KiwiSDRSourceModule : public ModuleManager::Instance {
     static void uiTick(void* ctx) {
         KiwiSDRSourceModule* _this = (KiwiSDRSourceModule*)ctx;
         if (_this->sessionEnded.exchange(false) && _this->running.load()) {
-            gui::mainWindow.setPlayState(false);
+            sources::playbackSession().stop();
             return;
         }
         const int rate = _this->kiwiSdrClient.audioRate();
@@ -841,7 +842,7 @@ struct KiwiSDRSourceModule : public ModuleManager::Instance {
 
         // This source is never registered on a headless server (see the
         // constructor), so this menu only ever renders locally.
-        const bool playing = gui::mainWindow.isPlaying();
+        const bool playing = sources::playbackSession().isPlaying();
 
         // The shared remote browser, KiwiSDR only. Its Connect stops the
         // radio first, so it stays enabled while playing.

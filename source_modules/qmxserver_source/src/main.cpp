@@ -6,6 +6,7 @@
 #include <gui/smgui.h>
 #include <imgui.h>
 #include <module.h>
+#include <signal_path/playback_session.h>
 #include <signal_path/signal_path.h>
 #include <utils/flog.h>
 
@@ -67,7 +68,7 @@ private:
 
     static void selected(void*) {
         core::setInputSampleRate(qmxserver::kSampleRate);
-        gui::mainWindow.playButtonLocked = false;
+        sources::playbackSession().playLocked = false;
         sigpath::sourceManager.setTuningLimits(100000.0, 60000000.0);
     }
 
@@ -79,7 +80,7 @@ private:
     static void start(void* ctx) {
         auto& source = *static_cast<QmxServerSourceModule*>(ctx);
         if (source.playback.state() != State::Idle) { return; }
-        gui::mainWindow.deferPlaybackStart();
+        sources::playbackSession().defer();
         source.playback.start(source.hostname, source.port, source.stream);
     }
 
@@ -97,10 +98,10 @@ private:
         const auto previous = playback.state();
         playback.tick(qmxserver::Playback::Clock::now());
         if (playback.state() == previous) { return; }
-        if (playback.state() == State::Streaming) { gui::mainWindow.confirmPlaybackStarted(); }
+        if (playback.state() == State::Streaming) { sources::playbackSession().confirm(); }
         else if (playback.state() == State::Idle) {
             flog::warn("QMX Server: {}", playback.error());
-            gui::mainWindow.reportPlaybackFailure(playback.error());
+            sources::playbackSession().fail(playback.error());
         }
     }
 
