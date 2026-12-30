@@ -69,16 +69,11 @@
         "AGENTS.md": 1
     },
     "signal-path-gui-access": {
-        "core/src/signal_path/iq_frontend.cpp": 1,
-        "core/src/signal_path/source.cpp": 10,
-        "core/src/signal_path/vfo_manager.cpp": 2
+        "core/src/signal_path/iq_frontend.cpp": 1
     },
     "signal-path-gui-include": {
         "core/src/signal_path/iq_frontend.cpp": 1,
-        "core/src/signal_path/sink.cpp": 3,
-        "core/src/signal_path/source.cpp": 2,
-        "core/src/signal_path/vfo_manager.cpp": 1,
-        "core/src/signal_path/vfo_manager.h": 1
+        "core/src/signal_path/sink.cpp": 3
     },
     "source-instance-limit": {},
     "source-not-unregistered": {}

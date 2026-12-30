@@ -18,10 +18,6 @@ public:
     bool frequencyChanged = false;
     bool digitHovered = false;
 
-    bool limitFreq;
-    uint64_t minFreq;
-    uint64_t maxFreq;
-
 private:
     void onPosChange();
     void incrementDigit(int i);
@@ -38,9 +34,9 @@ private:
     ImVec2 digitBottomMaxs[12];
     ImVec2 digitTopMaxs[12];
 
-    // First digit visible and manipulated (based on maxFreq)
+    // First digit visible and manipulated (based on the upper limit)
     int firstDigit = 0;
-    // Cached maxFreq and limitFreq to detect a change of layout.
+    // Limits last drawn, to detect a change of layout.
     uint64_t lastMaxFreq = 0;
     bool lastLimitFreq = false;
     uint64_t lastScaleEpoch = 0;

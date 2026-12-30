@@ -5,6 +5,7 @@
 #include <core.h>
 #include <gui/gui.h>
 #include <gui/tuner.h>
+#include <gui/tuning_display.h>
 #include <signal_path/signal_path.h>
 
 #include <algorithm>
@@ -316,12 +317,43 @@ namespace {
         display.remove(c);
         expect(tuning.selectedVfo() == "A" && tuning.takeSelectionChanged(), "deleting the selected VFO did not select the first");
         expect(!tuning.takeSelectionChanged(), "a new selection is reported twice");
-        expect(wtf.selectedVFO == "A" && wtf.getSelectedVFO() == a->wtfVFO, "the waterfall shows another selection");
+        expect(wtf.selectedVFO == "A" && &wtf.getSelectedVFO()->tuning == &a->tuning, "the waterfall shows another selection");
         tuning.selectVfo("A");
         expect(!tuning.takeSelectionChanged(), "selecting the selected VFO is reported");
         display.remove(a);
         expect(tuning.selectedVfo().empty() && tuning.takeSelectionChanged(), "deleting the last VFO kept the selection");
         expect(wtf.getSelectedVFO() == nullptr, "a deleted VFO is selected");
+    }
+
+    // The waterfall shows the model's VFOs and nothing of a removed one.
+    void shownVFOs() {
+        Display display;
+        auto& shown = gui::waterfall.vfos;
+        const auto before = shown.size();
+        auto* vfo = display.add(create("A", WaterfallVFO::REF_LOWER, 10e3));
+        expect(shown.size() == before + 1 && &shown.at("A")->tuning == &vfo->tuning, "a new VFO is not shown");
+        equal(shown.at("A")->upperOffset, 12e3, "shown VFO, upper edge");
+        display.remove(vfo);
+        expect(shown.size() == before && gui::waterfall.getSelectedVFO() == nullptr, "a removed VFO is still shown");
+    }
+
+    // A source names the range of its hardware; the selector works in displayed
+    // frequencies.
+    void tuningLimits() {
+        const auto expectLimits = [](double min, double max, const std::string& what) {
+            const auto& limits = sigpath::tuningModel.limits();
+            expect(limits.active, "no limits");
+            equal((double)limits.min, min, what + ", minimum");
+            equal((double)limits.max, max, what + ", maximum");
+        };
+        sigpath::sourceManager.setTuningLimits(24e6, 1750e6);
+        expectLimits(24e6, 1750e6, "limits");
+        sigpath::sourceManager.setTuningOffset(125e6); // upconverter
+        expectLimits(0, 1625e6, "limits with a converter");
+        sigpath::sourceManager.setTuningOffset(0);
+        expectLimits(24e6, 1750e6, "limits without the converter");
+        sigpath::sourceManager.clearTuningLimits();
+        expect(!sigpath::tuningModel.limits().active, "limits are not released");
     }
 
     // The model alone, without a waterfall and a DSP.
@@ -363,7 +395,7 @@ namespace {
         vfo->tuning.setCenterOffset(20e3);
         expect(vfo->tuning.offsetChanged(), "a dragged VFO is not marked");
         expect(received(vfo, 20e3) < 0.01, "a drag reached the DSP before the frame");
-        sigpath::vfoManager.updateFromWaterfall(&gui::waterfall);
+        sigpath::vfoManager.updateFromWaterfall();
         expect(!vfo->tuning.offsetChanged(), "a dragged VFO stayed marked");
         equal(sigpath::vfoManager.getOffset("A"), 20e3, "dragged, offset");
         expect(received(vfo, 20e3) > 0.5 && received(vfo, 0) < 0.01, "the DSP did not follow a dragged VFO");
@@ -392,6 +424,7 @@ namespace {
 int main() {
     return test_support::run("tuning_tests", [] {
         test_support::TemporaryDirectory root("tuning_tests_");
+        gui::connectTuningDisplay();
         core::args.define('s', "server", "", false);
         core::configManager.setPath((root.path / "config.json").string());
         core::configManager.load(json::object());
@@ -411,6 +444,8 @@ int main() {
         reportedFrequency();
         changedSpan();
         selection();
+        shownVFOs();
+        tuningLimits();
         modelVFOs();
         draggedVFO();
         bandwidthAndReference();

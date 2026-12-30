@@ -1,8 +1,10 @@
 #pragma once
 
 #include <signal_path/vfo_tuning.h>
+#include <utils/event.h>
 
 #include <atomic>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <string>
@@ -27,12 +29,33 @@ public:
         const auto it = m_vfos.find(name);
         return it == m_vfos.end() ? nullptr : it->second.get();
     }
-    VfoTuning& addVfo(const std::string& name) { return *(m_vfos[name] = std::make_unique<VfoTuning>()); }
+    VfoTuning& addVfo(const std::string& name) {
+        auto& vfo = *(m_vfos[name] = std::make_unique<VfoTuning>());
+        onVfoAdded.emit(name);
+        return vfo;
+    }
     // If it is the selected one, the first of the others is selected.
     void removeVfo(const std::string& name) {
+        onVfoRemove.emit(name);
         m_vfos.erase(name);
         if (m_selectedVfo == name) { selectFirstVfo(); }
     }
+
+    // For a display of the VFOs: after one was added, before one is removed.
+    // Modules use VFOManager's events, where the VFO is complete.
+    Event<std::string> onVfoAdded;
+    Event<std::string> onVfoRemove;
+
+    // The displayed frequencies the source can tune to, in Hz;
+    // SourceManager::setTuningLimits() sets them. UI thread only.
+    struct Limits {
+        bool active = false;
+        uint64_t min = 0;
+        uint64_t max = 0;
+    };
+    const Limits& limits() const { return m_limits; }
+    void setLimits(uint64_t min, uint64_t max) { m_limits = { true, min, max }; }
+    void clearLimits() { m_limits.active = false; }
 
     // Name of the VFO that the user's tuning applies to, empty if there is
     // none. UI thread only.
@@ -49,6 +72,7 @@ public:
 
 private:
     std::atomic<double> m_centerFrequency{0.0};
+    Limits m_limits;
     Vfos m_vfos;
     std::string m_selectedVfo;
     bool m_selectionChanged = false;

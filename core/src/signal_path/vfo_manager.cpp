@@ -1,6 +1,5 @@
 #include <signal_path/vfo_manager.h>
 #include <signal_path/signal_path.h>
-#include <gui/gui.h>
 
 VFOManager::VFO::VFO(std::string name, int reference, double offset, double bandwidth, double sampleRate, double minBandwidth, double maxBandwidth, bool bandwidthLocked)
     : tuning(sigpath::tuningModel.addVfo(name)) {
@@ -11,15 +10,11 @@ VFOManager::VFO::VFO(std::string name, int reference, double offset, double band
     tuning.setBandwidth(bandwidth);
     tuning.setOffset(offset);
     tuning.setBandwidthLimits(minBandwidth, maxBandwidth, bandwidthLocked);
-    wtfVFO = new ImGui::WaterfallVFO(tuning);
     output = &dspVFO->out;
-    gui::waterfall.vfos[name] = wtfVFO;
 }
 
 VFOManager::VFO::~VFO() {
     dspVFO->stop();
-    gui::waterfall.vfos.erase(name);
-    delete wtfVFO;
     sigpath::tuningModel.removeVfo(name); // ends the life of tuning
     sigpath::iqFrontEnd.removeVFO(name);
 }
@@ -79,10 +74,6 @@ double VFOManager::VFO::getBandwidth() {
 
 int VFOManager::VFO::getReference() {
     return tuning.state().reference;
-}
-
-void VFOManager::VFO::setColor(ImU32 color) {
-    wtfVFO->color = color;
 }
 
 std::string VFOManager::VFO::getName() {
@@ -202,19 +193,12 @@ int VFOManager::getReference(std::string name) {
     return (it == vfos.end()) ? -1 : it->second->getReference();
 }
 
-void VFOManager::setColor(std::string name, ImU32 color) {
-    if (vfos.find(name) == vfos.end()) {
-        return;
-    }
-    return vfos[name]->setColor(color);
-}
-
 bool VFOManager::vfoExists(std::string name) {
     std::lock_guard<std::mutex> lck(m_vfoMtx);
     return (vfos.find(name) != vfos.end());
 }
 
-void VFOManager::updateFromWaterfall(ImGui::WaterFall* wtf) {
+void VFOManager::updateFromWaterfall() {
     for (auto const& [name, vfo] : vfos) {
         if (vfo->tuning.offsetChanged()) {
             vfo->tuning.clearOffsetChanged();

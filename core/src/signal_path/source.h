@@ -84,6 +84,15 @@ public:
     // Called by the selected source's owner for an observed receiver center.
     // False means pending GUI input needs to be processed before applying it.
     bool reportCenterFrequency(double hardwareFrequency);
+    // The display's part in a reported frequency. Without one, as in --server
+    // mode, a report is taken at once.
+    struct Display {
+        // The user has moved the tuning and that has not been handled yet.
+        bool (*inputPending)() = nullptr;
+        // Show this centre, in the display domain; the source is there already.
+        void (*showCenter)(double frequency) = nullptr;
+    };
+    void setDisplay(const Display& connected) { display = connected; }
     void setTuningOffset(double offset);
     // Converter offset: hardware frequency = display frequency + offset.
     double getTuningOffset() const { return tuneOffset; }
@@ -127,6 +136,7 @@ private:
     double tuneOffset = 0.0;
     std::atomic<double> currentFreq{0.0};
     double ifFreq = 0.0;
+    Display display;
     struct Panadapter {
         double ifFrequency;
         std::function<void(double)> tuneRadio;
@@ -138,7 +148,7 @@ private:
 
     // Native (hardware-domain) frequency limit last requested by the source,
     // plus whether one is active. applyTuningLimits() converts it into the
-    // display-domain window on gui::freqSelect.
+    // display-domain limits of the tuning model.
     bool tuningLimitEnabled = false;
     double tuningLimitMin = 0.0;
     double tuningLimitMax = 0.0;

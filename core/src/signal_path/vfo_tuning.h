@@ -1,7 +1,8 @@
 #pragma once
 
+#include <utils/event.h>
+
 #include <cstdint>
-#include <utility>
 
 // Where a VFO receives, relative to TuningModel's centre frequency in Hz.
 struct VfoState {
@@ -55,6 +56,10 @@ public:
     void clearOffsetChanged() { m_offsetChanged = false; }
     bool bandwidthChanged() const { return m_bandwidthChanged; }
     void clearBandwidthChanged() { m_bandwidthChanged = false; }
+
+    // The user dragged an edge of the passband on the display; the new bandwidth
+    // is set already.
+    Event<double> onUserChangedBandwidth;
 
     // Differs after every change that is visible on the display.
     uint64_t revision() const { return m_revision; }

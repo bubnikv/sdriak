@@ -4,8 +4,6 @@
 #include <signal_path/playback_session.h>
 #include <signal_path/signal_path.h>
 #include <core.h>
-#include <gui/gui.h>
-#include <gui/main_window.h>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -149,23 +147,13 @@ void SourceManager::reportPanadapterFrequency(double radioFrequency) {
 }
 
 bool SourceManager::reportTuningFrequency(double hardwareFrequency) {
-    const bool headless = core::args["server"].b();
-    if (!headless && (gui::waterfall.centerFreqMoved || gui::freqSelect.frequencyChanged)) { return false; }
+    if (display.inputPending && display.inputPending()) { return false; }
 
     const double displayFrequency = std::max(0.0, hardwareFrequency - tuneOffset);
     if (displayFrequency >= double(std::numeric_limits<int64_t>::max())) { return true; }
     const bool changed = currentFreq != displayFrequency;
     currentFreq = displayFrequency;
-    if (!headless && gui::waterfall.getCenterFrequency() != displayFrequency) {
-        gui::waterfall.setCenterFrequency(displayFrequency);
-        const ImGui::WaterfallVFO* vfo = gui::waterfall.getSelectedVFO();
-        const double offset = vfo ? vfo->generalOffset : 0.0;
-        const double selectedFrequency = displayFrequency + offset;
-        if (selectedFrequency < double(std::numeric_limits<int64_t>::max())) {
-            gui::freqSelect.setFrequency(selectedFrequency);
-        }
-        core::configManager.edit().set("frequency", displayFrequency);
-    }
+    if (display.showCenter) { display.showCenter(displayFrequency); }
     if (changed) { onRetune.emit(hardwareFrequency); }
     return true;
 }
@@ -212,10 +200,10 @@ void SourceManager::applyTuningLimits() {
         return;
     }
     if (!tuningLimitEnabled) {
-        gui::freqSelect.limitFreq = false;
+        sigpath::tuningModel.clearLimits();
         return;
     }
-    // gui::freqSelect constrains the DISPLAY frequency, but sources express
+    // The model's limits constrain the DISPLAY frequency, but sources express
     // their NATIVE hardware range. tune() computes hardware = display +
     // tuneOffset, so display = hardware - tuneOffset. Shift the native range
     // into the display domain. Floor at 0 because the display frequency can't
@@ -224,9 +212,7 @@ void SourceManager::applyTuningLimits() {
     double dispMax = tuningLimitMax - tuneOffset;
     if (dispMin < 0.0) { dispMin = 0.0; }
     if (dispMax < 0.0) { dispMax = 0.0; }
-    gui::freqSelect.minFreq = (uint64_t)dispMin;
-    gui::freqSelect.maxFreq = (uint64_t)dispMax;
-    gui::freqSelect.limitFreq = true;
+    sigpath::tuningModel.setLimits((uint64_t)dispMin, (uint64_t)dispMax);
 }
 
 void SourceManager::setTuningMode(TuningMode mode) {

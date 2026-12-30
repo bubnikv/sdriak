@@ -79,7 +79,6 @@ namespace ImGui {
 
         ImU32 color = IM_COL32(255, 255, 255, 50);
 
-        Event<double> onUserChangedBandwidth;
         Event<double> onUserChangedNotch;
     };
 
@@ -184,6 +183,9 @@ namespace ImGui {
 
         bool centerFrequencyLocked = false;
 
+        // Shows a VFO of the tuning model until removeVFO().
+        void addVFO(const std::string& name, VfoTuning& tuning);
+        void removeVFO(const std::string& name);
         std::map<std::string, WaterfallVFO*> vfos;
         // Select with TuningModel::selectVfo().
         const std::string& selectedVFO;

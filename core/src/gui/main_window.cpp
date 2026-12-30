@@ -33,6 +33,7 @@
 #include <gui/colormaps.h>
 #include <gui/widgets/snr_meter.h>
 #include <gui/tuner.h>
+#include <gui/tuning_display.h>
 #include <gui/ui_dispatcher.h>
 #include <algorithm>
 #include <cmath>
@@ -120,6 +121,7 @@ void MainWindow::init() {
     sigpath::iqFrontEnd.init(&dummyStream, 8000000, true, 1, false, 1024, 20.0, IQFrontEnd::FFTWindow::NUTTALL, acquireFFTBuffer, releaseFFTBuffer, this);
     sigpath::iqFrontEnd.start();
 
+    gui::connectTuningDisplay();
     vfoCreatedHandler.handler = vfoAddedHandler;
     vfoCreatedHandler.ctx = this;
     sigpath::vfoManager.onVfoCreated.bindHandler(&vfoCreatedHandler);
@@ -491,7 +493,7 @@ void MainWindow::draw() {
     }
 
     // Clears offsetChanged() of all VFOs and updates DSP.
-    sigpath::vfoManager.updateFromWaterfall(&gui::waterfall);
+    sigpath::vfoManager.updateFromWaterfall();
     // After VFO moves and the re-centring they trigger, so a source that
     // follows the VFOs sees the final state of this frame.
     sigpath::sourceManager.uiTick();

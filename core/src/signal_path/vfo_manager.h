@@ -1,10 +1,11 @@
 #pragma once
 #include "../dsp/channel/rx_vfo.h"
-#include <gui/widgets/waterfall.h>
 #include <signal_path/tuning_model.h>
 #include <utils/event.h>
 #include <atomic>
+#include <map>
 #include <mutex>
+#include <string>
 
 class VFOManager {
 public:
@@ -26,7 +27,6 @@ public:
         bool getBandwidthChanged(bool erase = true);
         double getBandwidth();
         int getReference();
-        void setColor(ImU32 color);
         std::string getName();
 
         dsp::stream<dsp::complex_t>* output;
@@ -35,7 +35,6 @@ public:
 
         dsp::channel::RxVFO* dspVFO;
         VfoTuning& tuning; // in sigpath::tuningModel
-        ImGui::WaterfallVFO* wtfVFO;
 
     private:
         std::string name;
@@ -65,12 +64,12 @@ public:
     void setBandwidthLimits(std::string name, double minBandwidth, double maxBandwidth, bool bandwidthLocked);
     bool getBandwidthChanged(std::string name, bool erase = true);
     double getBandwidth(std::string name);
-    void setColor(std::string name, ImU32 color);
     std::string getName();
     int getReference(std::string name);
     bool vfoExists(std::string name);
 
-    void updateFromWaterfall(ImGui::WaterFall* wtf);
+    // UI thread, once per frame: hands to the DSP what the user dragged.
+    void updateFromWaterfall();
 
     // IQ window: the slice of the display a source's IQ stream carries,
     // centred at C + offset (display domain). Every VFO's DSP offset is

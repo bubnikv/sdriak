@@ -4,6 +4,7 @@
 #include "test_support.h"
 
 #include <gui/gui.h>
+#include <gui/tuning_display.h>
 #include <gui/ui_dispatcher.h>
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -18,6 +19,7 @@ namespace frameless_ui {
     class Context {
     public:
         Context() {
+            gui::connectTuningDisplay();
             ImGui::CreateContext();
             auto& io = ImGui::GetIO();
             io.IniFilename = nullptr;

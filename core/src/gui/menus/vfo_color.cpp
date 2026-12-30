@@ -13,14 +13,19 @@ namespace vfo_color_menu {
     std::string openName = "";
     EventHandler<VFOManager::VFO*> vfoAddHndl;
 
+    void setColor(const std::string& name, ImU32 color) {
+        const auto it = gui::waterfall.vfos.find(name);
+        if (it != gui::waterfall.vfos.end()) { it->second->color = color; }
+    }
+
     void vfoAddHandler(VFOManager::VFO* vfo, void* ctx) {
         std::string name = vfo->getName();
         if (vfoColors.find(name) != vfoColors.end()) {
             ImVec4 col = vfoColors[name];
-            vfo->setColor(IM_COL32((int)roundf(col.x * 255), (int)roundf(col.y * 255), (int)roundf(col.z * 255), 50));
+            setColor(name, IM_COL32((int)roundf(col.x * 255), (int)roundf(col.y * 255), (int)roundf(col.z * 255), 50));
             return;
         }
-        vfo->setColor(IM_COL32(255, 255, 255, 50));
+        setColor(name, IM_COL32(255, 255, 255, 50));
         vfoColors[name] = ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
     }
 
@@ -62,9 +67,7 @@ namespace vfo_color_menu {
             if (!val.is_string()) {
                 repairs.emplace_back(name, val);
                 vfoColors[name] = ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
-                if (sigpath::vfoManager.vfoExists(name)) {
-                    sigpath::vfoManager.setColor(name, IM_COL32(255, 255, 255, 50));
-                }
+                setColor(name, IM_COL32(255, 255, 255, 50));
                 continue;
             }
 
@@ -74,9 +77,7 @@ namespace vfo_color_menu {
             if (!color) {
                 repairs.emplace_back(name, val);
                 vfoColors[name] = ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
-                if (sigpath::vfoManager.vfoExists(name)) {
-                    sigpath::vfoManager.setColor(name, IM_COL32(255, 255, 255, 50));
-                }
+                setColor(name, IM_COL32(255, 255, 255, 50));
                 continue;
             }
 
@@ -86,9 +87,7 @@ namespace vfo_color_menu {
             const float g = static_cast<float>(green);
             const float b = static_cast<float>(blue);
             vfoColors[name] = ImVec4(r / 255.0f, g / 255.0f, b / 255.0f, 1.0f);
-            if (sigpath::vfoManager.vfoExists(name)) {
-                sigpath::vfoManager.setColor(name, IM_COL32(red, green, blue, 50));
-            }
+            setColor(name, IM_COL32(red, green, blue, 50));
         }
         repairColors(repairs);
 

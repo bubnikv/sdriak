@@ -3,6 +3,7 @@
 #include <dsp/types.h>
 #include <dsp/stream.h>
 #include <signal_path/playback_session.h>
+#include <gui/widgets/waterfall.h>
 #include <signal_path/vfo_manager.h>
 #include <string>
 #include <utils/event.h>

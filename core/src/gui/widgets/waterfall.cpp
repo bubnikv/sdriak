@@ -331,6 +331,22 @@ namespace ImGui {
         }
     }
 
+    void WaterFall::addVFO(const std::string& name, VfoTuning& tuning) {
+        removeVFO(name);
+        vfos[name] = new WaterfallVFO(tuning);
+    }
+
+    void WaterFall::removeVFO(const std::string& name) {
+        const auto it = vfos.find(name);
+        if (it == vfos.end()) { return; }
+        if (relatedVfo == it->second) {
+            relatedVfo = NULL;
+            vfoBorderSelect = false;
+        }
+        delete it->second;
+        vfos.erase(it);
+    }
+
     void WaterFall::selectFirstVFO() { m_tuning.selectFirstVfo(); }
 
     void WaterFall::processInputs(bool fftResizePillVisible, const ImVec2& fftResizePillCenter) {
@@ -556,7 +572,7 @@ namespace ImGui {
             }
             hzDist = std::clamp<double>(hzDist, relatedVfo->minBandwidth, relatedVfo->maxBandwidth);
             relatedVfo->tuning.setBandwidth(hzDist);
-            relatedVfo->onUserChangedBandwidth.emit(hzDist);
+            relatedVfo->tuning.onUserChangedBandwidth.emit(hzDist);
             return;
         }
 

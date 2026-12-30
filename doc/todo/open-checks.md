@@ -92,6 +92,8 @@ One receiver at a time, with pauses.
   radio and display together.
   Recalling a bookmark without a VFO tunes the source. On an OpenWebRX server,
   changing the profile moves the display to the new band.
+  VFOs keep their colours after a restart, and the frequency display stops at
+  the limits of a source that has them, such as an RTL-SDR.
 - [ ] **DAB start and reconfiguration** (`c90e8e9e`, `da82c60a`). Enable DAB and
   play an ensemble; replay the Bayern recording across its reconfiguration.
 - [ ] **Audio NR2** (`54d988f0`). Switch it on during long playback: the delay

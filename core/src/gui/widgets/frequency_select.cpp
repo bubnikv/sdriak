@@ -2,6 +2,7 @@
 #include <gui/widgets/popup_dialog.h>
 #include <gui/style.h>
 #include <gui/gui.h>
+#include <signal_path/signal_path.h>
 #include <backend.h>
 #include <utils/hrfreq.h>
 #include <cstdlib>
@@ -104,9 +105,10 @@ void FrequencySelect::moveCursorToDigit(int i) {
 freq_input::Context FrequencySelect::inputContext() const {
     freq_input::Context ctx;
     ctx.frequency = frequency;
-    ctx.limited = limitFreq;
-    ctx.minFreq = minFreq;
-    ctx.maxFreq = maxFreq;
+    const auto& limits = sigpath::tuningModel.limits();
+    ctx.limited = limits.active;
+    ctx.minFreq = limits.min;
+    ctx.maxFreq = limits.max;
     return ctx;
 }
 
@@ -148,14 +150,15 @@ void FrequencySelect::draw() {
     widgetPos.x = roundf(widgetPos.x);
     widgetPos.y = roundf(window->Pos.y + cursorPos.y + style::topBarRowOffset(digitSz.y));
 
-    // Recompute the first visible digit only when maxFreq or limitFreq changes
+    // Recompute the first visible digit only when the limits change
+    const auto& limits = sigpath::tuningModel.limits();
     bool firstDigitChanged = false;
-    if (maxFreq != lastMaxFreq || limitFreq != lastLimitFreq) {
-        lastMaxFreq = maxFreq;
-        lastLimitFreq = limitFreq;
+    if (limits.max != lastMaxFreq || limits.active != lastLimitFreq) {
+        lastMaxFreq = limits.max;
+        lastLimitFreq = limits.active;
         int newFirstDigit = 0;
-        if (limitFreq && maxFreq > 0) {
-            uint64_t mf = maxFreq;
+        if (limits.active && limits.max > 0) {
+            uint64_t mf = limits.max;
             int numDigits = 0;
             while (mf > 0) { mf /= 10; numDigits++; }
             newFirstDigit = 12 - numDigits;
@@ -363,8 +366,8 @@ void FrequencySelect::draw() {
     }
 
     uint64_t orig = freq;
-    freq = std::clamp<uint64_t>(freq, minFreq, maxFreq);
-    if (freq != orig && limitFreq) {
+    freq = std::clamp<uint64_t>(freq, limits.min, limits.max);
+    if (freq != orig && limits.active) {
         setFrequency(freq);
     }
     else {
