@@ -1,6 +1,8 @@
 #include "test_support.h"
 
 #include <gui/ui_dispatcher.h>
+#include <gui/ui_timer.h>
+#include <memory>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -154,6 +156,117 @@ namespace {
         expect(wakes == 2, "close did not clear the wake handler");
         dispatcher.close();
     }
+
+    void checkDelayedTasks() {
+        gui::UiDispatcher dispatcher(testNow);
+        const auto begin = testTime;
+        expect(!dispatcher.postAt(begin, [] {}), "closed dispatcher accepted a delayed task");
+        dispatcher.open();
+        expect(dispatcher.untilNextDue(250ms) == 250ms, "an idle dispatcher shortened the wait");
+
+        std::vector<int> executed;
+        const auto add = [&](Clock::duration delay, int id) {
+            expect(dispatcher.postAt(begin + delay, [&executed, id] { executed.push_back(id); }), "delayed task rejected");
+        };
+        add(20ms, 3);
+        add(10ms, 1);
+        add(10ms, 2);
+        add(400ms, 4);
+        expect(!dispatcher.drain(256, 1s) && executed.empty(), "a delayed task ran early or counted as pending");
+        expect(dispatcher.diagnostics().value().pending == 0, "a waiting task is shown as pending");
+        expect(dispatcher.untilNextDue(250ms) == 10ms, "the wait does not end with the first due task");
+
+        testTime = begin + 10ms;
+        expect(dispatcher.untilNextDue(250ms) == 0ms, "the loop would block although a task is due");
+        dispatcher.drain(256, 1s);
+        expect(executed == std::vector<int>{1, 2}, "tasks due at the same time lost their order");
+        testTime = begin + 30ms;
+        dispatcher.drain(256, 1s);
+        expect(executed == std::vector<int>{1, 2, 3}, "an overdue task did not run once");
+        expect(dispatcher.untilNextDue(250ms) == 250ms, "the wait exceeds its limit");
+
+        // Only another thread has to end a wait of the app loop.
+        int wakes = 0;
+        dispatcher.setWakeHandler([&] { ++wakes; });
+        add(300ms, 5);
+        expect(wakes == 0, "the app thread woke itself");
+        std::thread([&] { add(200ms, 6); add(350ms, 7); }).join();
+        expect(wakes == 1, "only a new earliest task should wake the app loop");
+
+        const auto oldGeneration = dispatcher.generation();
+        dispatcher.close();
+        dispatcher.open();
+        testTime = begin + 1s;
+        expect(!dispatcher.postAt(testTime, [] {}, oldGeneration), "a delayed task crossed the UI lifetime");
+        dispatcher.drain(256, 1s);
+        expect(executed.size() == 3, "a delayed task survived close");
+        expect(dispatcher.diagnostics().value().discarded == 4, "close did not count the delayed tasks");
+
+        for (std::size_t i = 0; i < gui::UiDispatcher::kMaxPendingTasks; ++i) {
+            expect(dispatcher.postAt(testTime, [] {}), "delayed queue filled early");
+        }
+        expect(!dispatcher.postAt(testTime, [] {}), "the number of delayed tasks is not limited");
+        expect(dispatcher.post([] {}), "delayed tasks used up the queue");
+        dispatcher.close();
+    }
+
+    void checkTimer() {
+        gui::UiDispatcher dispatcher(testNow);
+        dispatcher.open();
+        const auto begin = testTime;
+        const auto pass = [&](Clock::duration at) {
+            testTime = begin + at;
+            dispatcher.drain(256, 1s);
+        };
+
+        int fired = 0;
+        gui::UiTimer timer([&] { ++fired; }, dispatcher);
+        expect(timer.start(begin + 10ms), "timer rejected");
+        expect(timer.start(begin + 30ms), "timer rejected");
+        pass(20ms);
+        expect(fired == 0, "a replaced time still fired");
+        pass(100ms);
+        pass(101ms);
+        expect(fired == 1, "the timer did not fire exactly once");
+        timer.start(begin + 110ms);
+        timer.stop();
+        pass(120ms);
+        expect(fired == 1, "a stopped timer fired");
+
+        // Stopped by a task ahead of it in the same pass.
+        expect(dispatcher.post([&] { timer.stop(); }), "could not post");
+        timer.start(begin + 130ms);
+        pass(130ms);
+        expect(fired == 1, "a timer fired after it was stopped in the same pass");
+
+        // Repeats at its own pace: a long pause does not pile up runs.
+        int runs = 0;
+        std::unique_ptr<gui::UiTimer> repeating;
+        repeating = std::make_unique<gui::UiTimer>([&] {
+            if (++runs == 3) { repeating.reset(); return; } // may destroy itself
+            repeating->start(testTime + 10ms);
+        }, dispatcher);
+        repeating->start(begin + 200ms);
+        pass(500ms);
+        pass(505ms);
+        expect(runs == 1, "missed intervals were caught up");
+        pass(510ms);
+        pass(520ms);
+        pass(530ms);
+        expect(runs == 3 && !repeating, "a repeating timer did not stop from its callback");
+
+        { gui::UiTimer gone([&] { ++fired; }, dispatcher); gone.start(begin + 540ms); }
+        pass(550ms);
+        expect(fired == 1, "a destroyed timer fired");
+
+        timer.start(begin + 560ms);
+        dispatcher.close();
+        expect(!timer.start(begin + 560ms), "a closed dispatcher accepted a timer");
+        dispatcher.open();
+        pass(570ms);
+        expect(fired == 1, "a timer fired after close");
+        dispatcher.close();
+    }
 }
 
 int main() {
@@ -163,5 +276,7 @@ int main() {
         checkTimeBudget();
         checkFailureLogLimit();
         checkWakeHandler();
+        checkDelayedTasks();
+        checkTimer();
     });
 }

@@ -76,6 +76,10 @@ One receiver at a time, with pauses.
   Play and Stop with KiwiSDR, QMX Server, RFspace, SpyServer, Spectran (HTTP),
   Airspy HF+ and MiriSDR; Airspy HF+ unplugged while playing; `\start` and
   `\stop` over rigctl. On Android: playback resumes after suspend.
+- [ ] **Work without a frame** (`ui_timer.h`). Window minimized: WebSDR View
+  releases its KiwiSDR receivers when the reception time is over (one local
+  receiver), and the rigctl client reconnects after the rig's server restarts.
+  On Android the same with the app in the background.
 - [ ] **DAB start and reconfiguration** (`c90e8e9e`, `da82c60a`). Enable DAB and
   play an ensemble; replay the Bayern recording across its reconfiguration.
 - [ ] **Audio NR2** (`54d988f0`). Switch it on during long playback: the delay

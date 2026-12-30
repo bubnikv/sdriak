@@ -4,12 +4,14 @@
 #include <core.h>
 #include <gui/gui.h>
 #include <gui/style.h>
+#include <gui/ui_timer.h>
 #include <imgui.h>
 #include <module.h>
 #include <signal_path/signal_path.h>
 #include <utils/flog.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 
@@ -39,11 +41,9 @@ public:
             if (saved.tryGet("ifFreq", savedIf) && std::isfinite(savedIf)) { ifFreq = savedIf; }
         }
         gui::menu.registerEntry(this->name, menuHandler, this, nullptr);
-        if (!core::args["server"].b()) { gui::mainWindow.onFrameDraw.bindHandler(&frameHandler); }
     }
 
     ~RigctlClientModule() {
-        if (!core::args["server"].b()) { gui::mainWindow.onFrameDraw.unbindHandler(&frameHandler); }
         stop();
         gui::menu.removeEntry(name);
     }
@@ -55,12 +55,16 @@ public:
 
 private:
     using Connection = rigctl_client::Connection;
+    static constexpr auto kServiceInterval = std::chrono::milliseconds(50);
 
     void start() {
-        if (enabled) { connection.start(host, port); }
+        if (!enabled) { return; }
+        connection.start(host, port);
+        serviceSession();
     }
 
     void stop() {
+        serviceTimer.stop();
         connection.stop();
         if (panadapterActive) {
             panadapterActive = false;
@@ -68,8 +72,11 @@ private:
         }
     }
 
+    // From start() to stop(), also while the window draws no frame.
     void serviceSession() {
-        const auto update = connection.tick(Connection::Clock::now());
+        const auto now = Connection::Clock::now();
+        serviceTimer.start(now + kServiceInterval);
+        const auto update = connection.tick(now);
         if (update == Connection::Update::None) { return; }
         if (update == Connection::Update::Disconnected) {
             flog::warn("[Rigctl client] Disconnected: {}, reconnecting", connection.error());
@@ -85,10 +92,6 @@ private:
         if (const auto frequency = connection.initialFrequency()) {
             sigpath::sourceManager.reportPanadapterFrequency(*frequency);
         }
-    }
-
-    static void frame(MainWindow::FrameDrawArgs, void* ctx) {
-        static_cast<RigctlClientModule*>(ctx)->serviceSession();
     }
 
     static void menuHandler(void* ctx) {
@@ -155,8 +158,8 @@ private:
     int port = 4532;
     double ifFreq = 8830000.0;
 
-    EventHandler<MainWindow::FrameDrawArgs> frameHandler{frame, this};
     Connection connection;
+    gui::UiTimer serviceTimer{[this] { serviceSession(); }};
 };
 
 MOD_EXPORT void _INIT_() {

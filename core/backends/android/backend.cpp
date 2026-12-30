@@ -890,8 +890,8 @@ namespace backend {
         if (appLooper) { ALooper_wake(appLooper); }
     }
 
-    // Longest wait for looper events while no frame is drawn. Posted UI tasks
-    // and the JNI sleep/back flags wake the poll earlier.
+    // Longest wait for looper events while no frame is drawn. Posted UI tasks,
+    // due timers and the JNI sleep/back flags end the wait earlier.
     constexpr int kIdlePollMs = 250;
 
     int renderLoop() {
@@ -922,7 +922,11 @@ namespace backend {
 
             // Block only while nothing is drawn and no task is queued.
             const bool drawing = _EglDisplay != EGL_NO_DISPLAY && !pauseRendering && !sleepRenderPaused;
-            int timeout = (drawing || tasksPending) ? 0 : kIdlePollMs;
+            int timeout = 0;
+            if (!drawing && !tasksPending) {
+                const auto idle = gui::uiDispatcher().untilNextDue(std::chrono::milliseconds(kIdlePollMs));
+                timeout = (int)std::chrono::ceil<std::chrono::milliseconds>(idle).count();
+            }
             if (surfaceMissing()) { timeout = surfaceRetry.waitMs(SurfaceRetry::Clock::now(), timeout); }
             while (true) {
                 int poll_result = ALooper_pollOnce(timeout, NULL, &out_events, (void**)&out_data);

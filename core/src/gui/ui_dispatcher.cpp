@@ -32,30 +32,36 @@ namespace gui {
         if (m_uiThread == std::this_thread::get_id()) { m_wake = std::move(wake); }
     }
 
-    bool UiDispatcher::post(Task task, std::optional<uint64_t> expectedGeneration) {
-        std::unique_lock lock(m_mutex);
+    bool UiDispatcher::admit(std::unique_lock<std::mutex>& lock, const Task& task, std::size_t queued,
+                             std::optional<uint64_t> expectedGeneration) {
         auto rejection = Rejection::None;
         if (!task) { rejection = Rejection::EmptyTask; }
         else if (!m_postingEnabled) { rejection = Rejection::PostingDisabled; }
-        else if (m_tasks.size() >= kMaxPendingTasks) { rejection = Rejection::QueueFull; }
+        else if (queued >= kMaxPendingTasks) { rejection = Rejection::QueueFull; }
         else if (expectedGeneration && *expectedGeneration != generation()) { rejection = Rejection::StaleGeneration; }
 
-        if (rejection != Rejection::None) {
-            const auto rejected = ++m_diagnostics.rejected;
-            const auto now = m_now();
-            const auto index = static_cast<std::size_t>(rejection);
-            auto& nextLog = m_nextRejectionLog[index];
-            if (!nextLog || now >= *nextLog) {
-                static constexpr std::array reasons = {
-                    "task is empty", "dispatcher is closed or paused", "queue is full", "UI generation has ended"
-                };
-                static_assert(reasons.size() == static_cast<std::size_t>(Rejection::Count));
-                nextLog = now + kLogInterval;
-                lock.unlock();
-                flog::warn("UI dispatcher rejected a task ({} total): {}", rejected, reasons[index]);
-            }
-            return false;
+        if (rejection == Rejection::None) { return true; }
+
+        const auto rejected = ++m_diagnostics.rejected;
+        const auto now = m_now();
+        const auto index = static_cast<std::size_t>(rejection);
+        auto& nextLog = m_nextRejectionLog[index];
+        const bool log = !nextLog || now >= *nextLog;
+        if (log) { nextLog = now + kLogInterval; }
+        lock.unlock();
+        if (log) {
+            static constexpr std::array reasons = {
+                "task is empty", "dispatcher is closed or paused", "queue is full", "UI generation has ended"
+            };
+            static_assert(reasons.size() == static_cast<std::size_t>(Rejection::Count));
+            flog::warn("UI dispatcher rejected a task ({} total): {}", rejected, reasons[index]);
         }
+        return false;
+    }
+
+    bool UiDispatcher::post(Task task, std::optional<uint64_t> expectedGeneration) {
+        std::unique_lock lock(m_mutex);
+        if (!admit(lock, task, m_tasks.size(), expectedGeneration)) { return false; }
         m_tasks.push_back({std::move(task), m_now()});
         m_diagnostics.highWaterMark = (std::max)(m_diagnostics.highWaterMark, m_tasks.size());
         if (m_tasks.size() == 1 && m_wake) {
@@ -66,6 +72,27 @@ namespace gui {
         return true;
     }
 
+    bool UiDispatcher::postAt(Clock::time_point when, Task task, std::optional<uint64_t> expectedGeneration) {
+        std::unique_lock lock(m_mutex);
+        if (!admit(lock, task, m_delayed.size(), expectedGeneration)) { return false; }
+        const bool earliest = m_delayed.empty() || when < m_delayed.begin()->first;
+        m_delayed.emplace(when, std::move(task));
+        // The app thread asks for the next due time before it blocks.
+        if (earliest && m_wake && m_uiThread != std::this_thread::get_id()) {
+            auto wake = m_wake;
+            lock.unlock();
+            wake();
+        }
+        return true;
+    }
+
+    UiDispatcher::Clock::duration UiDispatcher::untilNextDue(Clock::duration limit) const {
+        std::unique_lock lock(m_mutex, std::try_to_lock);
+        if (!lock) { return Clock::duration::zero(); }
+        if (m_delayed.empty()) { return limit; }
+        return std::clamp(m_delayed.begin()->first - m_now(), Clock::duration::zero(), limit);
+    }
+
     bool UiDispatcher::drain(std::size_t maxTasks, Clock::duration budget) {
         const auto started = m_now();
         std::size_t count;
@@ -74,6 +101,11 @@ namespace gui {
             std::unique_lock lock(m_mutex, std::try_to_lock);
             if (!lock) { return true; }
             if (m_uiThread != std::this_thread::get_id()) { return false; }
+            while (!m_delayed.empty() && m_delayed.begin()->first <= started && m_tasks.size() < kMaxPendingTasks) {
+                m_tasks.push_back({std::move(m_delayed.begin()->second), started});
+                m_delayed.erase(m_delayed.begin());
+            }
+            m_diagnostics.highWaterMark = (std::max)(m_diagnostics.highWaterMark, m_tasks.size());
             count = (std::min)(maxTasks, m_tasks.size());
             generation = this->generation();
         }
@@ -139,6 +171,7 @@ namespace gui {
 
     void UiDispatcher::close() {
         std::deque<Entry> discarded;
+        std::multimap<Clock::time_point, Task> discardedDelayed;
         Task wake;
         {
             std::lock_guard lock(m_mutex);
@@ -146,8 +179,9 @@ namespace gui {
             wake.swap(m_wake);
             m_postingEnabled = false;
             ++m_generation;
-            m_diagnostics.discarded += m_tasks.size();
+            m_diagnostics.discarded += m_tasks.size() + m_delayed.size();
             discarded.swap(m_tasks);
+            discardedDelayed.swap(m_delayed);
         }
     }
 

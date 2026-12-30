@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -67,6 +68,15 @@ namespace gui {
         // or its expected UI generation has ended.
         [[nodiscard]] bool post(Task task, std::optional<uint64_t> expectedGeneration = std::nullopt);
 
+        // Any thread. Like post(), but the task joins the queue in the first
+        // drain() at or after the given time. It does not count as pending
+        // before that. A task cannot be withdrawn; UiTimer can.
+        [[nodiscard]] bool postAt(Clock::time_point when, Task task, std::optional<uint64_t> expectedGeneration = std::nullopt);
+
+        // App thread. How long the app loop may block without delaying a
+        // postAt() task, at most limit. Zero while producers hold the lock.
+        Clock::duration untilNextDue(Clock::duration limit) const;
+
         // Called by the app loop. Work posted during this batch waits for the
         // next pass. The deadline is checked before starting each task. Tasks
         // and their destructors run outside the lock and must return promptly.
@@ -89,6 +99,9 @@ namespace gui {
             Clock::time_point queuedAt;
         };
 
+        // Unlocks, logs and returns false if the task is rejected.
+        bool admit(std::unique_lock<std::mutex>& lock, const Task& task, std::size_t queued,
+                   std::optional<uint64_t> expectedGeneration);
         void reportFailure(const char* reason);
 
         Now m_now = &Clock::now;
@@ -97,6 +110,7 @@ namespace gui {
         bool m_postingEnabled = false;
         std::atomic<uint64_t> m_generation{0};
         std::deque<Entry> m_tasks;
+        std::multimap<Clock::time_point, Task> m_delayed; // tasks due at the same time stay in order
         Task m_wake;
         std::array<std::optional<Clock::time_point>, static_cast<std::size_t>(Rejection::Count)> m_nextRejectionLog{};
         // Queue counters are protected by m_mutex. Execution counters are

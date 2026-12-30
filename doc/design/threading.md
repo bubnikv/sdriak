@@ -74,6 +74,31 @@ before acting. `close()` does not cancel per owner. Tasks may run while the
 app has no window (Android in the background), so they must not call ImGui or
 GL.
 
+### Timers
+
+`postAt(when, task)` holds a task back until `when`; the first drain at or after
+that time queues it behind the tasks already waiting. Held tasks have their own
+limit of 1024 and are not counted as pending.
+
+A module uses [`gui::UiTimer`](../../core/src/gui/ui_timer.h), which owns its
+callback: stopping, restarting or destroying the timer cancels the wait. It
+fires once; work that repeats starts the timer again from its callback, so
+intervals missed during a pause are not caught up. The callback runs before
+the frame, ahead of the frame's input handling, and also without a frame.
+
+Which mechanism for what:
+
+| Need | Use |
+|---|---|
+| A worker has a result | `post()` |
+| Something is due at a time | `UiTimer` |
+| The selected source's service, after the frame's VFO moves | `uiTickHandler` |
+| A place in the frame after input handling and before drawing | `MainWindow::onFrameDraw` |
+
+`qmx_source` depends on that place of `onFrameDraw`: the user's tuning of the
+frame has reached the rig, and a change made on the rig is on the screen in the
+same frame.
+
 ### Draining
 
 The GLFW loop calls `drain()` after `glfwPollEvents()` on every pass, whether
@@ -98,7 +123,8 @@ next logged line reports how many failures were not logged.
 Posting stays enabled for the whole UI lifetime, also between
 `APP_CMD_TERM_WINDOW` and `APP_CMD_INIT_WINDOW`. While no frame is drawn
 (no window, paused rendering, or the dark sleep phase), the loop blocks in
-`ALooper_pollOnce` for up to 250 ms. The dispatcher's wake handler
+`ALooper_pollOnce` for up to 250 ms, or until the next timer is due
+(`untilNextDue()`). The dispatcher's wake handler
 (`setWakeHandler`) calls `ALooper_wake` when a post makes the queue non-empty,
 so a task posted from rigctl or a source worker runs within one loop pass. The
 JNI sleep and back callbacks wake the loop the same way.

@@ -13,6 +13,7 @@
 #include <module.h>
 #include <gui/gui.h>
 #include <gui/style.h>
+#include <gui/ui_timer.h>
 #include <gui/widgets/simple_widgets.h>
 #include <core.h>
 #include <config.h>
@@ -110,7 +111,8 @@ public:
         ReportsMonitorModule *mod;
         std::optional<double> lastTunedFrequency;
         std::shared_ptr<ReceiverAudio> audio;
-
+        // Frees the receiver's slot on time, also while no frame is drawn.
+        gui::UiTimer timeLimit{[this] { stop(); }};
 
         explicit SingleReceiver(const std::string &id, const std::string &url, const std::string &loc, ReportsMonitorModule *mod) : id(id), url(url), loc(loc), mod(mod) {
             bottomWindowName = "SingleReceiver:" + url;
@@ -132,6 +134,11 @@ public:
             client->start();
             started = true;
             startTime = Clock::now();
+            applyTimeLimit();
+        }
+
+        void applyTimeLimit() {
+            if (started) { timeLimit.start(startTime + std::chrono::seconds(mod->receiveDuration)); }
         }
 
         std::vector<float> peaks;
@@ -149,6 +156,7 @@ public:
 
         void retireClient() {
             started = false;
+            timeLimit.stop();
             lastTunedFrequency.reset();
             audio.reset();
             if (client) { receiverRetirement().retire(std::move(client)); }
@@ -156,7 +164,7 @@ public:
 
         void tick(double frequency) {
             if (!client) { return; }
-            if (!client->running.load() || Clock::now() - startTime >= std::chrono::seconds(mod->receiveDuration)) {
+            if (!client->running.load()) {
                 stop();
                 return;
             }
@@ -378,7 +386,7 @@ private:
         ImGui::FillWidth();
         if (ImGui::SliderInt("##_websdr_duration_", &receiveDuration, 15, 45)) {
             config.edit().set("duration", receiveDuration);
-
+            for (auto& receiver : receivers) { receiver->applyTimeLimit(); }
         }
         ImGui::LeftLabel("Enabled");
         if (ImGui::Checkbox("##_websdr_visible_", &visible)) {
