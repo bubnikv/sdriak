@@ -17,32 +17,36 @@
 #define WATERFALL_RESOLUTION 1000000
 
 namespace ImGui {
+    // How a waterfall shows one VFO of the tuning model.
     class WaterfallVFO {
     public:
-        void setOffset(double offset);
-        void setCenterOffset(double offset);
-        void setBandwidth(double bw);
-        void setReference(int ref);
-        void setSnapInterval(double interval);
+        explicit WaterfallVFO(VfoTuning& tuning) : tuning(tuning) {}
+
         void setNotchOffset(double offset);
         void setNotchVisible(bool visible);
         void updateDrawingVars(double viewBandwidth, float dataWidth, double viewOffset, ImVec2 widgetPos, int fftHeight); // NOTE: Datawidth double???
         void draw(ImGuiWindow* window, bool selected);
 
         enum {
-            REF_LOWER,
-            REF_CENTER,
-            REF_UPPER,
-            _REF_COUNT
+            REF_LOWER = VfoTuning::REF_LOWER,
+            REF_CENTER = VfoTuning::REF_CENTER,
+            REF_UPPER = VfoTuning::REF_UPPER,
+            _REF_COUNT = VfoTuning::_REF_COUNT
         };
 
-        double generalOffset;
-        double centerOffset;
-        double lowerOffset;
-        double upperOffset;
-        double bandwidth;
-        double snapInterval = 5000;
-        int reference = REF_CENTER;
+        VfoTuning& tuning; // must outlive this
+        // Shorthands for reading tuning.state().
+        const double& generalOffset = tuning.state().offset;
+        const double& centerOffset = tuning.state().centerOffset;
+        const double& lowerOffset = tuning.state().lowerOffset;
+        const double& upperOffset = tuning.state().upperOffset;
+        const double& bandwidth = tuning.state().bandwidth;
+        const double& snapInterval = tuning.state().snapInterval;
+        const int& reference = tuning.state().reference;
+        const double& minBandwidth = tuning.state().minBandwidth;
+        const double& maxBandwidth = tuning.state().maxBandwidth;
+        const bool& bandwidthLocked = tuning.state().bandwidthLocked;
+        const bool& outOfWindow = tuning.state().outOfWindow;
 
         double notchOffset = 0;
         bool notchVisible = false;
@@ -69,19 +73,9 @@ namespace ImGui {
         ImVec2 notchMin;
         ImVec2 notchMax;
 
-        bool centerOffsetChanged = false;
-        bool lowerOffsetChanged = false;
-        bool upperOffsetChanged = false;
-        bool redrawRequired = true;
+        bool redrawRequired = true; // for changes that are not in the tuning
+        uint64_t drawnRevision = 0; // of the tuning
         bool lineVisible = true;
-        bool bandwidthChanged = false;
-        // Passband outside the source's IQ window (VFOManager::setIQWindow);
-        // drawn hatched, and the VFO is muted.
-        bool outOfWindow = false;
-
-        double minBandwidth;
-        double maxBandwidth;
-        bool bandwidthLocked;
 
         ImU32 color = IM_COL32(255, 255, 255, 50);
 

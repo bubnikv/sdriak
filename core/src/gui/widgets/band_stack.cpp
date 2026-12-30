@@ -526,7 +526,7 @@ void BandStack::applySegmentTarget(
     // Channelized bands set the VFO snap after the mode change, which would
     // otherwise reset the snap to the mode default.
     if (segment.chan > 0.0) {
-        if (ImGui::WaterfallVFO* vfo = gui::waterfall.getSelectedVFO()) { vfo->setSnapInterval(segment.chan); }
+        if (ImGui::WaterfallVFO* vfo = gui::waterfall.getSelectedVFO()) { vfo->tuning.setSnapInterval(segment.chan); }
     }
 
     // SET_MODE may change the VFO reference, bandwidth and offsets. Tune only

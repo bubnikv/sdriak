@@ -8,7 +8,8 @@ threads and their hand-offs are in [dsp-pipeline.md](dsp-pipeline.md).
 
 ## 1. Rules
 
-- **The UI thread owns** ImGui, the waterfall and its `WaterfallVFO`s, the
+- **The UI thread owns** ImGui, the waterfall, the centre frequency and the
+  VFOs in `sigpath::tuningModel` (the centre is readable from any thread), the
   `VFOManager` bookkeeping, the radio's demodulator selection and every
   module's menu state. Other threads change it only by posting to the UI
   dispatcher (§2), or through an API that hands itself over

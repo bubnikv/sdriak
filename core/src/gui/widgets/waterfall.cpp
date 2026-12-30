@@ -331,9 +331,7 @@ namespace ImGui {
         }
     }
 
-    void WaterFall::selectFirstVFO() {
-        m_tuning.selectVfo(vfos.empty() ? "" : vfos.begin()->first);
-    }
+    void WaterFall::selectFirstVFO() { m_tuning.selectFirstVfo(); }
 
     void WaterFall::processInputs(bool fftResizePillVisible, const ImVec2& fftResizePillCenter) {
         // Pre calculate useful values
@@ -420,7 +418,7 @@ namespace ImGui {
                         double off = ((((double)refCenter / ((double)dataWidth / 2.0)) - 1.0) * (viewBandwidth / 2.0)) + viewOffset;
                         off += getCenterFrequency();
                         off = (round(off / selVfo->snapInterval) * selVfo->snapInterval) - getCenterFrequency();
-                        selVfo->setOffset(off);
+                        selVfo->tuning.setOffset(off);
                     }
                 }
             }
@@ -557,7 +555,7 @@ namespace ImGui {
                 hzDist *= 2.0;
             }
             hzDist = std::clamp<double>(hzDist, relatedVfo->minBandwidth, relatedVfo->maxBandwidth);
-            relatedVfo->setBandwidth(hzDist);
+            relatedVfo->tuning.setBandwidth(hzDist);
             relatedVfo->onUserChangedBandwidth.emit(hzDist);
             return;
         }
@@ -627,7 +625,7 @@ namespace ImGui {
                     double off = ((((double)refCenter / ((double)dataWidth / 2.0)) - 1.0) * (viewBandwidth / 2.0)) + viewOffset;
                     off += getCenterFrequency();
                     off = (round(off / selVfo->snapInterval) * selVfo->snapInterval) - getCenterFrequency();
-                    selVfo->setOffset(off);
+                    selVfo->tuning.setOffset(off);
                 }
             }
         }
@@ -1421,10 +1419,10 @@ namespace ImGui {
         setViewBandwidth(bandWidth * currentRatio);
         for (auto const& [name, vfo] : vfos) {
             if (vfo->lowerOffset < -(bandWidth / 2)) {
-                vfo->setCenterOffset(-(bandWidth / 2));
+                vfo->tuning.setCenterOffset(-(bandWidth / 2));
             }
             if (vfo->upperOffset > (bandWidth / 2)) {
-                vfo->setCenterOffset(bandWidth / 2);
+                vfo->tuning.setCenterOffset(bandWidth / 2);
             }
         }
         updateAllVFOs();
@@ -1530,7 +1528,7 @@ namespace ImGui {
 
     void WaterFall::updateAllVFOs(bool checkRedrawRequired) {
         for (auto const& [name, vfo] : vfos) {
-            if (checkRedrawRequired && !vfo->redrawRequired) { continue; }
+            if (checkRedrawRequired && !vfo->redrawRequired && vfo->drawnRevision == vfo->tuning.revision()) { continue; }
             vfo->updateDrawingVars(viewBandwidth, dataWidth, viewOffset, widgetPos, fftHeight);
             vfo->wfRectMin = ImVec2(vfo->rectMin.x, wfMin.y);
             vfo->wfRectMax = ImVec2(vfo->rectMax.x, wfMax.y);
@@ -1542,6 +1540,7 @@ namespace ImGui {
             vfo->wfRbwSelMin = ImVec2(vfo->wfRectMax.x - wfGrip, vfo->wfRectMin.y);
             vfo->wfRbwSelMax = ImVec2(vfo->wfRectMax.x + wfGrip, vfo->wfRectMax.y);
             vfo->redrawRequired = false;
+            vfo->drawnRevision = vfo->tuning.revision();
         }
     }
 
@@ -1633,79 +1632,6 @@ namespace ImGui {
         std::copy_n(latestFFT, dataWidth, bins);
         capturedAt = latestFFTTime;
         return dataWidth;
-    }
-
-    void WaterfallVFO::setOffset(double offset) {
-        generalOffset = offset;
-        if (reference == REF_CENTER) {
-            centerOffset = offset;
-            lowerOffset = offset - (bandwidth / 2.0);
-            upperOffset = offset + (bandwidth / 2.0);
-        }
-        else if (reference == REF_LOWER) {
-            lowerOffset = offset;
-            centerOffset = offset + (bandwidth / 2.0);
-            upperOffset = offset + bandwidth;
-        }
-        else if (reference == REF_UPPER) {
-            upperOffset = offset;
-            centerOffset = offset - (bandwidth / 2.0);
-            lowerOffset = offset - bandwidth;
-        }
-        centerOffsetChanged = true;
-        upperOffsetChanged = true;
-        lowerOffsetChanged = true;
-        redrawRequired = true;
-    }
-
-    void WaterfallVFO::setCenterOffset(double offset) {
-        if (reference == REF_CENTER) {
-            generalOffset = offset;
-        }
-        else if (reference == REF_LOWER) {
-            generalOffset = offset - (bandwidth / 2.0);
-        }
-        else if (reference == REF_UPPER) {
-            generalOffset = offset + (bandwidth / 2.0);
-        }
-        centerOffset = offset;
-        lowerOffset = offset - (bandwidth / 2.0);
-        upperOffset = offset + (bandwidth / 2.0);
-        centerOffsetChanged = true;
-        upperOffsetChanged = true;
-        lowerOffsetChanged = true;
-        redrawRequired = true;
-    }
-
-    void WaterfallVFO::setBandwidth(double bw) {
-        if (bandwidth == bw || bw < 0) {
-            return;
-        }
-        bandwidth = bw;
-        if (reference == REF_CENTER) {
-            lowerOffset = centerOffset - (bandwidth / 2.0);
-            upperOffset = centerOffset + (bandwidth / 2.0);
-        }
-        else if (reference == REF_LOWER) {
-            centerOffset = lowerOffset + (bandwidth / 2.0);
-            upperOffset = lowerOffset + bandwidth;
-            centerOffsetChanged = true;
-        }
-        else if (reference == REF_UPPER) {
-            centerOffset = upperOffset - (bandwidth / 2.0);
-            lowerOffset = upperOffset - bandwidth;
-            centerOffsetChanged = true;
-        }
-        bandwidthChanged = true;
-        redrawRequired = true;
-    }
-
-    void WaterfallVFO::setReference(int ref) {
-        if (reference == ref || ref < 0 || ref >= _REF_COUNT) {
-            return;
-        }
-        reference = ref;
-        setOffset(generalOffset);
     }
 
     void WaterfallVFO::setNotchOffset(double offset) {
@@ -1837,9 +1763,5 @@ namespace ImGui {
 
     void WaterFall::hideBandplan() {
         bandplanVisible = false;
-    }
-
-    void WaterfallVFO::setSnapInterval(double interval) {
-        snapInterval = interval;
     }
 };

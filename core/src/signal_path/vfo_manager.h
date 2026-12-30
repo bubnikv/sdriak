@@ -1,6 +1,7 @@
 #pragma once
 #include "../dsp/channel/rx_vfo.h"
 #include <gui/widgets/waterfall.h>
+#include <signal_path/tuning_model.h>
 #include <utils/event.h>
 #include <atomic>
 #include <mutex>
@@ -33,13 +34,14 @@ public:
         friend class VFOManager;
 
         dsp::channel::RxVFO* dspVFO;
+        VfoTuning& tuning; // in sigpath::tuningModel
         ImGui::WaterfallVFO* wtfVFO;
 
     private:
         std::string name;
         double _bandwidth;
         VFOManager* m_manager = nullptr;
-        // wtfVFO->centerOffset as last applied to the DSP, readable off the
+        // tuning.state().centerOffset as last applied to the DSP, readable off the
         // UI thread by commitIQWindowOffset().
         std::atomic<double> m_dspCentre{0.0};
         // Fed by a stream of its own (VFOManager::routeVFOInput): the window

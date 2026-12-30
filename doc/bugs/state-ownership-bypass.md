@@ -16,7 +16,7 @@ silently overwrites the bypassing write.
 
 `core/src/gui/widgets/band_stack.cpp` applies `Band_t::chan` by finding the selected
 waterfall VFO in `gui::waterfall.vfos` and calling
-`WaterfallVFO::setSnapInterval()` directly.
+`VfoTuning::setSnapInterval()` directly.
 
 For a radio VFO, however, the logical owner is `RadioModule` in
 `decoder_modules/radio/src/radio_module.h`. It separately retains

@@ -83,13 +83,13 @@ One receiver at a time, with pauses.
   three with the screen dark. Leaving the app there releases the WebSDR
   receivers at once, and returning reconnects a rig lost meanwhile, also after
   the activity was destroyed ("Don't keep activities").
-- [ ] **Centre frequency and selected VFO in the tuning model**
-  (`tuning_model.h`). Dragging the
-  frequency scale and the zoomed spectrum past its edge, the wheel and arrow
-  keys move scale, spectrum, band plan and source together. With a QMX, turning
-  its knob and dragging the scale keep radio and display on one frequency.
-  With two VFOs, a click and Page Up/Down select one, and the frequency display
-  follows.
+- [ ] **Tuning model** (`tuning_model.h`). Dragging the frequency scale and the
+  zoomed spectrum past its edge, the wheel and arrow keys move scale, spectrum,
+  band plan and source together. With two VFOs, a click and Page Up/Down select
+  one, and the frequency display follows. Dragging a VFO and its edges, in USB,
+  LSB and AM, moves the reception and the bandwidth in the radio menu with it.
+  With a QMX, turning its knob, dragging the scale and changing the mode keep
+  radio and display together.
 - [ ] **DAB start and reconfiguration** (`c90e8e9e`, `da82c60a`). Enable DAB and
   play an ensemble; replay the Bayern recording across its reconfiguration.
 - [ ] **Audio NR2** (`54d988f0`). Switch it on during long playback: the delay

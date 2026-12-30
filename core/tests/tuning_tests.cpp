@@ -12,6 +12,7 @@
 #include <initializer_list>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -169,9 +170,9 @@ namespace {
             auto* vfo = display.add(create("USB", WaterfallVFO::REF_LOWER));
             tuner::tune(tuner::TUNER_MODE_NORMAL, "USB", kCentre + 10e3);
             equal(vfo->getOffset(), 10e3, "lower edge, offset");
-            equal(vfo->wtfVFO->centerOffset, 11e3, "lower edge, middle");
-            equal(vfo->wtfVFO->lowerOffset, 10e3, "lower edge, lower");
-            equal(vfo->wtfVFO->upperOffset, 12e3, "lower edge, upper");
+            equal(vfo->tuning.state().centerOffset, 11e3, "lower edge, middle");
+            equal(vfo->tuning.state().lowerOffset, 10e3, "lower edge, lower");
+            equal(vfo->tuning.state().upperOffset, 12e3, "lower edge, upper");
         }
         {
             Display display;
@@ -297,16 +298,47 @@ namespace {
         expect(wtf.getSelectedVFO() == nullptr, "a deleted VFO is selected");
     }
 
-    // Dragging changes the waterfall's VFO; the frame then hands it to the DSP.
+    // The model alone, without a waterfall and a DSP.
+    void modelVFOs() {
+        TuningModel model;
+        expect(model.findVfo("B") == nullptr, "an empty model has a VFO");
+        auto& b = model.addVfo("B");
+        model.addVfo("A");
+        expect(model.findVfo("B") == &b && model.vfos().size() == 2, "the model lost a VFO");
+        expect(model.selectedVfo().empty(), "adding a VFO selected it");
+        model.selectVfo("B");
+        model.removeVfo("B");
+        expect(model.selectedVfo() == "A" && model.findVfo("B") == nullptr, "removing the selected VFO");
+
+        // What a display compares to know that it has to draw again.
+        auto& a = *model.findVfo("A");
+        uint64_t drawn = a.revision();
+        const auto differs = [&] {
+            const uint64_t before = std::exchange(drawn, a.revision());
+            return before != drawn;
+        };
+        a.setBandwidth(2000);
+        expect(differs(), "a new bandwidth is not drawn");
+        a.setBandwidth(2000);
+        a.setReference(VfoTuning::REF_CENTER);
+        a.setOutOfWindow(false);
+        expect(!differs(), "an unchanged VFO is drawn again");
+        a.setOffset(500);
+        expect(differs(), "a new offset is not drawn");
+        a.setOutOfWindow(true);
+        expect(differs(), "leaving the IQ window is not drawn");
+    }
+
+    // Dragging changes the model's VFO; the frame then hands it to the DSP.
     void draggedVFO() {
         Display display;
         auto* vfo = display.add(create("A"));
         expect(received(vfo, 0) > 0.5 && received(vfo, 20e3) < 0.01, "a new VFO does not receive at its offset");
-        vfo->wtfVFO->setCenterOffset(20e3);
-        expect(vfo->wtfVFO->centerOffsetChanged, "a dragged VFO is not marked");
+        vfo->tuning.setCenterOffset(20e3);
+        expect(vfo->tuning.offsetChanged(), "a dragged VFO is not marked");
         expect(received(vfo, 20e3) < 0.01, "a drag reached the DSP before the frame");
         sigpath::vfoManager.updateFromWaterfall(&gui::waterfall);
-        expect(!vfo->wtfVFO->centerOffsetChanged, "a dragged VFO stayed marked");
+        expect(!vfo->tuning.offsetChanged(), "a dragged VFO stayed marked");
         equal(sigpath::vfoManager.getOffset("A"), 20e3, "dragged, offset");
         expect(received(vfo, 20e3) > 0.5 && received(vfo, 0) < 0.01, "the DSP did not follow a dragged VFO");
         sigpath::vfoManager.setOffset("A", -10e3);
@@ -319,14 +351,14 @@ namespace {
         vfo->getBandwidthChanged();
         vfo->setBandwidth(3000);
         equal(vfo->getOffset(), 10e3, "wider, offset");
-        equal(vfo->wtfVFO->lowerOffset, 10e3, "wider, lower edge");
-        equal(vfo->wtfVFO->upperOffset, 13e3, "wider, upper edge");
+        equal(vfo->tuning.state().lowerOffset, 10e3, "wider, lower edge");
+        equal(vfo->tuning.state().upperOffset, 13e3, "wider, upper edge");
         equal(sigpath::vfoManager.getBandwidth("USB"), 3000, "wider, bandwidth");
         expect(vfo->getBandwidthChanged() && !vfo->getBandwidthChanged(), "a new bandwidth is not reported once");
         vfo->setReference(WaterfallVFO::REF_UPPER);
         // As from USB to LSB: the tuned frequency stays, the passband moves.
         equal(vfo->getOffset(), 10e3, "upper reference, offset");
-        equal(vfo->wtfVFO->centerOffset, 8.5e3, "upper reference, middle");
+        equal(vfo->tuning.state().centerOffset, 8.5e3, "upper reference, middle");
         expect(std::isnan(sigpath::vfoManager.getBandwidth("missing")), "a missing VFO has a bandwidth");
     }
 }
@@ -352,6 +384,7 @@ int main() {
         reportedFrequency();
         changedSpan();
         selection();
+        modelVFOs();
         draggedVFO();
         bandwidthAndReference();
 

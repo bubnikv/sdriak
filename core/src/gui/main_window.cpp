@@ -473,7 +473,7 @@ void MainWindow::draw() {
 
     // Handle VFO movement
     if (vfo != NULL) {
-        if (vfo->centerOffsetChanged) {
+        if (vfo->tuning.offsetChanged()) {
             if (tuningMode == tuner::TUNER_MODE_CENTER) {
                 tuner::tune(tuner::TUNER_MODE_CENTER, gui::waterfall.selectedVFO, gui::waterfall.getCenterFrequency() + vfo->generalOffset);
             } else if (tuningMode == tuner::TUNER_MODE_NORMAL && tuner::vfoLockedToCenter()) {
@@ -490,7 +490,7 @@ void MainWindow::draw() {
         }
     }
 
-    // Clears wtfVFO->centerOffsetChanged of all VFOs and updates DSP.
+    // Clears offsetChanged() of all VFOs and updates DSP.
     sigpath::vfoManager.updateFromWaterfall(&gui::waterfall);
     // After VFO moves and the re-centring they trigger, so a source that
     // follows the VFOs sees the final state of this frame.
@@ -511,9 +511,7 @@ void MainWindow::draw() {
         gui::freqSelect.frequencyChanged = false;
         tuner::tune(tuningMode, gui::waterfall.selectedVFO, gui::freqSelect.frequency);
         if (vfo != NULL) {
-            vfo->centerOffsetChanged = false;
-            vfo->lowerOffsetChanged = false;
-            vfo->upperOffsetChanged = false;
+            vfo->tuning.clearOffsetChanged();
         }
         auto configAccess = core::configManager.edit();
         configAccess.set("frequency", gui::waterfall.getCenterFrequency());

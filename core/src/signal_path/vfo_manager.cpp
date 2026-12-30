@@ -2,17 +2,16 @@
 #include <signal_path/signal_path.h>
 #include <gui/gui.h>
 
-VFOManager::VFO::VFO(std::string name, int reference, double offset, double bandwidth, double sampleRate, double minBandwidth, double maxBandwidth, bool bandwidthLocked) {
+VFOManager::VFO::VFO(std::string name, int reference, double offset, double bandwidth, double sampleRate, double minBandwidth, double maxBandwidth, bool bandwidthLocked)
+    : tuning(sigpath::tuningModel.addVfo(name)) {
     this->name = name;
     _bandwidth = bandwidth;
     dspVFO = sigpath::iqFrontEnd.addVFO(name, sampleRate, bandwidth, offset);
-    wtfVFO = new ImGui::WaterfallVFO;
-    wtfVFO->setReference(reference);
-    wtfVFO->setBandwidth(bandwidth);
-    wtfVFO->setOffset(offset);
-    wtfVFO->minBandwidth = minBandwidth;
-    wtfVFO->maxBandwidth = maxBandwidth;
-    wtfVFO->bandwidthLocked = bandwidthLocked;
+    tuning.setReference(reference);
+    tuning.setBandwidth(bandwidth);
+    tuning.setOffset(offset);
+    tuning.setBandwidthLimits(minBandwidth, maxBandwidth, bandwidthLocked);
+    wtfVFO = new ImGui::WaterfallVFO(tuning);
     output = &dspVFO->out;
     gui::waterfall.vfos[name] = wtfVFO;
 }
@@ -20,25 +19,23 @@ VFOManager::VFO::VFO(std::string name, int reference, double offset, double band
 VFOManager::VFO::~VFO() {
     dspVFO->stop();
     gui::waterfall.vfos.erase(name);
-    if (gui::waterfall.selectedVFO == name) {
-        gui::waterfall.selectFirstVFO();
-    }
-    sigpath::iqFrontEnd.removeVFO(name);
     delete wtfVFO;
+    sigpath::tuningModel.removeVfo(name); // ends the life of tuning
+    sigpath::iqFrontEnd.removeVFO(name);
 }
 
 void VFOManager::VFO::setOffset(double offset) {
-    wtfVFO->setOffset(offset);
+    tuning.setOffset(offset);
     m_manager->applyDspOffset(this);
     m_manager->updateOutOfWindow(this);
 }
 
 double VFOManager::VFO::getOffset() {
-    return wtfVFO->generalOffset;
+    return tuning.state().offset;
 }
 
 void VFOManager::VFO::setCenterOffset(double offset) {
-    wtfVFO->setCenterOffset(offset);
+    tuning.setCenterOffset(offset);
     m_manager->applyDspOffset(this);
     m_manager->updateOutOfWindow(this);
 }
@@ -46,44 +43,42 @@ void VFOManager::VFO::setCenterOffset(double offset) {
 void VFOManager::VFO::setBandwidth(double bandwidth, bool updateWaterfall) {
     if (_bandwidth == bandwidth) { return; }
     _bandwidth = bandwidth;
-    if (updateWaterfall) { wtfVFO->setBandwidth(bandwidth); }
+    if (updateWaterfall) { tuning.setBandwidth(bandwidth); }
     dspVFO->setBandwidth(bandwidth);
     m_manager->updateOutOfWindow(this);
 }
 
 void VFOManager::VFO::setSampleRate(double sampleRate, double bandwidth) {
     dspVFO->setOutSamplerate(sampleRate, bandwidth);
-    wtfVFO->setBandwidth(bandwidth);
+    tuning.setBandwidth(bandwidth);
     m_manager->updateOutOfWindow(this);
 }
 
 void VFOManager::VFO::setReference(int ref) {
-    wtfVFO->setReference(ref);
+    tuning.setReference(ref);
     m_manager->updateOutOfWindow(this);
 }
 
 void VFOManager::VFO::setSnapInterval(double interval) {
-    wtfVFO->setSnapInterval(interval);
+    tuning.setSnapInterval(interval);
 }
 
 void VFOManager::VFO::setBandwidthLimits(double minBandwidth, double maxBandwidth, bool bandwidthLocked) {
-    wtfVFO->minBandwidth = minBandwidth;
-    wtfVFO->maxBandwidth = maxBandwidth;
-    wtfVFO->bandwidthLocked = bandwidthLocked;
+    tuning.setBandwidthLimits(minBandwidth, maxBandwidth, bandwidthLocked);
 }
 
 bool VFOManager::VFO::getBandwidthChanged(bool erase) {
-    bool val = wtfVFO->bandwidthChanged;
-    if (erase) { wtfVFO->bandwidthChanged = false; }
+    bool val = tuning.bandwidthChanged();
+    if (erase) { tuning.clearBandwidthChanged(); }
     return val;
 }
 
 double VFOManager::VFO::getBandwidth() {
-    return wtfVFO->bandwidth;
+    return tuning.state().bandwidth;
 }
 
 int VFOManager::VFO::getReference() {
-    return wtfVFO->reference;
+    return tuning.state().reference;
 }
 
 void VFOManager::VFO::setColor(ImU32 color) {
@@ -221,8 +216,8 @@ bool VFOManager::vfoExists(std::string name) {
 
 void VFOManager::updateFromWaterfall(ImGui::WaterFall* wtf) {
     for (auto const& [name, vfo] : vfos) {
-        if (vfo->wtfVFO->centerOffsetChanged) {
-            vfo->wtfVFO->centerOffsetChanged = false;
+        if (vfo->tuning.offsetChanged()) {
+            vfo->tuning.clearOffsetChanged();
             applyDspOffset(vfo);
         }
         // Dragging also changes the passband edges and bandwidth.
@@ -232,10 +227,10 @@ void VFOManager::updateFromWaterfall(ImGui::WaterFall* wtf) {
 
 void VFOManager::applyDspOffset(VFO* vfo) {
     std::lock_guard<std::mutex> lck(m_vfoMtx);
-    vfo->m_dspCentre.store(vfo->wtfVFO->centerOffset, std::memory_order_release);
+    vfo->m_dspCentre.store(vfo->tuning.state().centerOffset, std::memory_order_release);
     const double window = vfo->m_routed.load(std::memory_order_acquire) ? vfo->m_routedOffset.load(std::memory_order_acquire)
                                                                          : m_committedOffset.load(std::memory_order_acquire);
-    vfo->dspVFO->setOffset(vfo->wtfVFO->centerOffset - window);
+    vfo->dspVFO->setOffset(vfo->tuning.state().centerOffset - window);
 }
 
 void VFOManager::updateOutOfWindow(VFO* vfo) {
@@ -243,16 +238,15 @@ void VFOManager::updateOutOfWindow(VFO* vfo) {
     if (vfo->m_routed.load(std::memory_order_acquire)) {
         double lo = vfo->m_ownWindowOffset - (vfo->m_ownWindowWidth / 2.0);
         double hi = vfo->m_ownWindowOffset + (vfo->m_ownWindowWidth / 2.0);
-        out = vfo->wtfVFO->lowerOffset < lo || vfo->wtfVFO->upperOffset > hi;
+        out = vfo->tuning.state().lowerOffset < lo || vfo->tuning.state().upperOffset > hi;
     }
     else if (m_windowActive) {
         double lo = m_windowOffset - (m_windowWidth / 2.0);
         double hi = m_windowOffset + (m_windowWidth / 2.0);
-        out = vfo->wtfVFO->lowerOffset < lo || vfo->wtfVFO->upperOffset > hi;
+        out = vfo->tuning.state().lowerOffset < lo || vfo->tuning.state().upperOffset > hi;
     }
-    if (out == vfo->wtfVFO->outOfWindow) { return; }
-    vfo->wtfVFO->outOfWindow = out;
-    vfo->wtfVFO->redrawRequired = true;
+    if (out == vfo->tuning.state().outOfWindow) { return; }
+    vfo->tuning.setOutOfWindow(out);
     vfo->dspVFO->setMuted(out);
 }
 
@@ -301,7 +295,7 @@ void VFOManager::muteAllFor(int inputSamples, const std::atomic<uint64_t>* gener
 
 bool VFOManager::isOutOfWindow(const std::string& name) const {
     auto it = vfos.find(name);
-    return it != vfos.end() && it->second->wtfVFO->outOfWindow;
+    return it != vfos.end() && it->second->tuning.state().outOfWindow;
 }
 
 bool VFOManager::routeVFOInput(const std::string& name, dsp::stream<dsp::complex_t>* input, double sampleRate,
