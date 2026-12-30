@@ -216,7 +216,7 @@ private:
         OpenWebRxSourceModule* _this = (OpenWebRxSourceModule*)ctx;
         _this->retireSession();
         sigpath::sourceManager.clearTuningLimits();
-        gui::waterfall.centerFrequencyLocked = false;
+        sigpath::tuningModel.setCenterLocked(false);
         flog::info("OpenWebRxSourceModule '{0}': Menu Deselect!", _this->name);
     }
 
@@ -434,7 +434,7 @@ private:
         sigpath::vfoManager.setIQWindow(intendedW, kWindowWidth);
         sigpath::vfoManager.commitIQWindowOffset(intendedW);
         session->setWindowActive(true);
-        gui::waterfall.centerFrequencyLocked = true;
+        sigpath::tuningModel.setCenterLocked(true);
         // The display is the whole profile from here on.
         moveCentre(profileCentre(), true);
     }
@@ -446,7 +446,7 @@ private:
         // The IQ stays where it is: the local display follows it.
         intendedOffsetHw = sentOffsetHw;
         requestedHw = profileCentre() + sentOffsetHw;
-        gui::waterfall.centerFrequencyLocked = false;
+        sigpath::tuningModel.setCenterLocked(false);
     }
 
     void unregisterProvider(bool recenter = true) {

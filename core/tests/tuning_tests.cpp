@@ -133,8 +133,11 @@ namespace {
         // A panel with a waterfall of its own does not follow the receiver.
         const auto panel = std::make_unique<ImGui::WaterFall>(); // 4 MB
         panel->setCenterFrequency(2500);
+        panel->setBandwidth(5000);
         expectCentre(7.3e6, "another waterfall");
         equal(panel->getCenterFrequency(), 2500, "another waterfall, own centre");
+        equal(sigpath::tuningModel.span(), kSpan, "another waterfall changed the span");
+        equal(panel->getBandwidth(), 5000, "another waterfall, own span");
     }
 
     void normalTuning() {
@@ -358,6 +361,7 @@ namespace {
         auto* above = display.add(create("B", WaterfallVFO::REF_CENTER, 30e3));
         auto* below = display.add(create("C", WaterfallVFO::REF_CENTER, -30e3));
         gui::waterfall.setBandwidth(40e3);
+        equal(sigpath::tuningModel.span(), 40e3, "narrower span, model");
         equal(gui::waterfall.getViewBandwidth(), 8e3, "narrower span, view");
         equal(inside->getOffset(), 5e3, "narrower span, VFO inside");
         equal(above->getOffset(), 20e3, "narrower span, VFO above");

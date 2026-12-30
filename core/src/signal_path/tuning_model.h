@@ -21,6 +21,19 @@ public:
     double centerFrequency() const { return m_centerFrequency.load(); }
     void setCenterFrequency(double frequency) { m_centerFrequency.store(frequency); }
 
+    // Width of the displayed spectrum in Hz around centerFrequency(), whatever
+    // the view is zoomed to: core::setInputSampleRate() and
+    // core::setDisplaySpan() set it through the waterfall, which adapts view and
+    // VFOs. Written on the UI thread only, readable from any thread.
+    double span() const { return m_span.load(); }
+    void setSpan(double span) { m_span.store(span); }
+
+    // The source decides on the centre: dragging the frequency scale past the
+    // edge of the span does not move it. The wheel and the arrow keys still do.
+    // UI thread only.
+    bool centerLocked() const { return m_centerLocked; }
+    void setCenterLocked(bool locked) { m_centerLocked = locked; }
+
     // The VFOs by name; VFOManager adds and removes them. UI thread only.
     using Vfos = std::map<std::string, std::unique_ptr<VfoTuning>>;
     const Vfos& vfos() const { return m_vfos; }
@@ -72,6 +85,8 @@ public:
 
 private:
     std::atomic<double> m_centerFrequency{0.0};
+    std::atomic<double> m_span{1.0}; // never zero: displays divide by it
+    bool m_centerLocked = false;
     Limits m_limits;
     Vfos m_vfos;
     std::string m_selectedVfo;

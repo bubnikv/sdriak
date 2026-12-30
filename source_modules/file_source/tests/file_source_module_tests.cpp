@@ -65,6 +65,7 @@ namespace {
     void checkRecording(const std::string& path) {
         SelectedFile file(path);
         expect(session.playLocked, "Play is enabled before the recording is open");
+        expect(sigpath::tuningModel.centerLocked(), "the centre of a recording can be dragged away");
 
         // Autostart does not wait for the recording.
         session.play();
@@ -79,6 +80,7 @@ namespace {
 
         sigpath::sourceManager.selectSource("Other");
         expect(session.state() == State::Stopped, "selecting another source did not stop the play");
+        expect(!sigpath::tuningModel.centerLocked(), "the next source's centre is left locked");
     }
 
     // Play fails with a reason, and stays locked.

@@ -337,7 +337,7 @@ namespace {
 
         void checkTuning() {
             if (!m_processor) { return; }
-            const double span = gui::waterfall.getBandwidth();
+            const double span = sigpath::tuningModel.span();
             const double maxOffset = (span - kChannelBandwidth) / 2.0;
             double offset = m_vfo->tuning.state().centerOffset;
             if (span != m_availableBandwidth) {
@@ -411,7 +411,7 @@ namespace {
                 ImGui::TextUnformatted("Start the source to receive DAB.");
                 return;
             }
-            if (gui::waterfall.getBandwidth() < kChannelBandwidth) {
+            if (sigpath::tuningModel.span() < kChannelBandwidth) {
                 ImGui::TextUnformatted("DAB needs at least 1.712 MHz of source bandwidth.");
                 return;
             }

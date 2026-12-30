@@ -100,7 +100,9 @@ One receiver at a time, with pauses.
   Recalling a bookmark without a VFO tunes the source once. On an OpenWebRX server,
   changing the profile moves the display to the new band.
   VFOs keep their colours after a restart, and the frequency display stops at
-  the limits of a source that has them, such as an RTL-SDR.
+  the limits of a source that has them, such as an RTL-SDR. With File source and
+  with an OpenWebRX server's waterfall, dragging the frequency scale past the
+  edge does not move the centre; with another source it does.
 - [ ] **Sinks menu, volume and FFT size** (`volume_slider.cpp`, `tuning_display.cpp`).
   The volume slider and mute button look and work as before in the top bar and in
   the Sinks menu, and a selected audio device is kept after a restart. Changing

@@ -64,6 +64,7 @@ namespace {
         peer.sendIq();
         expect(ticksUntil([] { return session.isPlaying(); }), "IQ did not confirm the play");
         expect(sigpath::iqFrontEnd.spectrumProvider() != nullptr, "the receiver's waterfall is not shown");
+        expect(sigpath::tuningModel.centerLocked(), "the centre of a profile can be dragged away");
     }
 
     Peer playAndStream(Server& server) {
@@ -82,6 +83,7 @@ namespace {
     void expectStopped(Peer& peer) {
         expect(session.state() == State::Stopped && session.failure().empty(), "the play did not stop, or left a failure");
         expect(sigpath::iqFrontEnd.spectrumProvider() == nullptr, "the receiver's waterfall stayed");
+        expect(!sigpath::tuningModel.centerLocked(), "the centre stayed locked");
         expectClosed(peer);
     }
 

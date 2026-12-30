@@ -110,7 +110,6 @@ namespace ImGui {
             latestFFTHold[i] = -1000.0f;
         }
         viewBandwidth = 1.0;
-        wholeBandwidth = 1.0;
 
         updatePallette(DEFAULT_COLOR_MAP, 13);
     }
@@ -228,7 +227,7 @@ namespace ImGui {
         }
         window->DrawList->AddRectFilled(wfMin, wfMax, IM_COL32(0, 0, 0, 255));
         const auto [left, width] = _fullUpdate
-            ? TextureRow{(viewOffset - viewBandwidth / 2.0) / wholeBandwidth, viewBandwidth / wholeBandwidth}
+            ? TextureRow{(viewOffset - viewBandwidth / 2.0) / m_tuning.span(), viewBandwidth / m_tuning.span()}
             : TextureRow{0.0, 1.0};
         // With full updates off, each uploaded row keeps its original
         // screen positions even when later rows use a different view.
@@ -305,18 +304,18 @@ namespace ImGui {
             centerFreqMoved = true;
         } else {
             viewOffset += viewDelta;
-            if (viewOffset + (viewBandwidth / 2.0) > wholeBandwidth / 2.0) {
-                double freqOffset = (viewOffset + (viewBandwidth / 2.0)) - (wholeBandwidth / 2.0);
-                viewOffset = (wholeBandwidth / 2.0) - (viewBandwidth / 2.0);
-                if (!respectCenterFrequencyLock || !centerFrequencyLocked) {
+            if (viewOffset + (viewBandwidth / 2.0) > m_tuning.span() / 2.0) {
+                double freqOffset = (viewOffset + (viewBandwidth / 2.0)) - (m_tuning.span() / 2.0);
+                viewOffset = (m_tuning.span() / 2.0) - (viewBandwidth / 2.0);
+                if (!respectCenterFrequencyLock || !m_tuning.centerLocked()) {
                     m_tuning.setCenterFrequency(getCenterFrequency() + freqOffset);
                     centerFreqMoved = true;
                 }
             }
-            if (viewOffset - (viewBandwidth / 2.0) < -(wholeBandwidth / 2.0)) {
-                double freqOffset = (viewOffset - (viewBandwidth / 2.0)) + (wholeBandwidth / 2.0);
-                viewOffset = (viewBandwidth / 2.0) - (wholeBandwidth / 2.0);
-                if (!respectCenterFrequencyLock || !centerFrequencyLocked) {
+            if (viewOffset - (viewBandwidth / 2.0) < -(m_tuning.span() / 2.0)) {
+                double freqOffset = (viewOffset - (viewBandwidth / 2.0)) + (m_tuning.span() / 2.0);
+                viewOffset = (viewBandwidth / 2.0) - (m_tuning.span() / 2.0);
+                if (!respectCenterFrequencyLock || !m_tuning.centerLocked()) {
                     m_tuning.setCenterFrequency(getCenterFrequency() + freqOffset);
                     centerFreqMoved = true;
                 }
@@ -325,7 +324,7 @@ namespace ImGui {
 
 
         // updateAllVFOs() and updateWaterfallFb() do nothing with tuner::vfoLockedToCenter(), but that may change in the future.
-        if (! tuner::vfoLockedToCenter() && viewBandwidth != wholeBandwidth) {
+        if (! tuner::vfoLockedToCenter() && viewBandwidth != m_tuning.span()) {
             updateAllVFOs();
             if (_fullUpdate) { updateWaterfallFb(); };
         }
@@ -603,7 +602,7 @@ namespace ImGui {
         if (zoomWheel != 0.0f && zoomOverride && zoomOverride(zoomWheel)) { return; }
         if (zoomWheel != 0.0f) {
             double newBw = viewBandwidth * std::pow(0.9, (double)zoomWheel);
-            newBw = std::clamp(newBw, wholeBandwidth / 200.0, wholeBandwidth);
+            newBw = std::clamp(newBw, m_tuning.span() / 200.0, m_tuning.span());
             // Anchor the zoom on the frequency under the cursor — the first
             // (tuning) finger when pinching on touch — so that frequency keeps
             // its screen position while the view stretches around it.
@@ -734,12 +733,12 @@ namespace ImGui {
         double vfoMinFreq = _vfo->centerOffset - (_vfo->bandwidth / 2.0);
         double vfoMaxFreq = _vfo->centerOffset + (_vfo->bandwidth / 2.0);
         double vfoMaxSizeFreq = _vfo->centerOffset + _vfo->bandwidth;
-        int vfoMinSideOffset = std::clamp<int>(((vfoMinSizeFreq / (wholeBandwidth / 2.0)) * (double)(rawFFTSize / 2)) + (rawFFTSize / 2), 0, rawFFTSize);
+        int vfoMinSideOffset = std::clamp<int>(((vfoMinSizeFreq / (m_tuning.span() / 2.0)) * (double)(rawFFTSize / 2)) + (rawFFTSize / 2), 0, rawFFTSize);
         // Clamped to rawFFTSize - 1: both are used as inclusive indices below,
         // unlike the side offsets which are only exclusive loop bounds.
-        int vfoMinOffset = std::clamp<int>(((vfoMinFreq / (wholeBandwidth / 2.0)) * (double)(rawFFTSize / 2)) + (rawFFTSize / 2), 0, rawFFTSize - 1);
-        int vfoMaxOffset = std::clamp<int>(((vfoMaxFreq / (wholeBandwidth / 2.0)) * (double)(rawFFTSize / 2)) + (rawFFTSize / 2), 0, rawFFTSize - 1);
-        int vfoMaxSideOffset = std::clamp<int>(((vfoMaxSizeFreq / (wholeBandwidth / 2.0)) * (double)(rawFFTSize / 2)) + (rawFFTSize / 2), 0, rawFFTSize);
+        int vfoMinOffset = std::clamp<int>(((vfoMinFreq / (m_tuning.span() / 2.0)) * (double)(rawFFTSize / 2)) + (rawFFTSize / 2), 0, rawFFTSize - 1);
+        int vfoMaxOffset = std::clamp<int>(((vfoMaxFreq / (m_tuning.span() / 2.0)) * (double)(rawFFTSize / 2)) + (rawFFTSize / 2), 0, rawFFTSize - 1);
+        int vfoMaxSideOffset = std::clamp<int>(((vfoMaxSizeFreq / (m_tuning.span() / 2.0)) * (double)(rawFFTSize / 2)) + (rawFFTSize / 2), 0, rawFFTSize);
 
         double avg = 0;
         float max = -INFINITY;
@@ -801,8 +800,8 @@ namespace ImGui {
         const auto deadline = Clock::now() + std::chrono::milliseconds(1);
         const int end = std::min(history.size(), projectedRows + 16);
         const int bins = getRawFFTSize();
-        const double offsetRatio = viewOffset / (wholeBandwidth / 2.0);
-        const int drawDataSize = (viewBandwidth / wholeBandwidth) * bins;
+        const double offsetRatio = viewOffset / (m_tuning.span() / 2.0);
+        const int drawDataSize = (viewBandwidth / m_tuning.span()) * bins;
         const int drawDataStart = ((double)bins / 2.0) * (offsetRatio + 1) - (drawDataSize / 2);
         do {
             doZoom(drawDataStart, drawDataSize, bins, dataWidth, history.row(projectedRows), projectionScratch.data());
@@ -814,8 +813,8 @@ namespace ImGui {
 
     void WaterFall::colorWaterfallRow(int slot, const float* spectrum) {
         textureFreshRows[slot] = 0;
-        projectedTextureRows[slot] = {(viewOffset - viewBandwidth / 2.0) / wholeBandwidth,
-                                      viewBandwidth / wholeBandwidth};
+        projectedTextureRows[slot] = {(viewOffset - viewBandwidth / 2.0) / m_tuning.span(),
+                                      viewBandwidth / m_tuning.span()};
         uint32_t* row = waterfallFb.get() + size_t(slot) * dataWidth;
         const float range = waterfallMax - waterfallMin;
         for (int x = 0; x < dataWidth; ++x) {
@@ -1178,8 +1177,8 @@ namespace ImGui {
         std::lock_guard<std::recursive_mutex> lck(latestFFTMtx);
         latestFFTTime = std::chrono::steady_clock::now();
         const int bins = getRawFFTSize();
-        double offsetRatio = viewOffset / (wholeBandwidth / 2.0);
-        int drawDataSize = (viewBandwidth / wholeBandwidth) * bins;
+        double offsetRatio = viewOffset / (m_tuning.span() / 2.0);
+        int drawDataSize = (viewBandwidth / m_tuning.span()) * bins;
         int drawDataStart = (((double)bins / 2.0) * (offsetRatio + 1)) - (drawDataSize / 2);
         const float* latest = history.latest();
         doZoom(drawDataStart, drawDataSize, bins, dataWidth, latest, latestFFT);
@@ -1325,11 +1324,11 @@ namespace ImGui {
         // The FFT size can change while computing offsets. Recheck it under
         // the lock before copying so the offsets always match the saved rows.
         int N = getRawFFTSize();
-        if (N <= 0 || wholeBandwidth <= 0.0) { return false; }
+        if (N <= 0 || m_tuning.span() <= 0.0) { return false; }
 
         // Visible span in raw-bin coordinates (identical to pushFFT).
-        double offsetRatio = viewOffset / (wholeBandwidth / 2.0);
-        int drawDataSize = (int)((viewBandwidth / wholeBandwidth) * N);
+        double offsetRatio = viewOffset / (m_tuning.span() / 2.0);
+        int drawDataSize = (int)((viewBandwidth / m_tuning.span()) * N);
         int drawDataStart = (int)(((double)N / 2.0) * (offsetRatio + 1)) - (drawDataSize / 2);
         int visStart = std::clamp<int>(drawDataStart, 0, N);
         int visEnd = std::clamp<int>(drawDataStart + drawDataSize, 0, N);
@@ -1346,7 +1345,7 @@ namespace ImGui {
         // DC/LO notch at center (N/2): +-250 Hz, capped at 5% of the visible
         // span so it can't dominate a narrowband source or an extreme zoom.
         const double CENTER_NOTCH_BANDWIDTH = 250.0; // Hz, half-width
-        double hzPerBin = wholeBandwidth / (double)N;
+        double hzPerBin = m_tuning.span() / (double)N;
         double notchHz = std::min(CENTER_NOTCH_BANDWIDTH, 0.05 * viewBandwidth);
         int notchHalf = (int)(notchHz / hzPerBin);
         int dcLo = (N / 2) - notchHalf;
@@ -1430,8 +1429,8 @@ namespace ImGui {
     }
 
     void WaterFall::setBandwidth(double bandWidth) {
-        double currentRatio = viewBandwidth / wholeBandwidth;
-        wholeBandwidth = bandWidth;
+        double currentRatio = viewBandwidth / m_tuning.span();
+        m_tuning.setSpan(bandWidth);
         setViewBandwidth(bandWidth * currentRatio);
         for (auto const& [name, vfo] : vfos) {
             if (vfo->lowerOffset < -(bandWidth / 2)) {
@@ -1445,7 +1444,7 @@ namespace ImGui {
     }
 
     double WaterFall::getBandwidth() {
-        return wholeBandwidth;
+        return m_tuning.span();
     }
 
     void WaterFall::setViewBandwidth(double bandWidth) {
@@ -1453,12 +1452,12 @@ namespace ImGui {
         if (bandWidth == viewBandwidth) {
             return;
         }
-        if (abs(viewOffset) + (bandWidth / 2.0) > wholeBandwidth / 2.0) {
+        if (abs(viewOffset) + (bandWidth / 2.0) > m_tuning.span() / 2.0) {
             if (viewOffset < 0) {
-                viewOffset = (bandWidth / 2.0) - (wholeBandwidth / 2.0);
+                viewOffset = (bandWidth / 2.0) - (m_tuning.span() / 2.0);
             }
             else {
-                viewOffset = (wholeBandwidth / 2.0) - (bandWidth / 2.0);
+                viewOffset = (m_tuning.span() / 2.0) - (bandWidth / 2.0);
             }
         }
         viewBandwidth = bandWidth;
@@ -1476,11 +1475,11 @@ namespace ImGui {
         if (offset == viewOffset) {
             return;
         }
-        if (offset - (viewBandwidth / 2.0) < -(wholeBandwidth / 2.0)) {
-            offset = (viewBandwidth / 2.0) - (wholeBandwidth / 2.0);
+        if (offset - (viewBandwidth / 2.0) < -(m_tuning.span() / 2.0)) {
+            offset = (viewBandwidth / 2.0) - (m_tuning.span() / 2.0);
         }
-        if (offset + (viewBandwidth / 2.0) > (wholeBandwidth / 2.0)) {
-            offset = (wholeBandwidth / 2.0) - (viewBandwidth / 2.0);
+        if (offset + (viewBandwidth / 2.0) > (m_tuning.span() / 2.0)) {
+            offset = (m_tuning.span() / 2.0) - (viewBandwidth / 2.0);
         }
         viewOffset = offset;
         if (_fullUpdate) { updateWaterfallFb(); };

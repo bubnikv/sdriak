@@ -181,8 +181,6 @@ namespace ImGui {
         float selectedVFOLevel = -INFINITY;    // peak in-bandwidth FFT level of the selected VFO (dBFS)
         float selectedVFOLevelMax = -INFINITY; // peak hold of selectedVFOLevel over the last few FFT frames
 
-        bool centerFrequencyLocked = false;
-
         // Shows a VFO of the tuning model until removeVFO().
         void addVFO(const std::string& name, VfoTuning& tuning);
         void removeVFO(const std::string& name);
@@ -305,9 +303,6 @@ namespace ImGui {
         float lastDrag;
 
         int vfoRef = REF_CENTER;
-
-        // Absolute values
-        double wholeBandwidth;
 
         // Ranges
         float fftMin;

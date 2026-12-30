@@ -100,7 +100,7 @@ private:
         core::setInputSampleRate(_this->sampleRate);
         tuner::tune(tuner::TUNER_MODE_IQ_ONLY, "", _this->centerFreq);
         sigpath::iqFrontEnd.setBuffering(false);
-        gui::waterfall.centerFrequencyLocked = true;
+        sigpath::tuningModel.setCenterLocked(true);
         sources::playbackSession().playLocked = !_this->recording.reader;
         flog::info("FileSourceModule '{0}': Menu Select!", _this->name);
     }
@@ -110,7 +110,7 @@ private:
         _this->cancelLoad();
         _this->playRequested = false;
         sigpath::iqFrontEnd.setBuffering(true);
-        gui::waterfall.centerFrequencyLocked = false;
+        sigpath::tuningModel.setCenterLocked(false);
         sources::playbackSession().playLocked = false;
         flog::info("FileSourceModule '{0}': Menu Deselect!", _this->name);
     }
