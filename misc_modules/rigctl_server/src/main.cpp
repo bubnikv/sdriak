@@ -201,7 +201,7 @@ private:
         ImGui::LeftLabel("Controlled Recorder");
         ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
         {
-            std::lock_guard lck(_this->vfoMtx);
+            std::lock_guard lck(_this->recorderMtx);
             if (ImGui::Combo(CONCAT("##_rigctl_srv_rec_", _this->name), &_this->recorderId, _this->recorderNamesTxt.c_str())) {
                 _this->selectRecorderByName(_this->recorderNames[_this->recorderId], false);
                 if (!_this->selectedRecorder.empty()) {
@@ -309,9 +309,12 @@ private:
         }
     }
 
+    // lock is false if the caller holds vfoMtx, which guards the selection
+    // against the network thread.
     void selectVfoByName(std::string _name, bool lock = true) {
+        std::unique_lock lck(vfoMtx, std::defer_lock);
+        if (lock) { lck.lock(); }
         if (vfoNames.empty()) {
-            if (lock) { std::lock_guard lck(vfoMtx); }
             selectedVfo.clear();
             return;
         }
@@ -319,21 +322,23 @@ private:
         // Find the ID of the VFO, if not found, select first VFO in the list
         auto vfoIt = std::find(vfoNames.begin(), vfoNames.end(), _name);
         if (vfoIt == vfoNames.end()) {
-            selectVfoByName(vfoNames[0]);
+            selectVfoByName(vfoNames[0], false);
             return;
         }
 
         // Select the VFO
         {
-            if (lock) { std::lock_guard lck(vfoMtx); }
             vfoId = std::distance(vfoNames.begin(), vfoIt);
             selectedVfo = _name;
         }
     }
 
+    // lock is false if the caller holds recorderMtx, which guards the selection
+    // against the network thread.
     void selectRecorderByName(std::string _name, bool lock = true) {
+        std::unique_lock lck(recorderMtx, std::defer_lock);
+        if (lock) { lck.lock(); }
         if (recorderNames.empty()) {
-            if (lock) { std::lock_guard lck(recorderMtx); }
             selectedRecorder.clear();
             return;
         }
@@ -341,7 +346,7 @@ private:
         // Find the ID of the VFO, if not found, select first VFO in the list
         auto recIt = std::find(recorderNames.begin(), recorderNames.end(), _name);
         if (recIt == recorderNames.end()) {
-            selectRecorderByName(recorderNames[0]);
+            selectRecorderByName(recorderNames[0], false);
             return;
         }
 
@@ -350,7 +355,6 @@ private:
 
         // Select the VFO
         {
-            if (lock) { std::lock_guard lck(recorderMtx); }
             recorderId = std::distance(recorderNames.begin(), recIt);
             selectedRecorder = _name;
             if (type == "meteor_demodulator") {
@@ -569,7 +573,13 @@ private:
 
             // Parse frequency and assign it to the VFO. The tune runs on the
             // UI thread; until it has, `f` answers with the requested value.
-            long long freq = std::stoll(parts[1]);
+            long long freq;
+            try { freq = std::stoll(parts[1]); }
+            catch (const std::exception&) { // not a number, or out of range
+                resp = "RPRT -1\n";
+                client->write(resp.size(), (uint8_t*)resp.c_str());
+                return;
+            }
             const uint64_t id = pendingFreq->set(selectedVfo, (double)freq);
             const bool queued = gui::uiDispatcher().post([pending = pendingFreq, vfo = selectedVfo, freq, id] {
                 tuner::tune(tuner::TUNER_MODE_NORMAL, vfo, freq);

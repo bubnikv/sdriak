@@ -37,7 +37,6 @@
         "misc_modules/demo_module": 1,
         "misc_modules/discord_integration": 1,
         "misc_modules/recorder": 1,
-        "misc_modules/rigctl_server": 1,
         "misc_modules/scheduler": 1,
         "sink_modules/android_audio_sink": 1,
         "sink_modules/audio_sink": 1,
