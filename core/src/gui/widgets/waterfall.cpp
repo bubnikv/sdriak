@@ -87,7 +87,7 @@ inline void doZoom(int offset, int width, int inSize, int outSize, const float* 
 }
 
 namespace ImGui {
-    WaterFall::WaterFall(TuningModel* tuning) : m_tuning(tuning ? *tuning : m_ownTuning) {
+    WaterFall::WaterFall(TuningModel* tuning) : m_tuning(tuning ? *tuning : m_ownTuning), selectedVFO(m_tuning.selectedVfo()) {
         fftMin = -70.0;
         fftMax = 0.0;
         waterfallMin = -70.0;
@@ -332,13 +332,7 @@ namespace ImGui {
     }
 
     void WaterFall::selectFirstVFO() {
-        // Only signal a change when the selection actually moved: this is called
-        // on every teardown and on startup with no VFOs yet, and a spurious
-        // selectedVFOChanged makes listeners re-run their VFO switch handling.
-        std::string first = vfos.empty() ? "" : vfos.begin()->first;
-        if (first == selectedVFO) { return; }
-        selectedVFO = first;
-        selectedVFOChanged = true;
+        m_tuning.selectVfo(vfos.empty() ? "" : vfos.begin()->first);
     }
 
     void WaterFall::processInputs(bool fftResizePillVisible, const ImVec2& fftResizePillCenter) {
@@ -418,8 +412,7 @@ namespace ImGui {
                 // select the VFO under the finger, or tune to the tap.
                 fftResizePending = false;
                 if (hoveredVFOName != "") {
-                    selectedVFO = hoveredVFOName;
-                    selectedVFOChanged = true;
+                    m_tuning.selectVfo(hoveredVFOName);
                 }
                 else if (selVfo != NULL && (mouseInFFT || mouseInWaterfall)) {
                     int refCenter = mousePos.x - fftAreaMin.x;
@@ -522,8 +515,7 @@ namespace ImGui {
             // Next, check if a VFO was selected
             if (!targetFound && !hoveredVFOName.empty()) {
                 if (selectedVFO != hoveredVFOName) {
-                    selectedVFO = hoveredVFOName;
-                    selectedVFOChanged = true;
+                    m_tuning.selectVfo(hoveredVFOName);
                     // Selecting and moving are separate gestures. Latch this
                     // press until its release so motion from a finger (or a
                     // slightly moving mouse) cannot immediately drag the VFO.
@@ -694,8 +686,7 @@ namespace ImGui {
                     lowest = _name;
                 }
             }
-            selectedVFO = found ? next : lowest;
-            selectedVFOChanged = true;
+            m_tuning.selectVfo(found ? next : lowest);
         }
 
         // Handle Page Down to cycle through VFOs
@@ -717,8 +708,7 @@ namespace ImGui {
                     highest = _name;
                 }
             }
-            selectedVFO = found ? next : highest;
-            selectedVFOChanged = true;
+            m_tuning.selectVfo(found ? next : highest);
         }
     }
 

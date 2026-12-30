@@ -501,9 +501,8 @@ void MainWindow::draw() {
     pumpSpectrumFrames();
 
     // Handle selection of another VFO
-    if (gui::waterfall.selectedVFOChanged) {
+    if (sigpath::tuningModel.takeSelectionChanged()) {
         gui::freqSelect.setFrequency((vfo != NULL) ? (vfo->generalOffset + gui::waterfall.getCenterFrequency()) : gui::waterfall.getCenterFrequency());
-        gui::waterfall.selectedVFOChanged = false;
         gui::freqSelect.frequencyChanged = false;
     }
 

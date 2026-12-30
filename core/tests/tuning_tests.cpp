@@ -70,8 +70,8 @@ namespace {
             wtf.setViewOffset(0);
             wtf.setViewBandwidth(view);
             wtf.setCenterFrequency(kCentre);
-            wtf.selectedVFO = "";
-            wtf.selectedVFOChanged = wtf.centerFreqMoved = false;
+            sigpath::tuningModel.selectVfo("");
+            wtf.centerFreqMoved = false;
             gui::freqSelect.setFrequency((int64_t)kCentre);
             gui::freqSelect.frequencyChanged = false;
             sigpath::sourceManager.tune(kCentre);
@@ -84,7 +84,8 @@ namespace {
 
         VFOManager::VFO* add(VFOManager::VFO* vfo) {
             vfos.push_back(vfo);
-            gui::waterfall.selectedVFO = vfo->getName();
+            sigpath::tuningModel.selectVfo(vfo->getName());
+            sigpath::tuningModel.takeSelectionChanged();
             return vfo;
         }
 
@@ -282,14 +283,17 @@ namespace {
         auto* b = display.add(create("B"));
         auto* c = display.add(create("C"));
         auto& wtf = gui::waterfall;
+        auto& tuning = sigpath::tuningModel;
         display.remove(b);
-        expect(wtf.selectedVFO == "C" && !wtf.selectedVFOChanged, "deleting another VFO changed the selection");
+        expect(tuning.selectedVfo() == "C" && !tuning.takeSelectionChanged(), "deleting another VFO changed the selection");
         display.remove(c);
-        expect(wtf.selectedVFO == "A" && wtf.selectedVFOChanged, "deleting the selected VFO did not select the first");
-        expect(wtf.getSelectedVFO() == a->wtfVFO, "the selection has no VFO");
-        wtf.selectedVFOChanged = false;
+        expect(tuning.selectedVfo() == "A" && tuning.takeSelectionChanged(), "deleting the selected VFO did not select the first");
+        expect(!tuning.takeSelectionChanged(), "a new selection is reported twice");
+        expect(wtf.selectedVFO == "A" && wtf.getSelectedVFO() == a->wtfVFO, "the waterfall shows another selection");
+        tuning.selectVfo("A");
+        expect(!tuning.takeSelectionChanged(), "selecting the selected VFO is reported");
         display.remove(a);
-        expect(wtf.selectedVFO.empty() && wtf.selectedVFOChanged, "deleting the last VFO kept the selection");
+        expect(tuning.selectedVfo().empty() && tuning.takeSelectionChanged(), "deleting the last VFO kept the selection");
         expect(wtf.getSelectedVFO() == nullptr, "a deleted VFO is selected");
     }
 

@@ -90,6 +90,9 @@ namespace ImGui {
     };
 
     class WaterFall {
+        TuningModel m_ownTuning; // before the members that refer to it
+        TuningModel& m_tuning;
+
     public:
         // Shows and changes this tuning, which must outlive the widget. Without
         // one, the widget has its own.
@@ -188,7 +191,8 @@ namespace ImGui {
         bool centerFrequencyLocked = false;
 
         std::map<std::string, WaterfallVFO*> vfos;
-        std::string selectedVFO = "";
+        // Select with TuningModel::selectVfo().
+        const std::string& selectedVFO;
         // The selected VFO, or nullptr when none is selected or the name no
         // longer has a VFO. Never use vfos[selectedVFO]: operator[] would
         // insert a null entry for a stale name.
@@ -196,7 +200,6 @@ namespace ImGui {
             const auto it = vfos.find(selectedVFO);
             return (it == vfos.end()) ? nullptr : it->second;
         }
-        bool selectedVFOChanged = false;
 
         struct FFTRedrawArgs {
             ImVec2 min;
@@ -308,8 +311,6 @@ namespace ImGui {
         int vfoRef = REF_CENTER;
 
         // Absolute values
-        TuningModel m_ownTuning;
-        TuningModel& m_tuning;
         double wholeBandwidth;
 
         // Ranges

@@ -7,6 +7,7 @@
 #include <gui/ui_dispatcher.h>
 #include <imgui.h>
 #include <imgui_internal.h>
+#include <signal_path/signal_path.h>
 
 #include <algorithm>
 #include <atomic>
@@ -75,7 +76,7 @@ namespace frameless_ui {
         gui::waterfall.setBandwidth(width);
         gui::waterfall.setViewBandwidth(width);
         gui::waterfall.setCenterFrequency(centre);
-        gui::waterfall.selectedVFO = vfo;
+        sigpath::tuningModel.selectVfo(vfo);
     }
 
     // Passes of the app loop without a frame, until the predicate holds.

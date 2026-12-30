@@ -80,12 +80,12 @@ void testPassbands() {
     auto* c = create("C", 12000);
     const std::pair<double, double> bandA{ -11000, -9000 }, bandB{ 4000, 6000 }, bandC{ 11000, 13000 };
 
-    gui::waterfall.selectedVFO = "B";
+    sigpath::tuningModel.selectVfo("B");
     expect(gui::vfoPassbands() == Passbands({ bandB, bandA, bandC }), "the selected VFO is not first");
-    gui::waterfall.selectedVFO = "";
+    sigpath::tuningModel.selectVfo("");
     expect(gui::vfoPassbands() == Passbands({ bandA, bandB, bandC }), "passbands missing without a selection");
 
-    gui::waterfall.selectedVFO = "B";
+    sigpath::tuningModel.selectVfo("B");
     expect(sigpath::vfoManager.routeVFOInput("B", &ownStream, 12000), "could not route the VFO");
     expect(gui::vfoPassbands() == Passbands({ bandA, bandC }), "a VFO with its own stream is included");
     expect(sigpath::vfoManager.routeVFOInput("B", nullptr, 0.0), "could not restore the VFO's input");
