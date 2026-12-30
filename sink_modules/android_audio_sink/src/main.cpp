@@ -9,6 +9,7 @@
 #include <imgui.h>
 #include <module.h>
 #include <gui/gui.h>
+#include <signal_path/playback_session.h>
 #include <signal_path/signal_path.h>
 #include <signal_path/sink.h>
 #include <dsp/buffer/packer.h>
@@ -59,11 +60,11 @@ public:
 
         playStateHandler.handler = playStateChangeHandler;
         playStateHandler.ctx = this;
-        gui::mainWindow.onPlayStateChange.bindHandler(&playStateHandler);
+        sources::playbackSession().onPlayingChanged.bindHandler(&playStateHandler);
     }
 
     ~AudioSink() {
-        gui::mainWindow.onPlayStateChange.unbindHandler(&playStateHandler);
+        sources::playbackSession().onPlayingChanged.unbindHandler(&playStateHandler);
         stop();
     }
 
@@ -246,7 +247,7 @@ private:
         audioFifo.resize(fifoCapacity);
         resetAudioFifo();
 
-        if (gui::mainWindow.isPlaying()) {
+        if (sources::playbackSession().isPlaying()) {
             packer.start();
             producerThread = std::thread(&AudioSink::producerLoop, this);
         }
@@ -268,7 +269,7 @@ private:
         audioStream = std::move(stream);
         backend::setAudioOutputUsesOpenSLES(audioStream->getAudioApi() == oboe::AudioApi::OpenSLES);
 
-        if (gui::mainWindow.isPlaying()) {
+        if (sources::playbackSession().isPlaying()) {
             paused = false;
 #if !ANDROID_AUDIO_SINK_USE_CALLBACK
             packer.start();

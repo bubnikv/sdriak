@@ -6,6 +6,7 @@
 #include <gui/style.h>
 #include <gui/ui_dispatcher.h>
 #include <gui/widgets/narrow_iq_notice.h>
+#include <signal_path/playback_session.h>
 #include <signal_path/signal_path.h>
 #include <utils/session_worker.h>
 #include "scan_search.h"
@@ -29,7 +30,7 @@ public:
         if (core::args["server"].b()) { return; }
         gui::menu.registerEntry(this->name, menuHandler, this, NULL);
         gui::mainWindow.onFrameDraw.bindHandler(&frameHandler);
-        gui::mainWindow.onPlayStateChange.bindHandler(&playHandler);
+        sources::playbackSession().onPlayingChanged.bindHandler(&playHandler);
         sigpath::vfoManager.onVfoDeleted.bindHandler(&vfoDeletedHandler);
         attached = true;
     }
@@ -38,7 +39,7 @@ public:
         stop();
         if (!attached) { return; }
         sigpath::vfoManager.onVfoDeleted.unbindHandler(&vfoDeletedHandler);
-        gui::mainWindow.onPlayStateChange.unbindHandler(&playHandler);
+        sources::playbackSession().onPlayingChanged.unbindHandler(&playHandler);
         gui::mainWindow.onFrameDraw.unbindHandler(&frameHandler);
         gui::menu.removeEntry(name);
     }

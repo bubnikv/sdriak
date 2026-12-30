@@ -19,6 +19,7 @@
 #include <gui/widgets/image.h>
 #include <imgui/stb_image.h>
 #include <module.h>
+#include <signal_path/playback_session.h>
 #include <signal_path/signal_path.h>
 
 #include "receiver.h"
@@ -245,7 +246,7 @@ namespace {
                 static_cast<DabDecoderModule*>(ctx)->drawMenu();
             }, this, this);
             gui::waterfall.onFFTRedraw.bindHandler(&m_redraw);
-            gui::mainWindow.onPlayStateChange.bindHandler(&m_playChanged);
+            sources::playbackSession().onPlayingChanged.bindHandler(&m_playChanged);
             // Started in postInit(), not here: the module manager disables an
             // instance configured as disabled right after constructing it, and
             // starting here would build the VFO, the stream and the decoding
@@ -253,7 +254,7 @@ namespace {
         }
 
         ~DabDecoderModule() override {
-            gui::mainWindow.onPlayStateChange.unbindHandler(&m_playChanged);
+            sources::playbackSession().onPlayingChanged.unbindHandler(&m_playChanged);
             gui::waterfall.onFFTRedraw.unbindHandler(&m_redraw);
             gui::menu.removeEntry(m_name);
             disable();
@@ -406,7 +407,7 @@ namespace {
                 return;
             }
             if (!m_processor) { return; }
-            if (!gui::mainWindow.isPlaying()) {
+            if (!sources::playbackSession().isPlaying()) {
                 ImGui::TextUnformatted("Start the source to receive DAB.");
                 return;
             }

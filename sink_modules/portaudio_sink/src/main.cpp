@@ -1,6 +1,7 @@
 #include <imgui.h>
 #include <module.h>
 #include <gui/gui.h>
+#include <signal_path/playback_session.h>
 #include <signal_path/signal_path.h>
 #include <signal_path/sink.h>
 #include <portaudio.h>
@@ -93,14 +94,14 @@ public:
         }
 
         // Load config from file
-        playing.store(gui::mainWindow.isPlaying(), std::memory_order_relaxed);
+        playing.store(sources::playbackSession().isPlaying(), std::memory_order_relaxed);
         playStateHandler.handler = playStateChangeHandler;
         playStateHandler.ctx = this;
-        gui::mainWindow.onPlayStateChange.bindHandler(&playStateHandler);
+        sources::playbackSession().onPlayingChanged.bindHandler(&playStateHandler);
     }
 
     ~AudioSink() {
-        gui::mainWindow.onPlayStateChange.unbindHandler(&playStateHandler);
+        sources::playbackSession().onPlayingChanged.unbindHandler(&playStateHandler);
         stop();
         for (auto const& dev : devices) {
             delete dev;

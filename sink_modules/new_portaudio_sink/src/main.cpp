@@ -1,6 +1,7 @@
 #include <imgui.h>
 #include <module.h>
 #include <gui/gui.h>
+#include <signal_path/playback_session.h>
 #include <signal_path/signal_path.h>
 #include <signal_path/sink.h>
 #include <portaudio.h>
@@ -57,7 +58,7 @@ public:
         // Register the play state handler
         playStateHandler.handler = playStateChangeHandler;
         playStateHandler.ctx = this;
-        gui::mainWindow.onPlayStateChange.bindHandler(&playStateHandler);
+        sources::playbackSession().onPlayingChanged.bindHandler(&playStateHandler);
 
         // Initialize DSP blocks
         packer.init(_stream->sinkOut, 1024);
@@ -70,7 +71,7 @@ public:
 
     ~AudioSink() {
         stop();
-        gui::mainWindow.onPlayStateChange.unbindHandler(&playStateHandler);
+        sources::playbackSession().onPlayingChanged.unbindHandler(&playStateHandler);
     }
 
     void start() {
@@ -331,7 +332,7 @@ private:
         AudioSink* _this = (AudioSink*)userData;
 
         // For OSX, mute audio when not playing
-        if (!gui::mainWindow.isPlaying()) {
+        if (!sources::playbackSession().isPlaying()) {
             memset(output, 0, frameCount * sizeof(float));
             _this->s2m.out.flush();
             return 0;
@@ -349,7 +350,7 @@ private:
         AudioSink* _this = (AudioSink*)userData;
 
         // For OSX, mute audio when not playing
-        if (!gui::mainWindow.isPlaying()) {
+        if (!sources::playbackSession().isPlaying()) {
             memset(output, 0, frameCount * sizeof(dsp::stereo_t));
             _this->packer.out.flush();
             return 0;
