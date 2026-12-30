@@ -493,10 +493,8 @@ private:
         // Get data
         time_t now = time(0);
         tm* ltm = (timezones[timezoneId] == TIME_ZONE_UTC) ? gmtime(&now) : localtime(&now);
-        double freq = gui::waterfall.getCenterFrequency();
-        if (gui::waterfall.vfos.find(name) != gui::waterfall.vfos.end()) {
-            freq += gui::waterfall.vfos[name]->generalOffset;
-        }
+        double freq = sigpath::tuningModel.centerFrequency();
+        if (const auto* vfo = sigpath::tuningModel.findVfo(name)) { freq += vfo->state().offset; }
 
         // Select the recording type string
         std::string type = (recMode == RECORDER_MODE_AUDIO) ? "audio" : "baseband";

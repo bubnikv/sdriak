@@ -3,7 +3,7 @@
 #include <dsp/buffer/prebuffer.h>
 #include <dsp/channel/rx_vfo.h>
 #include <gui/gui.h>
-#include <gui/vfo_passbands.h>
+#include <signal_path/vfo_passbands.h>
 #include <signal_path/iq_window_policy.h>
 #include <signal_path/signal_path.h>
 #include <signal_path/vfo_manager.h>
@@ -70,7 +70,7 @@ void testPassbands() {
     dsp::stream<dsp::complex_t> noInput, ownStream;
     sigpath::iqFrontEnd.init(&noInput, 48000, false, 1, false, 1024, 1, IQFrontEnd::RECTANGULAR,
                              [](void*) -> float* { return nullptr; }, [](void*) {}, nullptr);
-    expect(gui::vfoPassbands().empty(), "passbands without a VFO");
+    expect(sigpath::vfoPassbands().empty(), "passbands without a VFO");
 
     const auto create = [](const char* name, double offset) {
         return sigpath::vfoManager.createVFO(name, ImGui::WaterfallVFO::REF_CENTER, offset, 2000, 2000, 2000, 2000, true);
@@ -81,15 +81,15 @@ void testPassbands() {
     const std::pair<double, double> bandA{ -11000, -9000 }, bandB{ 4000, 6000 }, bandC{ 11000, 13000 };
 
     sigpath::tuningModel.selectVfo("B");
-    expect(gui::vfoPassbands() == Passbands({ bandB, bandA, bandC }), "the selected VFO is not first");
+    expect(sigpath::vfoPassbands() == Passbands({ bandB, bandA, bandC }), "the selected VFO is not first");
     sigpath::tuningModel.selectVfo("");
-    expect(gui::vfoPassbands() == Passbands({ bandA, bandB, bandC }), "passbands missing without a selection");
+    expect(sigpath::vfoPassbands() == Passbands({ bandA, bandB, bandC }), "passbands missing without a selection");
 
     sigpath::tuningModel.selectVfo("B");
     expect(sigpath::vfoManager.routeVFOInput("B", &ownStream, 12000), "could not route the VFO");
-    expect(gui::vfoPassbands() == Passbands({ bandA, bandC }), "a VFO with its own stream is included");
+    expect(sigpath::vfoPassbands() == Passbands({ bandA, bandC }), "a VFO with its own stream is included");
     expect(sigpath::vfoManager.routeVFOInput("B", nullptr, 0.0), "could not restore the VFO's input");
-    expect(gui::vfoPassbands() == Passbands({ bandB, bandA, bandC }), "a VFO back on the main stream is left out");
+    expect(sigpath::vfoPassbands() == Passbands({ bandB, bandA, bandC }), "a VFO back on the main stream is left out");
 
     for (auto* vfo : { a, b, c }) { sigpath::vfoManager.deleteVFO(vfo); }
 }

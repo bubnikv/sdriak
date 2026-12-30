@@ -302,7 +302,7 @@ private:
         }
 
         // List VFOs
-        for (auto const& [_name, vfo] : gui::waterfall.vfos) {
+        for (auto const& [_name, vfo] : sigpath::tuningModel.vfos()) {
             vfoNames.push_back(_name);
             vfoNamesTxt += _name;
             vfoNamesTxt += '\0';
@@ -589,7 +589,7 @@ private:
             // consistent.
             double freq;
             if (const auto pending = pendingFreq->get(selectedVfo)) { freq = *pending; }
-            else { freq = gui::waterfall.getCenterFrequency() + sigpath::vfoManager.getOffset(selectedVfo); }
+            else { freq = sigpath::tuningModel.centerFrequency() + sigpath::vfoManager.getOffset(selectedVfo); }
 
             // Respond with the frequency
             // A uint64_t and the newline always fit.

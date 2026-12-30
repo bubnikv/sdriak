@@ -30,10 +30,10 @@
 #include <utils/flog.h>
 #include <module.h>
 #include <gui/gui.h>
-#include <gui/vfo_passbands.h>
 #include <gui/widgets/simple_widgets.h>
 #include <signal_path/playback_session.h>
 #include <signal_path/signal_path.h>
+#include <signal_path/vfo_passbands.h>
 #include <core.h>
 #include <config.h>
 #include <dsp/buffer/prebuffer.h>
@@ -532,7 +532,7 @@ struct KiwiSDRSourceModule : public ModuleManager::Instance {
     // the VFOs, inside the receiver range.
     void placeIQWindow() {
         IQWindowInput in;
-        in.passbands = gui::vfoPassbands();
+        in.passbands = sigpath::vfoPassbands();
         in.currentOffset = intendedW.load();
         in.width = iqWindowWidth();
         in.margin = 0.1 * in.width;
@@ -623,7 +623,7 @@ struct KiwiSDRSourceModule : public ModuleManager::Instance {
     void serverWaterfallTick() {
         // What the W/F thread needs to place a frame in the display domain.
         uiTuningOffset = sigpath::sourceManager.getTuningOffset();
-        uiCentre = gui::waterfall.getCenterFrequency();
+        uiCentre = sigpath::tuningModel.centerFrequency();
         uiInvertIQ = sigpath::iqFrontEnd.getInvertIQ();
 
         // Core takes the provider away when it reports unavailable.

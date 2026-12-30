@@ -3,7 +3,7 @@
 #include <utility>
 #include <vector>
 
-namespace gui {
+namespace sigpath {
     // The passbands [lo, hi] of the VFOs that receive from the source's main IQ
     // stream, the selected VFO first: IQWindowInput::passbands. Offsets from
     // the display centre in Hz. A VFO fed by a stream of its own

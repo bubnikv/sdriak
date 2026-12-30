@@ -6,11 +6,11 @@
 #include <config.h>
 #include <core.h>
 #include <gui/gui.h>
-#include <gui/vfo_passbands.h>
 #include <gui/smgui.h>
 #include <gui/style.h>
 #include <signal_path/playback_session.h>
 #include <signal_path/signal_path.h>
+#include <signal_path/vfo_passbands.h>
 #include <signal_path/spectrum_provider.h>
 #include <signal_path/iq_window_policy.h>
 #include <utils/flog.h>
@@ -335,7 +335,7 @@ private:
     }
 
     void serverWaterfallTick() {
-        session->setSpectrumView(sigpath::sourceManager.getTuningOffset(), gui::waterfall.getCenterFrequency(),
+        session->setSpectrumView(sigpath::sourceManager.getTuningOffset(), sigpath::tuningModel.centerFrequency(),
                                  sigpath::iqFrontEnd.getInvertIQ());
         if (providerRegistered && sigpath::iqFrontEnd.spectrumProvider() != &provider) {
             unregisterProvider();
@@ -421,7 +421,7 @@ private:
     // UI thread, while the provider is registered.
     void placeIQWindow() {
         IQWindowInput in;
-        in.passbands = gui::vfoPassbands();
+        in.passbands = sigpath::vfoPassbands();
         in.currentOffset = intendedW;
         in.width = iqWindowWidth();
         in.margin = 0.1 * in.width;
@@ -531,9 +531,9 @@ private:
             return false;
         }
         auto& vfos = sigpath::vfoManager;
-        const auto vfo = gui::waterfall.vfos.find(secondary.vfo);
-        if (vfo == gui::waterfall.vfos.end()) { return false; }
-        const double lo = vfo->second->lowerOffset, hi = vfo->second->upperOffset;
+        const auto* vfo = sigpath::tuningModel.findVfo(secondary.vfo);
+        if (!vfo) { return false; }
+        const double lo = vfo->state().lowerOffset, hi = vfo->state().upperOffset;
         const double width = iqWindowWidth();
         const double halfInner = 0.4 * width;
         const int rate = secondary.feed->sampleRate();
@@ -577,8 +577,8 @@ private:
         }
 
         const double halfWidth = iqWindowWidth() / 2.0;
-        for (const auto& [vfo, view] : gui::waterfall.vfos) {
-            const double lo = view->lowerOffset, hi = view->upperOffset;
+        for (const auto& [vfo, tuning] : sigpath::tuningModel.vfos()) {
+            const double lo = tuning->state().lowerOffset, hi = tuning->state().upperOffset;
             const bool outside = lo < intendedW - halfWidth || hi > intendedW + halfWidth;
             if (!outside || hi - lo > 0.9 * secondaryWidth()) { continue; }
             const auto existing = std::find_if(secondaries.begin(), secondaries.end(), [&vfo = vfo](const auto& secondary) {

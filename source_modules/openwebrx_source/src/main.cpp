@@ -17,11 +17,11 @@
 #include <config.h>
 #include <core.h>
 #include <gui/gui.h>
-#include <gui/vfo_passbands.h>
 #include <gui/style.h>
 #include <gui/widgets/popup_dialog.h>
 #include <signal_path/playback_session.h>
 #include <signal_path/signal_path.h>
+#include <signal_path/vfo_passbands.h>
 #include <signal_path/spectrum_provider.h>
 #include <signal_path/iq_window_policy.h>
 #include <utils/flog.h>
@@ -278,14 +278,14 @@ private:
     // otherwise VFOs keep their offsets (the band itself moved).
     void moveCentre(double hw, bool keepAbsolute) {
         const double display = hw - sigpath::sourceManager.getTuningOffset();
-        const double old = gui::waterfall.getCenterFrequency();
+        const double old = sigpath::tuningModel.centerFrequency();
         if (std::fabs(display - old) < 0.5) { return; }
         // A jump past the span (the first profile of a session) keeps the
         // offsets: absolute frequencies would all clamp to one edge.
         if (std::fabs(display - old) > gui::waterfall.getBandwidth()) { keepAbsolute = false; }
         std::vector<std::pair<std::string, double>> vfos;
         if (keepAbsolute) {
-            for (auto const& [vfoName, v] : gui::waterfall.vfos) { vfos.emplace_back(vfoName, old + v->centerOffset); }
+            for (auto const& [vfoName, v] : sigpath::tuningModel.vfos()) { vfos.emplace_back(vfoName, old + v->state().centerOffset); }
         }
         gui::waterfall.setCenterFrequency(display);
         for (const auto& [vfoName, f] : vfos) { sigpath::vfoManager.setCenterOffset(vfoName, f - display); }
@@ -489,7 +489,7 @@ private:
 
     void placeIQWindow() {
         IQWindowInput in;
-        in.passbands = gui::vfoPassbands();
+        in.passbands = sigpath::vfoPassbands();
         in.currentOffset = intendedW;
         in.width = kWindowWidth;
         in.margin = 0.1 * kWindowWidth;

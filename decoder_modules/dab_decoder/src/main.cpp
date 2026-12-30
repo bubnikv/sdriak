@@ -275,7 +275,7 @@ namespace {
                 if (!m_vfo) { throw std::runtime_error("Could not create the DAB VFO"); }
                 m_vfo->setSnapInterval(1000);
                 m_availableBandwidth = 0;
-                m_lastInBandOffset = m_vfo->wtfVFO->centerOffset;
+                m_lastInBandOffset = m_vfo->tuning.state().centerOffset;
                 m_tunedFrequency = frequency();
                 m_processor = std::make_unique<DabProcessor>(m_vfo->output, m_memory);
                 m_sink = std::make_unique<SinkManager::Stream>(&m_processor->out, &m_rateChanged, kDefaultAudioRate);
@@ -332,14 +332,14 @@ namespace {
         }
 
         double frequency() const {
-            return gui::waterfall.getCenterFrequency() + m_vfo->wtfVFO->centerOffset;
+            return sigpath::tuningModel.centerFrequency() + m_vfo->tuning.state().centerOffset;
         }
 
         void checkTuning() {
             if (!m_processor) { return; }
             const double span = gui::waterfall.getBandwidth();
             const double maxOffset = (span - kChannelBandwidth) / 2.0;
-            double offset = m_vfo->wtfVFO->centerOffset;
+            double offset = m_vfo->tuning.state().centerOffset;
             if (span != m_availableBandwidth) {
                 m_availableBandwidth = span;
                 // A source can start at a provisional rate narrower than DAB.

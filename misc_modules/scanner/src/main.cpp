@@ -164,7 +164,7 @@ private:
 
         if (!running) {
             const bool valid = settings.valid();
-            ImGui::BeginDisabled(!_this->enabled || !valid || gui::waterfall.selectedVFO.empty());
+            ImGui::BeginDisabled(!_this->enabled || !valid || sigpath::tuningModel.selectedVfo().empty());
             const bool startPressed = ImGui::ActionButton("Start##scanner_start");
             ImGui::EndDisabled();
             if (startPressed) {
@@ -189,14 +189,14 @@ private:
     }
 
     std::optional<Target> selectedTarget() const {
-        if (gui::waterfall.selectedVFO != vfoName || sourcemenu::selectedSourceName() != sourceName) { return {}; }
-        const ImGui::WaterfallVFO* selected = gui::waterfall.getSelectedVFO();
+        if (sigpath::tuningModel.selectedVfo() != vfoName || sourcemenu::selectedSourceName() != sourceName) { return {}; }
+        const auto* selected = sigpath::tuningModel.findVfo(vfoName);
         if (!selected) { return {}; }
-        const auto& vfo = *selected;
-        const double center = gui::waterfall.getCenterFrequency();
+        const VfoState& vfo = selected->state();
+        const double center = sigpath::tuningModel.centerFrequency();
         const double width = gui::waterfall.getViewBandwidth();
         const double start = center + gui::waterfall.getViewOffset() - width / 2;
-        const double frequency = center + vfo.generalOffset;
+        const double frequency = center + vfo.offset;
         if (!std::isfinite(frequency) || !std::isfinite(start) || !std::isfinite(start + width) ||
             width <= 0 || !std::isfinite(vfo.bandwidth) || vfo.bandwidth <= 0) { return {}; }
         return Target{frequency, start, width, vfo.bandwidth};
@@ -204,7 +204,7 @@ private:
 
     void start() {
         if (!enabled || !settings.valid()) { return; }
-        vfoName = gui::waterfall.selectedVFO;
+        vfoName = sigpath::tuningModel.selectedVfo();
         sourceName = sourcemenu::selectedSourceName();
         target = selectedTarget();
         if (vfoName.empty() || !target) { return; }

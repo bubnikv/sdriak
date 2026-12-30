@@ -309,7 +309,7 @@ private:
         std::array<float, 8> laneEnds;
         laneEnds.fill(-std::numeric_limits<float>::infinity());
         const float laneHeight = ImGui::GetTextLineHeight() + 2;
-        const double tunedFreq = gui::waterfall.getCenterFrequency() + sigpath::vfoManager.getOffset(gui::waterfall.selectedVFO);
+        const double tunedFreq = sigpath::tuningModel.centerFrequency() + sigpath::vfoManager.getOffset(sigpath::tuningModel.selectedVfo());
         for (size_t i = 0; i < module.displayedSpots.size(); ++i) {
             const auto& entry = module.displayedSpots[i];
             const auto& spot = entry.spot;
@@ -386,7 +386,7 @@ private:
 
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
             _this->mouseClickedInLabel = true;
-            tuner::tune(tuner::TUNER_MODE_NORMAL, gui::waterfall.selectedVFO, hovered->frequency);
+            tuner::tune(tuner::TUNER_MODE_NORMAL, sigpath::tuningModel.selectedVfo(), hovered->frequency);
         }
 
         ImGui::BeginTooltip();

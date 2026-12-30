@@ -5,10 +5,10 @@
 #include <signal_path/playback_request.h>
 #include <module.h>
 #include <gui/gui.h>
-#include <gui/vfo_passbands.h>
 #include <gui/main_window.h>
 #include <signal_path/playback_session.h>
 #include <signal_path/signal_path.h>
+#include <signal_path/vfo_passbands.h>
 #include <core.h>
 #include <gui/style.h>
 #include <config.h>
@@ -725,7 +725,7 @@ private:
     // UI thread, while the provider is registered.
     void placeIQWindow() {
         IQWindowInput in;
-        in.passbands = gui::vfoPassbands();
+        in.passbands = sigpath::vfoPassbands();
         in.currentOffset = intendedW.load();
         in.width = iqWindowWidth();
         in.margin = 0.1 * in.width;
@@ -893,7 +893,7 @@ private:
     void serverWaterfallTick() {
         if (!fftFeed) { return; }
         fftFeed->tuningOffset = sigpath::sourceManager.getTuningOffset();
-        fftFeed->centre = gui::waterfall.getCenterFrequency();
+        fftFeed->centre = sigpath::tuningModel.centerFrequency();
         fftFeed->invertIQ = sigpath::iqFrontEnd.getInvertIQ();
         fftFeed->calDb = (float)fftCalDb;
 

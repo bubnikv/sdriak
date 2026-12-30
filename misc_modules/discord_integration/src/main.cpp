@@ -2,6 +2,7 @@
 #include <discord_rpc.h>
 #include <gui/gui.h>
 #include <gui/ui_timer.h>
+#include <signal_path/signal_path.h>
 #include <module.h>
 #include <radio_interface.h>
 #include <utils/session_worker.h>
@@ -170,7 +171,7 @@ private:
     void sample() {
         sampleTimer.start(Clock::now() + 250ms);
 
-        PresenceSnapshot snapshot{static_cast<double>(gui::freqSelect.frequency), gui::waterfall.selectedVFO};
+        PresenceSnapshot snapshot{static_cast<double>(gui::freqSelect.frequency), sigpath::tuningModel.selectedVfo()};
         if (!snapshot.vfo.empty()) {
             const auto result = core::modComManager.tryCallInterface(snapshot.vfo, "radio",
                                                                      RADIO_IFACE_CMD_GET_MODE, nullptr, &snapshot.mode);
