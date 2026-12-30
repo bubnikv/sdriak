@@ -193,14 +193,19 @@ namespace {
         std::thread([&] { add(200ms, 6); add(350ms, 7); }).join();
         expect(wakes == 1, "only a new earliest task should wake the app loop");
 
-        const auto oldGeneration = dispatcher.generation();
+        // Modules live on when Android restarts the UI, and so do their waits:
+        // also one that was due but not reached before the end.
+        testTime = begin + 200ms;
+        dispatcher.drain(0, 1s);
         dispatcher.close();
-        dispatcher.open();
-        testTime = begin + 1s;
-        expect(!dispatcher.postAt(testTime, [] {}, oldGeneration), "a delayed task crossed the UI lifetime");
         dispatcher.drain(256, 1s);
-        expect(executed.size() == 3, "a delayed task survived close");
-        expect(dispatcher.diagnostics().value().discarded == 4, "close did not count the delayed tasks");
+        expect(!dispatcher.postAt(testTime, [] {}), "closed dispatcher accepted a delayed task");
+        dispatcher.open();
+        expect(executed.size() == 3, "a delayed task ran while the dispatcher was closed");
+        testTime = begin + 1s;
+        dispatcher.drain(256, 1s);
+        expect(executed == std::vector<int>{1, 2, 3, 6, 5, 7, 4}, "delayed tasks did not survive a restart of the UI in order");
+        expect(dispatcher.diagnostics().value().discarded == 0, "close counted surviving tasks as discarded");
 
         for (std::size_t i = 0; i < gui::UiDispatcher::kMaxPendingTasks; ++i) {
             expect(dispatcher.postAt(testTime, [] {}), "delayed queue filled early");
@@ -261,11 +266,11 @@ namespace {
 
         timer.start(begin + 560ms);
         dispatcher.close();
-        expect(!timer.start(begin + 560ms), "a closed dispatcher accepted a timer");
         dispatcher.open();
         pass(570ms);
-        expect(fired == 1, "a timer fired after close");
+        expect(fired == 2, "a waiting timer did not survive a restart of the UI");
         dispatcher.close();
+        expect(!timer.start(begin + 580ms), "a closed dispatcher accepted a timer");
     }
 }
 

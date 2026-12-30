@@ -62,7 +62,7 @@ namespace gui {
     bool UiDispatcher::post(Task task, std::optional<uint64_t> expectedGeneration) {
         std::unique_lock lock(m_mutex);
         if (!admit(lock, task, m_tasks.size(), expectedGeneration)) { return false; }
-        m_tasks.push_back({std::move(task), m_now()});
+        m_tasks.push_back({std::move(task), m_now(), std::nullopt});
         m_diagnostics.highWaterMark = (std::max)(m_diagnostics.highWaterMark, m_tasks.size());
         if (m_tasks.size() == 1 && m_wake) {
             auto wake = m_wake;
@@ -72,9 +72,9 @@ namespace gui {
         return true;
     }
 
-    bool UiDispatcher::postAt(Clock::time_point when, Task task, std::optional<uint64_t> expectedGeneration) {
+    bool UiDispatcher::postAt(Clock::time_point when, Task task) {
         std::unique_lock lock(m_mutex);
-        if (!admit(lock, task, m_delayed.size(), expectedGeneration)) { return false; }
+        if (!admit(lock, task, m_delayed.size(), std::nullopt)) { return false; }
         const bool earliest = m_delayed.empty() || when < m_delayed.begin()->first;
         m_delayed.emplace(when, std::move(task));
         // The app thread asks for the next due time before it blocks.
@@ -102,7 +102,7 @@ namespace gui {
             if (!lock) { return true; }
             if (m_uiThread != std::this_thread::get_id()) { return false; }
             while (!m_delayed.empty() && m_delayed.begin()->first <= started && m_tasks.size() < kMaxPendingTasks) {
-                m_tasks.push_back({std::move(m_delayed.begin()->second), started});
+                m_tasks.push_back({std::move(m_delayed.begin()->second), started, m_delayed.begin()->first});
                 m_delayed.erase(m_delayed.begin());
             }
             m_diagnostics.highWaterMark = (std::max)(m_diagnostics.highWaterMark, m_tasks.size());
@@ -171,7 +171,6 @@ namespace gui {
 
     void UiDispatcher::close() {
         std::deque<Entry> discarded;
-        std::multimap<Clock::time_point, Task> discardedDelayed;
         Task wake;
         {
             std::lock_guard lock(m_mutex);
@@ -179,9 +178,11 @@ namespace gui {
             wake.swap(m_wake);
             m_postingEnabled = false;
             ++m_generation;
-            m_diagnostics.discarded += m_tasks.size() + m_delayed.size();
             discarded.swap(m_tasks);
-            discardedDelayed.swap(m_delayed);
+            for (auto& entry : discarded) {
+                if (entry.due) { m_delayed.emplace(*entry.due, std::move(entry.task)); }
+                else { ++m_diagnostics.discarded; }
+            }
         }
     }
 

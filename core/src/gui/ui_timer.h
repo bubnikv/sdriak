@@ -14,7 +14,8 @@ namespace gui {
     // ImGui or GL. A worker that has a result posts it instead.
     //
     // App thread only. The callback may start, stop or destroy its own timer.
-    // Closing the dispatcher ends the wait: the callback does not run.
+    // A wait outlives close() and ends after the next open(), when Android
+    // restarts the UI around the living modules.
     class UiTimer {
     public:
         using Clock = UiDispatcher::Clock;

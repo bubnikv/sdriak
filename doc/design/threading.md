@@ -46,7 +46,7 @@ widget draws, so a task may change state that widgets read that frame.
 - `core.cpp` calls `open()` on the app thread before `MainWindow::init()` and
   `close()` after the render loop returns. `open()` records the UI thread and
   increments `generation()`; `close()` increments it again, stops accepting
-  posts and discards pending tasks.
+  posts and discards posted tasks. Tasks held back by `postAt()` stay.
 - The dispatcher object lives until process exit, so a worker can still post
   during shutdown; such posts are rejected.
 - In headless server mode the dispatcher is never opened and every post is
@@ -81,10 +81,12 @@ that time queues it behind the tasks already waiting. Held tasks have their own
 limit of 1024 and are not counted as pending.
 
 A module uses [`gui::UiTimer`](../../core/src/gui/ui_timer.h), which owns its
-callback: stopping, restarting or destroying the timer cancels the wait. It
-fires once; work that repeats starts the timer again from its callback, so
-intervals missed during a pause are not caught up. The callback runs before
-the frame, ahead of the frame's input handling, and also without a frame.
+callback: stopping, restarting or destroying the timer cancels the wait.
+A wait outlives `close()`: modules live on when Android restarts the UI in the
+same process, and the callback runs after the next `open()`. A timer fires once;
+work that repeats starts the timer again from its callback, so intervals missed
+during a pause are not caught up. The callback runs before the frame, ahead of
+the frame's input handling, and also without a frame.
 
 Which mechanism for what:
 

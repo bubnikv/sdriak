@@ -70,8 +70,10 @@ namespace gui {
 
         // Any thread. Like post(), but the task joins the queue in the first
         // drain() at or after the given time. It does not count as pending
-        // before that. A task cannot be withdrawn; UiTimer can.
-        [[nodiscard]] bool postAt(Clock::time_point when, Task task, std::optional<uint64_t> expectedGeneration = std::nullopt);
+        // before that. A task cannot be withdrawn; UiTimer can. It outlives
+        // close(): modules live on when Android restarts the UI, so it runs
+        // after the next open().
+        [[nodiscard]] bool postAt(Clock::time_point when, Task task);
 
         // App thread. How long the app loop may block without delaying a
         // postAt() task, at most limit. Zero while producers hold the lock.
@@ -87,8 +89,9 @@ namespace gui {
         // App thread. Returns no sample if producers currently hold the lock.
         std::optional<Diagnostics> diagnostics() const;
 
-        // Called by the app thread before UI teardown. Discards pending work
-        // and stops accepting tasks until opened on the next UI lifetime.
+        // Called by the app thread before UI teardown. Discards posted work,
+        // keeps postAt() tasks and stops accepting tasks until opened on the
+        // next UI lifetime.
         void close();
 
     private:
@@ -97,6 +100,7 @@ namespace gui {
         struct Entry {
             Task task;
             Clock::time_point queuedAt;
+            std::optional<Clock::time_point> due; // from postAt()
         };
 
         // Unlocks, logs and returns false if the task is rejected.

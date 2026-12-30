@@ -95,6 +95,9 @@ namespace {
 
             auto rig = acceptRig(*listener, "7100000");
             expect(showsFrequency(7100000), "the rig's frequency did not arrive without a frame");
+            // Android restarts the UI in the same process; the modules live on.
+            gui::uiDispatcher().close();
+            gui::uiDispatcher().open();
             rig->close();
             rig = acceptRig(*listener, "7200000");
             expect(showsFrequency(7200000), "the client did not take over the rig after reconnecting");
