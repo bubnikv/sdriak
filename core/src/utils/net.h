@@ -192,7 +192,7 @@ namespace net {
          * @param forceLen Read the maximum number of bytes even if it requires multiple receive operations.
          * @param timeout Timeout in milliseconds. Use NO_TIMEOUT or NONBLOCKING here if needed.
          * @param dest Destination address. If multiple packets, this will contain the address of the last one. NULL if not used.
-         * @return Number of bytes read. 0 means timed out or closed. -1 means would block or error.
+         * @return Number of bytes read. 0 means timed out or closed. -1 means error, or would block with NONBLOCKING.
          */
         int recv(uint8_t* data, size_t maxLen, bool forceLen = false, int timeout = NO_TIMEOUT, Address* dest = NULL);
 

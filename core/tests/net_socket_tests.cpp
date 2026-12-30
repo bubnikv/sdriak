@@ -108,6 +108,41 @@ namespace {
         require(socket->isOpen(), "a timeout closed the socket");
     }
 
+    // select() can report data that the read then does not find: on Linux a
+    // datagram with a bad checksum, here one that the other reader took.
+    void goneDataKeepsTheTimeLimit() {
+        auto socket = net::openudp("127.0.0.1", 9, "127.0.0.1", 24699);
+        auto sender = net::openudp("127.0.0.1", 24699, "127.0.0.1", 0);
+        std::atomic<bool> done{false};
+        std::atomic<int> received{0}, errors{0}, running{2};
+        auto read = [&] {
+            uint8_t byte;
+            while (!done) {
+                const int count = socket->recv(&byte, 1, false, 20);
+                if (count > 0) { received++; }
+                if (count < 0) { errors++; }
+            }
+            running--;
+        };
+        std::thread first(read), second(read);
+        const uint8_t byte = 'x';
+        for (int i = 0; i < 300; i++) {
+            sender->send(&byte, 1);
+            std::this_thread::sleep_for(1ms);
+        }
+        done = true;
+        const auto deadline = clock_type::now() + 2s;
+        while (running > 0 && clock_type::now() < deadline) { std::this_thread::sleep_for(2ms); }
+        if (running > 0) {
+            std::printf("FAIL a receive hung past its time limit\n");
+            std::fflush(stdout);
+            std::_Exit(2);
+        }
+        first.join();
+        second.join();
+        require(received > 0 && errors == 0 && socket->isOpen(), "a read that found no data was reported as an error");
+    }
+
     // Commands going out while the link drops, as in the SDRIAK server client.
     void sendDuringClose() {
         int port = 0;
@@ -140,6 +175,7 @@ int main() {
         { "close wakes a UDP receive", closeWakesUdpReceive },
         { "stop wakes accept", stopWakesAccept },
         { "receive timeout is kept", receiveTimeoutIsKept },
+        { "gone data keeps the time limit", goneDataKeepsTheTimeLimit },
         { "send during close", sendDuringClose },
     };
     int failures = 0;

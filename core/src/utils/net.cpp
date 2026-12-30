@@ -152,9 +152,9 @@ namespace net {
     // Wait until a socket can be read or accepts a connection. Returns select()'s
     // result, or -1 once the socket is closed. Shutting a socket down does not
     // wake select() for UDP or on every system, so look again every 100 ms.
-    static int waitReadable(const SharedHandle& sock, SockHandle_t handle, int timeout) {
+    static int waitReadable(const SharedHandle& sock, SockHandle_t handle, int timeout,
+                            std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now()) {
         constexpr int SLICE_MS = 100;
-        const auto started = std::chrono::steady_clock::now();
         while (true) {
             if (!sock.get()) { return -1; }
 
@@ -256,10 +256,11 @@ namespace net {
 
         int read = 0;
         bool blocking = (timeout != NONBLOCKING);
-        do {
+        auto started = std::chrono::steady_clock::now();
+        while (true) {
             // Wait for data or error
             if (blocking) {
-                int err = waitReadable(sock, handle, timeout);
+                int err = waitReadable(sock, handle, timeout, started);
                 if (err <= 0) { return err; }
             }
 
@@ -274,10 +275,16 @@ namespace net {
                 close();
                 return err;
             }
+            if (err < 0) {
+                // select() can report data that is then gone, e.g. a datagram
+                // with a bad checksum on Linux. Wait for the rest of the time.
+                if (blocking) { continue; }
+                return err;
+            }
             read += err;
+            if (!blocking || !forceLen || read >= (int)maxLen) { return read; }
+            started = std::chrono::steady_clock::now();
         }
-        while (blocking && forceLen && read < maxLen);
-        return read;
     }
 
     int Socket::recvline(std::string& str, int maxLen, int timeout, Address* dest) {
@@ -616,7 +623,14 @@ namespace net {
             throw std::runtime_error("Could not bind socket");
             return NULL;
         }
-        
+
+        // recv() waits in select(). A blocking read would hang past its time
+        // limit when the datagram that select() reported is gone.
+        if (!setNonblocking(s)) {
+            closeSocket(s);
+            throw std::runtime_error("Could not configure non-blocking socket");
+        }
+
         // Return socket class
         return std::make_shared<Socket>(s, &raddr);
     }
