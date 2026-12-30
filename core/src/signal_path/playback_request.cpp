@@ -1,32 +1,32 @@
 #include <signal_path/playback_request.h>
 
 #include <core.h>
-#include <gui/gui.h>
+#include <signal_path/playback_session.h>
 
 namespace sources {
     namespace {
-        // Reports to the main window, which the headless server does not have.
-        struct MainWindowReporter final : PlaybackRequest::Reporter {
+        // The headless server plays per client, without the session.
+        struct SessionReporter final : PlaybackRequest::Reporter {
             static bool headless() { return core::args["server"].b(); }
             void deferred() override {
-                if (!headless()) { gui::mainWindow.deferPlaybackStart(); }
+                if (!headless()) { playbackSession().defer(); }
             }
             void confirmed() override {
-                if (!headless()) { gui::mainWindow.confirmPlaybackStarted(); }
+                if (!headless()) { playbackSession().confirm(); }
             }
             void failed(const std::string& reason) override {
-                if (!headless()) { gui::mainWindow.reportPlaybackFailure(reason); }
+                if (!headless()) { playbackSession().fail(reason); }
             }
             void cleared() override {
-                if (!headless()) { gui::mainWindow.clearPlaybackFailure(); }
+                if (!headless()) { playbackSession().clearFailure(); }
             }
         };
 
-        MainWindowReporter mainWindowReporter;
+        SessionReporter sessionReporter;
     }
 
     PlaybackRequest::PlaybackRequest(Clock::duration firstIqTimeout, Reporter* reporter)
-        : m_firstIqTimeout(firstIqTimeout), m_reporter(reporter ? reporter : &mainWindowReporter) {}
+        : m_firstIqTimeout(firstIqTimeout), m_reporter(reporter ? reporter : &sessionReporter) {}
 
     const char* PlaybackRequest::status() const {
         switch (m_stage) {

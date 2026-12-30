@@ -245,6 +245,7 @@ void MainWindow::init() {
     gui::freqSelect.frequencyChanged = false;
     sigpath::sourceManager.tune(frequency);
     gui::waterfall.setCenterFrequency(frequency);
+    sources::setPlayFrequency([] { return gui::waterfall.getCenterFrequency(); });
     bw = 1.0;
     gui::waterfall.vfoFreqChanged = false;
     gui::waterfall.centerFreqMoved = false;
@@ -1101,7 +1102,10 @@ void MainWindow::draw() {
     const float statusWidth = std::clamp(ImGui::GetWindowWidth() - style::dp(32), 1.0f, style::dp(420));
     ImGui::End();
 
-    if (playbackPending || (!playbackFailure.empty() && std::chrono::steady_clock::now() < playbackFailureUntil)) {
+    const auto& playback = sources::playbackSession();
+    const bool showFailure = !playback.failure().empty() &&
+                             std::chrono::steady_clock::now() < playback.failedAt() + std::chrono::seconds(6);
+    if (playback.starting() || showFailure) {
         ImGui::SetNextWindowPos(statusPosition, ImGuiCond_Always, ImVec2(0.5f, 0.0f));
         ImGui::SetNextWindowBgAlpha(0.92f);
         constexpr auto flags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDecoration |
@@ -1109,7 +1113,7 @@ void MainWindow::draw() {
                                ImGuiWindowFlags_NoFocusOnAppearing;
         if (ImGui::Begin("##playback_status", nullptr, flags)) {
             ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + statusWidth);
-            ImGui::TextUnformatted(playbackPending ? "Starting..." : playbackFailure.c_str());
+            ImGui::TextUnformatted(playback.starting() ? "Starting..." : playback.failure().c_str());
             ImGui::PopTextWrapPos();
         }
         ImGui::End();
@@ -1299,23 +1303,9 @@ void MainWindow::setPlayState(bool _playing) {
         runOnUiThread([this, _playing] { setPlayState(_playing); });
         return;
     }
-    if (_playing == playbackRequested()) { return; }
-    if (_playing) {
-        playbackFailure.clear();
-        sigpath::iqFrontEnd.flushInputBuffer();
-        sigpath::sourceManager.start();
-        sigpath::sourceManager.tune(gui::waterfall.getCenterFrequency());
-        if (!playbackPending) {
-            playing = true;
-            onPlayStateChange.emit(true);
-        }
-    }
-    else {
-        playbackPending = false;
-        if (playing.exchange(false)) { onPlayStateChange.emit(false); }
-        sigpath::sourceManager.stop();
-        sigpath::iqFrontEnd.flushInputBuffer();
-    }
+    auto& session = sources::playbackSession();
+    if (_playing) { session.play(); }
+    else { session.stop(); }
 }
 
 void MainWindow::serviceSourcesWithoutFrame() {
@@ -1324,28 +1314,23 @@ void MainWindow::serviceSourcesWithoutFrame() {
 }
 
 bool MainWindow::playbackRequested() const {
-    return playing || playbackPending;
+    return sources::playbackSession().requested();
 }
 
 void MainWindow::deferPlaybackStart() {
-    playbackPending = true;
+    sources::playbackSession().defer();
 }
 
 void MainWindow::confirmPlaybackStarted() {
-    if (!playbackPending) { return; }
-    playbackPending = false;
-    playing = true;
-    onPlayStateChange.emit(true);
+    sources::playbackSession().confirm();
 }
 
 void MainWindow::reportPlaybackFailure(std::string reason) {
-    setPlayState(false);
-    playbackFailure = std::move(reason);
-    playbackFailureUntil = std::chrono::steady_clock::now() + std::chrono::seconds(6);
+    sources::playbackSession().fail(std::move(reason));
 }
 
 void MainWindow::clearPlaybackFailure() {
-    playbackFailure.clear();
+    sources::playbackSession().clearFailure();
 }
 
 void MainWindow::setViewBandwidthSlider(float bandwidth) {
@@ -1353,11 +1338,11 @@ void MainWindow::setViewBandwidthSlider(float bandwidth) {
 }
 
 bool MainWindow::sdrIsRunning() {
-    return playing;
+    return sources::playbackSession().isPlaying();
 }
 
 bool MainWindow::isPlaying() {
-    return playing;
+    return sources::playbackSession().isPlaying();
 }
 
 bool MainWindow::handleBackPress() {

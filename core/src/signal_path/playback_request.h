@@ -9,7 +9,7 @@ namespace sources {
     // The Play request of a source that starts asynchronously, from Play
     // until its first IQ arrives. The source owns it and calls it from its
     // owner thread: the UI thread, or the control thread of the headless
-    // server. Each step is reported to the main window, except headless.
+    // server. Each step is reported to the PlaybackSession, except headless.
     class PlaybackRequest {
     public:
         using Clock = std::chrono::steady_clock;
@@ -17,7 +17,7 @@ namespace sources {
         // WaitingForIq: asked to stream, the first IQ is due by the deadline.
         enum class Stage { Idle, Starting, WaitingForIq, Streaming };
 
-        // Receives the reports. The default reports to the main window.
+        // Receives the reports. The default reports to playbackSession().
         struct Reporter {
             virtual ~Reporter() = default;
             virtual void deferred() = 0;
@@ -38,7 +38,7 @@ namespace sources {
         // Status text for a requested play, or nullptr when idle.
         const char* status() const;
 
-        // Play. The main window shows it as starting until it is confirmed
+        // Play. The PlaybackSession is starting until this is confirmed
         // or fails. False when a play is already requested.
         bool request();
         // The receiver was asked to stream. Starts the first-IQ deadline.
@@ -51,7 +51,7 @@ namespace sources {
         // requested, so a failure path can report it after its cleanup.
         bool stop();
 
-        // Shows the failure of a requested play. The main window stops
+        // Shows the failure of a requested play. The PlaybackSession stops
         // playback, which calls the source's stop handler, so call this
         // after the source has released its session.
         void reportFailure(const std::string& reason) const;

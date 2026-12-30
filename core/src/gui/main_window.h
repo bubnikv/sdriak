@@ -2,6 +2,7 @@
 #include <imgui/imgui.h>
 #include <dsp/types.h>
 #include <dsp/stream.h>
+#include <signal_path/playback_session.h>
 #include <signal_path/vfo_manager.h>
 #include <string>
 #include <utils/event.h>
@@ -43,9 +44,10 @@ public:
     // TODO: Replace with it's own class
     void setVFO(double freq);
 
+    // The play state belongs to sources::playbackSession(); these forward to
+    // it. Any thread: a call from another thread is posted to the UI thread.
     void setPlayState(bool _playing);
-    // Called on the UI thread by sources that start asynchronously. Defer
-    // during startHandler, then confirm or fail the still-current request.
+    // UI thread. New code reports to the session directly.
     void deferPlaybackStart();
     void confirmPlaybackStarted();
     void reportPlaybackFailure(std::string reason);
@@ -69,9 +71,9 @@ public:
     };
 
     bool lockWaterfallControls = false;
-    bool playButtonLocked = false;
+    bool& playButtonLocked = sources::playbackSession().playLocked;
 
-    Event<bool> onPlayStateChange;
+    Event<bool>& onPlayStateChange = sources::playbackSession().onPlayingChanged;
     Event<FrameDrawArgs> onFrameDraw;
 
 private:
@@ -109,7 +111,6 @@ private:
     WaterfallAutoRange autoRange;
     float bw = 8000000;
     float wheelAccum = 0.0f;
-    std::atomic<bool> playing{false};
     bool showCredits = false;
     std::string audioStreamName = "";
     std::string sourceName = "";
@@ -136,7 +137,4 @@ private:
     bool autostart = false;
 
     EventHandler<VFOManager::VFO*> vfoCreatedHandler;
-    bool playbackPending = false;
-    std::string playbackFailure;
-    std::chrono::steady_clock::time_point playbackFailureUntil;
 };

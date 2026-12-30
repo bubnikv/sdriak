@@ -2,7 +2,6 @@
 #include <imgui.h>
 #include <utils/flog.h>
 #include <module.h>
-#include <gui/gui.h>
 #include <signal_path/signal_path.h>
 #include <core.h>
 #include <gui/smgui.h>
@@ -11,6 +10,7 @@
 #include <gui/remote/recent.h>
 #include <gui/remote/tcp_probe.h>
 #include <signal_path/playback_request.h>
+#include <signal_path/playback_session.h>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -259,13 +259,13 @@ private:
         std::snprintf(ip, sizeof ip, "%s", entry.target.host.c_str());
         port = entry.target.port;
         saveEndpoint();
-        gui::mainWindow.setPlayState(true);
+        sources::playbackSession().play();
     }
 
     static void menuSelected(void* ctx) {
         RTLTCPSourceModule* _this = (RTLTCPSourceModule*)ctx;
         core::setInputSampleRate(_this->sampleRate);
-        if (!core::args["server"].b()) { gui::mainWindow.playButtonLocked = false; }
+        sources::playbackSession().playLocked = false;
         flog::info("RTLTCPSourceModule '{0}': Menu Select!", _this->name);
     }
 
@@ -407,7 +407,7 @@ private:
                 ImGui::PopStyleColor();
                 if (_this->retryRawIq && ImGui::Button(CONCAT("Retry as Raw IQ##_rtltcp_", _this->name))) {
                     _this->setRawIq(true);
-                    gui::mainWindow.setPlayState(true);
+                    sources::playbackSession().play();
                 }
             }
         }

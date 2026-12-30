@@ -13,6 +13,12 @@ threads and their hand-offs are in [dsp-pipeline.md](dsp-pipeline.md).
   module's menu state. Other threads change it only by posting to the UI
   dispatcher (§2), or through an API that hands itself over
   (`MainWindow::setPlayState()`).
+- **The play state** belongs to
+  [`sources::playbackSession()`](../../core/src/signal_path/playback_session.h),
+  on the UI thread. The main window shows it and sends play and stop; a source
+  that starts asynchronously reports to it through `sources::PlaybackRequest`.
+  Other threads may read `isPlaying()` only. The headless server does not use
+  the session.
 - **Network and worker threads** never call into the GUI, never take the
   waterfall's `buf_mtx`, and never wait for the UI. Results reach the UI as a
   post, a `LatestValue<T>` snapshot the UI takes, or session state the

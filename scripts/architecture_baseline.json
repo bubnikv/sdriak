@@ -5,8 +5,6 @@
         "core/backends/glfw/backend.cpp": 1,
         "core/src/backend_common.cpp": 2,
         "core/src/core.cpp": 5,
-        "core/src/signal_path/playback_request.cpp": 4,
-        "core/src/signal_path/source.cpp": 3,
         "decoder_modules/dab_decoder": 3,
         "decoder_modules/radiosonde_decoder": 2,
         "decoder_modules/weather_sat_decoder": 1,
@@ -29,7 +27,6 @@
         "source_modules/qmx_source": 3,
         "source_modules/qmxserver_source": 4,
         "source_modules/rfspace_source": 2,
-        "source_modules/rtl_tcp_source": 3,
         "source_modules/sdriak_server_source": 14,
         "source_modules/sdrplay_source": 1,
         "source_modules/spectran_http_source": 2,
@@ -100,9 +97,13 @@
     "private-reference": {
         "AGENTS.md": 1
     },
+    "signal-path-gui-access": {
+        "core/src/signal_path/iq_frontend.cpp": 1,
+        "core/src/signal_path/source.cpp": 10,
+        "core/src/signal_path/vfo_manager.cpp": 4
+    },
     "signal-path-gui-include": {
         "core/src/signal_path/iq_frontend.cpp": 1,
-        "core/src/signal_path/playback_request.cpp": 1,
         "core/src/signal_path/sink.cpp": 3,
         "core/src/signal_path/source.cpp": 2,
         "core/src/signal_path/vfo_manager.cpp": 1,

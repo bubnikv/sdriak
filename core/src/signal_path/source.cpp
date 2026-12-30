@@ -1,6 +1,7 @@
 #include <server.h>
 #include <signal_path/source.h>
 #include <utils/flog.h>
+#include <signal_path/playback_session.h>
 #include <signal_path/signal_path.h>
 #include <core.h>
 #include <gui/gui.h>
@@ -66,8 +67,8 @@ void SourceManager::selectSource(std::string name) {
     }
     if (selectedHandler == sources[name]) { return; }
     if (!core::args["server"].b()) {
-        if (gui::mainWindow.playbackRequested()) { gui::mainWindow.setPlayState(false); }
-        gui::mainWindow.clearPlaybackFailure();
+        sources::playbackSession().stop();
+        sources::playbackSession().clearFailure();
     }
     if (selectedHandler != NULL) {
         sources[selectedName]->deselectHandler(sources[selectedName]->ctx);

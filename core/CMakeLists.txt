@@ -140,6 +140,10 @@ if (OPT_BUILD_TESTS AND NOT ANDROID)
     target_link_libraries(playback_request_tests PRIVATE sdrpp_core)
     add_test(NAME playback_request_tests COMMAND playback_request_tests)
 
+    add_executable(playback_session_tests tests/playback_session_tests.cpp)
+    target_link_libraries(playback_session_tests PRIVATE sdrpp_core)
+    add_test(NAME playback_session_tests COMMAND playback_session_tests)
+
     add_executable(latest_value_tests tests/latest_value_tests.cpp)
     target_include_directories(latest_value_tests PRIVATE src)
     target_link_libraries(latest_value_tests PRIVATE Threads::Threads)

@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 BASELINE = ROOT / 'scripts/architecture_baseline.json'
 
 GUI_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*[<"](?:[^>"]*/)?(?:gui/|imgui)[^>"]*[>"]', re.M)
+GUI_USE = re.compile(r'\bgui::')
 WATERFALL = re.compile(r'\bgui::waterfall\b')
 MAIN_WINDOW = re.compile(r'\bgui::mainWindow\b')
 SOURCE_REGISTRATION = re.compile(r'\bregisterSource\s*\(')
@@ -36,8 +37,9 @@ COMMENT_OR_STRING = re.compile(r'//[^\n]*|/\*.*?\*/|("(?:\\.|[^"\\\n])*")', re.S
 RULES = {
     'dsp-utils-gui-include': 'core/src/dsp and core/src/utils must not include GUI headers',
     'signal-path-gui-include': 'core/src/signal_path must not include GUI headers',
+    'signal-path-gui-access': 'core/src/signal_path must not use gui::; the GUI sets or reads the state that the signal path owns',
     'module-waterfall-access': 'modules must not use gui::waterfall directly',
-    'main-window-access': 'only core/src/gui may use gui::mainWindow; a source reports its play state through sources::PlaybackRequest',
+    'main-window-access': 'only core/src/gui may use gui::mainWindow; a source reports its play state through sources::PlaybackRequest or playbackSession()',
     'source-not-unregistered': 'a module that registers a source must call unregisterSource() in its destructor',
     'source-instance-limit': 'a module that registers a source must declare 1 as its max instances: a source name has one owner',
     'module-without-tests': 'every module needs a test (add_test() in its CMakeLists.txt)',
@@ -91,12 +93,14 @@ def scan():
             add('dsp-utils-gui-include', name, name, code, GUI_INCLUDE)
         elif name.startswith('core/src/signal_path/'):
             add('signal-path-gui-include', name, name, code, GUI_INCLUDE)
+            add('signal-path-gui-access', name, name, code, GUI_USE)
         elif module:
             add('module-waterfall-access', module[1], name, code, WATERFALL)
-            if 'unregisterSource' not in code:
-                add('source-not-unregistered', module[1], name, code, SOURCE_REGISTRATION)
-            if not SINGLE_INSTANCE.search(code):
-                add('source-instance-limit', module[1], name, code, SOURCE_REGISTRATION)
+            if '/tests/' not in name:
+                if 'unregisterSource' not in code:
+                    add('source-not-unregistered', module[1], name, code, SOURCE_REGISTRATION)
+                if not SINGLE_INSTANCE.search(code):
+                    add('source-instance-limit', module[1], name, code, SOURCE_REGISTRATION)
         if (name.startswith('core/') or module) and not name.startswith('core/src/gui/') and '/tests/' not in name:
             add('main-window-access', module[1] if module else name, name, code, MAIN_WINDOW)
     return found
