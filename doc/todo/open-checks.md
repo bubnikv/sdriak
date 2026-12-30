@@ -118,8 +118,8 @@ One receiver at a time, with pauses.
   frequencies, follow panning and zooming, keep clear of the band plan at the top
   and are cut off at the edges of the FFT. A click tunes the selected VFO once and
   marks the spot; the tooltip shows it. Dragging the spectrum or a VFO across a
-  spot goes on, also when it is released on the spot: the next click or tap beside it
-  tunes. On Android, a tap on a spot tunes.
+  spot goes on, also when it is released on the spot or over the menu: the next click
+  or tap beside it tunes. On Android, a tap on a spot tunes.
 - [ ] **DAB start and reconfiguration** (`c90e8e9e`, `da82c60a`). Enable DAB and
   play an ensemble; replay the Bayern recording across its reconfiguration.
 - [ ] **Audio NR2** (`54d988f0`). Switch it on during long playback: the delay

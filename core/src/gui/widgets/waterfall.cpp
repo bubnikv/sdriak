@@ -412,15 +412,8 @@ namespace ImGui {
         // may tune immediately. A different VFO is handled as selection below.
         bool allowVfoClickMove = hoveredVFOName.empty() || selectedVFO == hoveredVFOName;
 
-        // Deselect everything if the mouse is released
+        // draw() has already ended the drags of a released mouse.
         if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-            if (fftResizeSelect) {
-                FFTAreaHeight = newFFTAreaHeight;
-                onResize();
-#ifdef __ANDROID__
-                backend::hapticTick();
-#endif
-            }
 #ifdef __ANDROID__
             if (fftResizePending) {
                 // The touch was held back waiting for its drag direction and
@@ -441,11 +434,6 @@ namespace ImGui {
                 }
             }
 #endif
-
-            fftResizeSelect = false;
-            freqScaleSelect = false;
-            vfoBorderSelect = false;
-            lastDrag = 0;
         }
 
         bool targetFound = false;
@@ -1156,6 +1144,21 @@ namespace ImGui {
         // pointer leaves the waterfall still terminates the gesture.
         if (vfoSelect && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
             vfoSelect = false;
+        }
+        // Drags too: after a release elsewhere, a finger can press the spectrum
+        // again without a frame that hovers it first.
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            if (fftResizeSelect) {
+                FFTAreaHeight = newFFTAreaHeight;
+                onResize();
+#ifdef __ANDROID__
+                backend::hapticTick();
+#endif
+            }
+            fftResizeSelect = false;
+            freqScaleSelect = false;
+            vfoBorderSelect = false;
+            lastDrag = 0;
         }
 
         // What the input can change of the labels' geometry.

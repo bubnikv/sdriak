@@ -295,6 +295,24 @@ namespace {
         expect(tuning.centerFrequency() + waterfall->getViewOffset() == released, "a click went on with a finished drag");
         expect(vfo.offset() != tuned && clicks == 1, "a click after a drag did not tune");
 
+        // Release outside of the waterfall, then press the spectrum at once.
+        layer.setLabels({});
+        frame(scale, false);
+        frame(scale, true);
+        frame(ImVec2(scale.x + 40, scale.y), true);
+        frame(ImVec2(scale.x + 40, scale.y), true);
+        frame(ImVec2(1500, 900), true);
+        frame(ImVec2(1500, 900), false);
+        const double view = tuning.centerFrequency() + waterfall->getViewOffset();
+        const double offset = vfo.offset();
+        const ImVec2 elsewhere(beside.x - 200, beside.y);
+        frame(elsewhere, true);
+        frame(elsewhere, true);
+        frame(elsewhere, false);
+        expect(tuning.centerFrequency() + waterfall->getViewOffset() == view, "a press went on with a drag released elsewhere");
+        expect(vfo.offset() != offset, "a press after a release elsewhere did not tune");
+        layer.setLabels({ { 1, 5600, "label", 0xFFFFFFFF } });
+
         bandplan::BandPlan_t plan;
         waterfall->bandplan = &plan;
         waterfall->setBandPlanPos(ImGui::WaterFall::BANDPLAN_POS_TOP);
