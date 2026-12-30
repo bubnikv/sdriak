@@ -263,13 +263,12 @@ namespace dsp {
                     const float scale = 1.0f / nFFT;
                     const float* __restrict even = (const float*)fft.even();
                     const float* __restrict odd = (const float*)fft.odd();
-                    const float* __restrict oldF = (const float*)params->x_old.data();
+                    float* __restrict tail = (float*)params->x_old.data();
                     float* __restrict outF = (float*)(xfinal.data() + k);
                     NR_VECTORIZE
-                    for (int z = 0; z < 2 * len1; z++) { outF[z] = oldF[z] + (even[z] + odd[z]) * scale; }
-                    float* __restrict nextF = (float*)params->x_old.data();
+                    for (int z = 0; z < 2 * len1; z++) { outF[z] = tail[z] + (even[z] + odd[z]) * scale; }
                     NR_VECTORIZE
-                    for (int z = 0; z < 2 * len1; z++) { nextF[z] = (even[2 * len1 + z] + odd[2 * len1 + z]) * scale; }
+                    for (int z = 0; z < 2 * len1; z++) { tail[z] = (even[2 * len1 + z] + odd[2 * len1 + z]) * scale; }
                 }
                 return xfinal;
             }

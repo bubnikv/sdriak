@@ -1,6 +1,7 @@
 #include "test_support.h"
 
 #include "Datablock_Read.h"
+#include "af_nr.h"
 #include "logmmse.h"
 
 #include <algorithm>
@@ -240,6 +241,31 @@ void testBasebandSurvivesNaN() {
 
 } // namespace
 
+// The whole Audio NR2 block of the radio, which scales float audio to integers.
+void testAudioSurvivesInvalidSamples() {
+    dsp::AFNR_OMLSA_MCRA nr;
+    nr.allowed = true;
+    constexpr int kBlock = 4096;
+    std::vector<dsp::stereo_t> in(kBlock), out(4 * kBlock);
+    const float invalid[] = { INFINITY, -INFINITY, NAN, std::numeric_limits<float>::max() };
+    for (int block = 0; block < 40; block++) {
+        for (int i = 0; i < kBlock; i++) {
+            const float value = 0.3f * std::sin(0.05f * (block * kBlock + i));
+            in[i] = { value, value };
+        }
+        if (block >= 10 && block < 14) { in[1000].l = invalid[block - 10]; }
+        int wrote = 0;
+        nr.process(in.data(), kBlock, out.data(), wrote, (int)out.size());
+        float peak = 0.0f;
+        for (int i = 0; i < wrote; i++) {
+            expect(std::isfinite(out[i].l) && std::isfinite(out[i].r), "Audio NR2 spread an invalid sample");
+            peak = std::max(peak, std::fabs(out[i].l));
+        }
+        if (block >= 30) { expect(peak < 1.0f, "Audio NR2 did not recover from an invalid sample"); }
+    }
+    expect(!nr.failed, "Audio NR2 gave up");
+}
+
 int main() {
     return test_support::run("noise_reduction_tests", [] {
         testOmlsaReducesNoise();
@@ -249,5 +275,6 @@ int main() {
         testBasebandSurvivesSilence();
         testCalibrationSkipsInvalidFrames();
         testBasebandSurvivesNaN();
+        testAudioSurvivesInvalidSamples();
     });
 }

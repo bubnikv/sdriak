@@ -22,7 +22,7 @@ endif ()
 
 if (OPT_BUILD_TESTS AND NOT ANDROID)
     file(GLOB OMLSA_SRC "src/omlsa_mcra/*.cpp")
-    add_executable(noise_reduction_tests tests/noise_reduction_tests.cpp src/arrays.cpp ${OMLSA_SRC})
+    add_executable(noise_reduction_tests tests/noise_reduction_tests.cpp src/arrays.cpp src/omlsa_mcra.cpp ${OMLSA_SRC})
     target_compile_definitions(noise_reduction_tests PRIVATE _USE_MATH_DEFINES)
     target_include_directories(noise_reduction_tests PRIVATE "src/" "src/omlsa_mcra" "${CMAKE_SOURCE_DIR}/core/tests")
     target_link_libraries(noise_reduction_tests PRIVATE sdrpp_core)

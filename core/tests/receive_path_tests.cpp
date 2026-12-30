@@ -126,6 +126,8 @@ namespace {
         double worstStep = 0.0, lowest = 1e9, highest = 0.0;
         for (size_t i = kSettle; i < samples.size(); i++) {
             const std::complex<double> now(samples[i].re, samples[i].im), before(samples[i - 1].re, samples[i - 1].im);
+            // std::min and std::max below would skip a NaN.
+            require(std::isfinite(now.real()) && std::isfinite(now.imag()), what + ": invalid sample " + std::to_string(i));
             worstStep = std::max(worstStep, std::fabs(std::arg(now * std::conj(before) * std::polar(1.0, -step))));
             lowest = std::min(lowest, std::abs(now));
             highest = std::max(highest, std::abs(now));

@@ -84,18 +84,15 @@ namespace dsp {
                 if (scaled < 32757) {
                     scaled += 10;
                 }
+                // The scale comes first: every sample must fit a short. Invalid
+                // ones become silence.
                 for (int q = 0; q < blockSize; q++) {
-                    if (fabs(block[q].l) > max) {
-                        max = fabs(block[q].l);
-                    }
-                    processIn[q] = block[q].l * scaled;
+                    const float level = std::fabs(block[q].l);
+                    if (std::isfinite(level) && level > max) { max = level; }
                 }
-                if (max > 32767/scaled) {
-                    float newScaled = 32767 / max;
-                    for (int q = 0; q < blockSize; q++) {
-                        processIn[q] = block[q].l * newScaled;
-                    }
-                    scaled = newScaled;
+                if (max > 32767/scaled) { scaled = 32767 / max; }
+                for (int q = 0; q < blockSize; q++) {
+                    processIn[q] = std::isfinite(block[q].l) ? block[q].l * scaled : 0;
                 }
                 int blockWrote = 0;
                 if (!omlsa_mcra.process(processIn.data(), blockSize, processOut.data(), blockWrote)) {
