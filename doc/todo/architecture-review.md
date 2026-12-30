@@ -1,7 +1,8 @@
 # Architecture review: shortcomings, and what to take from other programs
 
 - **Date** 2026-12-27
-- **Status** current: proposed, nothing implemented
+- **Status** current: proposed. Of stage 3, the tuning model and a test of the
+  receive path exist (§3.6, §3.10); nothing else is implemented
 - **Scope** The way from the driver to the loudspeaker, waterfall, file and
   network client, and everything that controls it. Panels, themes and band data
   are left out.
@@ -21,7 +22,7 @@ The two ends of the program are sound. Radios, decoders and audio outputs are
 plugins, and every decoder gets its samples at the rate it asked for, whatever
 the radio delivers. The middle is the problem: samples travel without saying
 what they are, everything between the driver and the sound card runs in one
-serial chain, and the truth about what is being received lives in the waterfall
+serial chain, and the spectrum and the signal level exist only in the waterfall
 widget.
 
 | # | Shortcoming | What the user notices | Section | Priority |
@@ -31,7 +32,7 @@ widget.
 | 3 | One slow consumer holds up all others | A slow disk or a busy window causes audio gaps | §3.3 | High |
 | 4 | Delay grows after a stall and stays; two clocks are never matched | Audio lags behind the waterfall more and more; a dropout about every 13 minutes in the worst case (calculated) | §3.4 | High |
 | 5 | A change stops and restarts threads | Gaps when switching mode; code that is hard to change safely | §3.5 | Medium |
-| 6 | The receive path depends on the GUI | No receiver without a window; signal level and scanner depend on the waterfall | §3.6 | Medium, but it blocks 7 and 10 |
+| 6 | Spectrum and signal level belong to the GUI | Signal level and scanner depend on the waterfall | §3.6 | Medium, but it blocks 7 and 10 |
 | 7 | The server sends the whole input to one client | Remote use needs a fast link and is limited to one person | §3.7 | A product decision |
 | 8 | Every source and sink repeats the same plumbing | A lost device leaves the program "playing" in silence; fixes reach one source at a time | §3.8 | Medium |
 | 9 | Modules talk through untyped calls, and are not taken down at exit | Crashes when versions or lifetimes do not match | §3.9 | Low to medium |
@@ -39,9 +40,9 @@ widget.
 
 **The proposal in four sentences.** Give every packet a small header and every
 consumer its own bounded queue. Run each receiver on one thread, as a list of
-plain calls that can be exchanged between two packets. Move the tuning, the
-spectrum and the signal level out of the waterfall into the core, so that a
-receiver can exist without a window. Then the server can offer receivers to its
+plain calls that can be exchanged between two packets. Move the spectrum and
+the signal level out of the waterfall into the core, so that a receiver is
+complete without a window. Then the server can offer receivers to its
 clients, not only raw samples.
 
 **If only a little gets done**, do stages 1 and 2 of §5. They remove
@@ -181,29 +182,31 @@ change.
 
 *Here.* Redesign §2.4 for the chain, plus §4.3 below for the settings.
 
-### 3.6 The receive path depends on the GUI
+### 3.6 Spectrum and signal level belong to the GUI
 
-- `VFOManager::VFO` creates an `ImGui::WaterfallVFO` and reads the tuned offset
-  back from it. The widget is the source of truth.
-- `core/src/signal_path` includes GUI headers in six of its files and refers to
-  `gui::` 22 times. Outside the GUI folder, 24 files use `gui::waterfall`; the
-  frequency manager alone does so 20 times.
+Tuning does not: `sigpath::tuningModel` holds the centre, the span and the VFOs,
+the waterfall draws them, and `core/src/signal_path` includes no GUI header.
+`scripts/check_architecture.py` keeps it that way. What remains:
+
+- Seven files outside the GUI folder use `gui::waterfall`, among them the
+  scanner, the frequency manager and `core.cpp`.
+- A VFO's offset is relative to the centre, and the waterfall moves VFOs when
+  the span shrinks, without restoring them when it grows again.
 - Signal level and SNR are calculated inside the waterfall widget, for the
   selected VFO and the one under the mouse.
 - The scanner takes its spectrum from the waterfall and decides with a clock
   when the tuner has settled. A spectrum that states its centre frequency and
   sample position would answer that exactly.
-- The radio's demodulators include GUI headers.
+- The WFM demodulator includes a GUI header and draws RDS text on the waterfall.
 
-So a receiver without a window is not possible, and neither is a test of one.
+So a receiver runs without a window, but has no spectrum, level or scanner.
 [state-ownership-bypass.md](../bugs/state-ownership-bypass.md) describes the
 faults that follow from several copies of the same setting.
 
 *Others.* All the web receivers and ka9q-radio run receivers without any
 display. sdroxide keeps its engine in a library of its own.
 
-*Here.* §4.1 and §4.2 below. This is step P2.4 ("Tuning") of the UI plan, with
-the spectrum and the level added.
+*Here.* §4.2 below, and the absolute frequency of §4.1.
 
 ### 3.7 The server sends the whole input to one client
 
@@ -274,9 +277,10 @@ order given in the bug report.
 ### 3.10 No test and no view of the whole path
 
 The tests in `core/tests` cover single classes well: restart of blocks, stream
-capacity, the resampler, the IQ window. None runs samples from a source to an
-audio output, because the VFO manager needs the waterfall. The faults of §3.1 to
-§3.4 lie between the classes.
+capacity, the resampler, the IQ window. `receive_path_tests` runs IQ through the
+front end into two receivers made by the VFO manager. None goes on to an audio
+output, and none has a backlog, a loss or a late marker. The faults of §3.1 to
+§3.4 lie there.
 
 While running, there is no page that shows threads, queues, rates or losses. The
 debug menu shows the UI queue, and only in builds with `SDRPP_ENABLE_DEBUG_MENU`.
@@ -308,7 +312,7 @@ OpenWebRX+ prints its tree of stages. FFmpeg logs why a graph was rebuilt.
 | State | Kept today in | Proposed owner | Others see |
 |---|---|---|---|
 | Rate and centre of the samples | Front end, source menu, waterfall | The packet | The header |
-| Wanted frequency and bandwidth of a VFO | `ImGui::WaterfallVFO` | Tuning model in the core | Snapshot; the waterfall draws it and sends commands |
+| Wanted frequency and bandwidth of a VFO | Tuning model in the core, as an offset | The same, absolute | Snapshot; the waterfall draws it and sends commands |
 | Radio settings | 26 fields in `RadioModule`, copied to the filters by setters | One settings value per receiver | Snapshot |
 | Spectrum, level, SNR | Waterfall widget | Spectrum service in the core | Frames with a header |
 | Play, starting, failed | Main window, and `running` in every source | Source session in the core | Snapshot |
@@ -421,8 +425,8 @@ purpose:
 
 **One test program for the whole path.** A synthetic source sends a carrier with
 known gaps, retunes and rate changes through front end, receiver and a
-collecting sink. It checks frequency, timing and count of the output. It needs
-§4.1, because the VFO manager must run without a waterfall.
+collecting sink. It checks frequency, timing and count of the output.
+`receive_path_tests` is its beginning.
 
 **A comparison test** for the move to one thread: the same input through old and
 new chain must give the same samples.
@@ -436,7 +440,7 @@ it is an estimate from the number of files touched, not of time.
 |---|---|---|---|---|
 | 1. See it | Counters in ring, sources and sinks; "Signal path" page; small defects of redesign §4 | Half of 2 and 10 | – | Small |
 | 2. Carry it | Packet header, queue per consumer, VFO follows the header (redesign steps 0–2) | 1, 3, most of 2 | – | Medium |
-| 3. Free it from the GUI | Tuning model, spectrum service, demodulators without GUI headers, test of the whole path | 6, 10 | Better after 2 | Large |
+| 3. Free it from the GUI | Spectrum service, absolute VFO frequencies, WFM without GUI headers, test up to the audio output (tuning model: done) | 6, 10 | Better after 2 | Large |
 | 4. One thread per receiver | Settings as one value, stages built beside and swapped (redesign step 3), backlog cut | 5, most of 4 | 2 | Large |
 | 5. Common base for sources and sinks | §4.5; recorder and sources moved one by one (redesign steps 4–6); teardown | 8, rest of 2, half of 9 | 2 | Medium, spread out |
 | 6. Match the clocks | §4.4 | 4 | 4, 5 (sinks) | Small to medium |
@@ -473,11 +477,7 @@ becomes more urgent than stage 4.
    stage 3 pays off. Recommendation: decide after stage 3; only the header in the
    network packet should be settled earlier, with stage 2.
 2. **Order of stages 3 and 4.** Recommended: 3 first.
-3. **Plugin interface.** Moving the tuning out of the waterfall changes
-   `VFOManager`. Keep the present functions as thin wrappers for source
-   compatibility, and raise `ModuleManager::ABI`. Recommended: yes, once, in
-   stage 3.
-4. The three decisions in redesign §7: queue length, played or discarded samples
+3. The three decisions in redesign §7: queue length, played or discarded samples
    after a retune, and the scope of the first receiver thread.
 
 ## 8. How sure this is
