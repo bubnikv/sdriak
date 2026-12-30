@@ -1,5 +1,7 @@
 #include "hermes.h"
 #include <utils/flog.h>
+#include <algorithm>
+#include <chrono>
 
 namespace hermes {
     const int SAMPLERATE_LIST[] = {
@@ -166,19 +168,22 @@ namespace hermes {
         uint8_t rbuf[2048];
         MetisUSBPacket* pkt = (MetisUSBPacket*)rbuf;
         int sampleCount = 0;
-        // Counts waits rather than time: the worker blocked in the stream or
-        // a suspended computer is not a silent device.
-        int silentPolls = 0;
+        // Time spent waiting for packets since the last valid frame. The worker
+        // blocked in the stream or a suspended computer is not a silent device.
+        using Clock = std::chrono::steady_clock;
+        constexpr Clock::duration maxWait = std::chrono::milliseconds(HERMES_RX_POLL_MS);
+        Clock::duration silence{};
 
         while (true) {
+            const auto waitStart = Clock::now();
             int len = sock->recv(rbuf, 2048, false, HERMES_RX_POLL_MS);
+            silence += std::min(Clock::now() - waitStart, maxWait);
             if (len < 0 || !sock->isOpen()) {
                 // Also the way out after close(), when nobody reads the reason.
                 m_error = "The connection to the Hermes device failed";
                 break;
             }
-            if (len == 0) {
-                if (++silentPolls < HERMES_RX_SILENT_POLLS) { continue; }
+            if (silence >= std::chrono::milliseconds(HERMES_RX_SILENT_MS)) {
                 m_error = m_receivedIq ? "The Hermes device stopped sending IQ" : "The Hermes device did not answer";
                 break;
             }
@@ -193,8 +198,6 @@ namespace hermes {
                 continue;
             }
 
-            silentPolls = 0;
-
             // Parse frames
             for (int frn = 0; frn < 2; frn++) {
                 uint8_t* frame = pkt->frame[frn];
@@ -204,6 +207,7 @@ namespace hermes {
                 if (hdr->sync[0] != 0x7F || hdr->sync[1] != 0x7F || hdr->sync[2] != 0x7F) {
                     continue;
                 }
+                silence = {};
 
                 // Check if this is a response
                 if (hdr->c0 & (1 << 7)) {

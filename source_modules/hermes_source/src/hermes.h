@@ -15,7 +15,7 @@
 #define HERMES_I2C_DELAY            50
 #define HERMES_SAMPLES_PER_FRAME    63
 #define HERMES_RX_POLL_MS           100
-#define HERMES_RX_SILENT_POLLS      50 // 5 s without a packet: device lost
+#define HERMES_RX_SILENT_MS         5000 // without a valid frame: device lost
 
 namespace hermes {
     enum MetisPacketType {

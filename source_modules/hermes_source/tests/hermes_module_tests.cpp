@@ -46,6 +46,7 @@ namespace {
 
         int port = 0;
         std::atomic<bool> muted{false};
+        std::atomic<bool> garbled{false}; // sends frames without their sync bytes
         std::atomic<bool> started{false}; // as commanded
 
     private:
@@ -53,7 +54,6 @@ namespace {
             hermes::MetisUSBPacket iq{};
             iq.hdr.signature = htons(HERMES_METIS_SIGNATURE);
             iq.hdr.type = hermes::METIS_PKT_USB;
-            for (auto& frame : iq.frame) { memset(frame, HERMES_HPSDR_USB_SYNC, 3); }
             net::Address client;
             while (!m_quit) {
                 uint8_t data[2048];
@@ -63,6 +63,7 @@ namespace {
                     started = (data[3] & hermes::METIS_CTRL_IQ) != 0;
                     client = from;
                 }
+                for (auto& frame : iq.frame) { memset(frame, garbled ? 0 : HERMES_HPSDR_USB_SYNC, 3); }
                 if (started && !muted) { m_socket->send((uint8_t*)&iq, sizeof(iq), &client); }
             }
         }
@@ -118,6 +119,14 @@ namespace {
         device.muted = true;
         expect(!staysPlaying(8s), "still playing 8 s after the device fell silent");
         expect(waitFor(device.started, false), "the device was not told to stop");
+    }
+
+    void checkDeviceSendsGarbage(FakeDevice& device) {
+        gui::mainWindow.setPlayState(true);
+        expect(staysPlaying(500ms) && gui::mainWindow.isPlaying(), "a streaming device did not play");
+        device.garbled = true;
+        expect(!staysPlaying(8s), "still playing 8 s after the last valid IQ");
+        device.garbled = false;
     }
 
     void checkDeviceNeverAnswers(FakeDevice& device) {
@@ -184,6 +193,7 @@ int main(int argc, char** argv) {
     sigpath::sourceManager.selectSource("Hermes");
     if (selected("play")) { failures += report("play and stop", [&] { checkPlayAndStop(device); }); }
     if (selected("lost")) { failures += report("device falls silent", [&] { checkDeviceFallsSilent(device); }); }
+    if (selected("garbage")) { failures += report("device sends garbage", [&] { checkDeviceSendsGarbage(device); }); }
     if (selected("mute")) { failures += report("device never answers", [&] { checkDeviceNeverAnswers(device); }); }
     _DELETE_INSTANCE_(module);
     _END_();
