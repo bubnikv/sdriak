@@ -22,7 +22,7 @@
 #include <gui/gui.h>
 #include <gui/style.h>
 #include <signal_path/signal_path.h>
-#include <gui/main_window.h>
+#include <signal_path/playback_session.h>
 #include <gui/ui_dispatcher.h>
 #include <core.h>
 #include <gui/widgets/file_select.h>
@@ -101,7 +101,7 @@ private:
         tuner::tune(tuner::TUNER_MODE_IQ_ONLY, "", _this->centerFreq);
         sigpath::iqFrontEnd.setBuffering(false);
         gui::waterfall.centerFrequencyLocked = true;
-        gui::mainWindow.playButtonLocked = !_this->recording.reader;
+        sources::playbackSession().playLocked = !_this->recording.reader;
         flog::info("FileSourceModule '{0}': Menu Select!", _this->name);
     }
 
@@ -111,7 +111,7 @@ private:
         _this->playRequested = false;
         sigpath::iqFrontEnd.setBuffering(true);
         gui::waterfall.centerFrequencyLocked = false;
-        gui::mainWindow.playButtonLocked = false;
+        sources::playbackSession().playLocked = false;
         flog::info("FileSourceModule '{0}': Menu Deselect!", _this->name);
     }
 
@@ -120,7 +120,7 @@ private:
         // Autostart and rigctl can request Play before validation finishes.
         _this->refreshSelection();
         _this->playRequested = true;
-        gui::mainWindow.deferPlaybackStart();
+        sources::playbackSession().defer();
     }
 
     void startPlayback() {
@@ -179,17 +179,17 @@ private:
             }
         }
 
-        gui::mainWindow.playButtonLocked = !source.recording.reader;
+        sources::playbackSession().playLocked = !source.recording.reader;
         if (source.playRequested && !source.load && !source.fileSelect.isValidatingPath()) {
             if (source.recording.reader) {
                 try {
                     source.startPlayback();
-                    gui::mainWindow.confirmPlaybackStarted();
+                    sources::playbackSession().confirm();
                 }
-                catch (const std::exception& e) { gui::mainWindow.reportPlaybackFailure(e.what()); }
+                catch (const std::exception& e) { sources::playbackSession().fail(e.what()); }
             }
             else {
-                gui::mainWindow.reportPlaybackFailure(source.loadError.empty()
+                sources::playbackSession().fail(source.loadError.empty()
                     ? "Select a valid IQ recording before starting" : source.loadError);
             }
         }
@@ -214,7 +214,7 @@ private:
             cancelLoad();
             retireRecording();
             loadError.clear();
-            gui::mainWindow.playButtonLocked = true;
+            sources::playbackSession().playLocked = true;
         }
         if (!recording.reader && !load && loadError.empty() && fileSelect.pathIsValid()) {
             try {

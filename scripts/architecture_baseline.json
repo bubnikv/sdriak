@@ -20,7 +20,6 @@
         "sink_modules/new_portaudio_sink": 4,
         "sink_modules/portaudio_sink": 3,
         "source_modules/airspyhf_source": 2,
-        "source_modules/file_source": 8,
         "source_modules/kiwisdr_source": 3,
         "source_modules/mirisdr_source": 1,
         "source_modules/openwebrx_source": 7,
