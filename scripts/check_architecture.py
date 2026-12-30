@@ -25,6 +25,7 @@ BASELINE = ROOT / 'scripts/architecture_baseline.json'
 
 GUI_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*[<"](?:[^>"]*/)?(?:gui/|imgui)[^>"]*[>"]', re.M)
 WATERFALL = re.compile(r'\bgui::waterfall\b')
+MAIN_WINDOW = re.compile(r'\bgui::mainWindow\b')
 SOURCE_REGISTRATION = re.compile(r'\bregisterSource\s*\(')
 PRIVATE_PATH = re.compile(r'(?<![\w.:-])private/\w')
 MODULE = re.compile(r'^(\w+_modules/[^/]+)/')
@@ -35,6 +36,7 @@ RULES = {
     'dsp-utils-gui-include': 'core/src/dsp and core/src/utils must not include GUI headers',
     'signal-path-gui-include': 'core/src/signal_path must not include GUI headers',
     'module-waterfall-access': 'modules must not use gui::waterfall directly',
+    'main-window-access': 'only core/src/gui may use gui::mainWindow; a source reports its play state through sources::PlaybackRequest',
     'source-not-unregistered': 'a module that registers a source must call unregisterSource() in its destructor',
     'module-without-tests': 'every module needs a test (add_test() in its CMakeLists.txt)',
     'private-reference': 'public files must not refer to files in the private folder',
@@ -91,6 +93,8 @@ def scan():
             add('module-waterfall-access', module[1], name, code, WATERFALL)
             if 'unregisterSource' not in code:
                 add('source-not-unregistered', module[1], name, code, SOURCE_REGISTRATION)
+        if (name.startswith('core/') or module) and not name.startswith('core/src/gui/') and '/tests/' not in name:
+            add('main-window-access', module[1] if module else name, name, code, MAIN_WINDOW)
     return found
 
 
