@@ -110,7 +110,8 @@ namespace gui {
         const std::vector<Placement>& placements() const { return m_placements; }
 
         // True if the mouse belongs to a label: hovering it, or from the press on
-        // it until the release. A press that began elsewhere passes over labels.
+        // it until the release. A press that began elsewhere passes over labels,
+        // and the spectrum gets the next call after its release too.
         // clicked: pressed in this frame.
         bool pointer(float x, float y, bool clicked, bool down);
         // The mouse is not over the waterfall.
@@ -138,5 +139,6 @@ namespace gui {
         Target m_hovered;
         Target m_clicked;
         bool m_pressed = false; // on a label, until the release
+        bool m_pressedElsewhere = false; // until the spectrum has seen the release
     };
 }

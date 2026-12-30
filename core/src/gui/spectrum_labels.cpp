@@ -13,6 +13,12 @@ namespace gui {
         };
         using Row = std::vector<Interval>;
 
+        // The vertical extent of a row, and whether two of them meet.
+        struct Band {
+            float top, bottom;
+        };
+        bool meet(const Band& a, const Band& b) { return a.top < b.bottom + kGap && b.top < a.bottom + kGap; }
+
         bool isFree(const Row& row, float left, float right) {
             return std::none_of(row.begin(), row.end(), [=](const Interval& taken) {
                 return left < taken.right + kGap && right > taken.left - kGap;
@@ -68,15 +74,30 @@ namespace gui {
         const double pixelsPerHz = (geometry.right - geometry.left) / (view.high - view.low);
         const float rowHeight = geometry.textHeight + kGap;
         std::vector<Row> topRows, bottomRows;
+        const auto band = [&](bool top, int row) {
+            const float y = top ? geometry.top + geometry.topInset + row * rowHeight
+                                : geometry.bottom - geometry.bottomInset - row * rowHeight - geometry.textHeight;
+            return Band{ y, y + geometry.textHeight };
+        };
         for (const auto* layer : m_layers) {
             const auto& style = layer->m_style;
-            // Rows that fit into the area.
-            const float inset = style.top ? geometry.topInset : geometry.bottomInset;
-            const int fitting = static_cast<int>((geometry.bottom - geometry.top - inset) / rowHeight);
+            // Rows that fit between the insets.
+            const float height = geometry.bottom - geometry.top - geometry.topInset - geometry.bottomInset;
+            const int fitting = static_cast<int>(height / rowHeight);
             const int rows = std::min(style.rows, fitting);
             if (rows <= 0) { continue; }
             auto& taken = style.top ? topRows : bottomRows;
             if (taken.size() < static_cast<size_t>(rows)) { taken.resize(rows); }
+            // In a low area, rows from the other side reach into these.
+            const auto& opposite = style.top ? bottomRows : topRows;
+            const auto rowIsFree = [&](int row, float left, float right) {
+                if (!isFree(taken[row], left, right)) { return false; }
+                for (size_t other = 0; other < opposite.size(); ++other) {
+                    if (meet(band(style.top, row), band(!style.top, static_cast<int>(other))) &&
+                        !isFree(opposite[other], left, right)) { return false; }
+                }
+                return true;
+            };
 
             for (size_t i = 0; i < layer->m_labels.size(); ++i) {
                 const auto& label = layer->m_labels[i];
@@ -90,16 +111,15 @@ namespace gui {
                 place.right = place.text + width + kPadding;
 
                 int row = 0;
-                while (row < rows && !isFree(taken[row], place.left, place.right)) { ++row; }
+                while (row < rows && !rowIsFree(row, place.left, place.right)) { ++row; }
                 if (row == rows) {
                     if (!style.pileUp) { continue; }
                     row = rows - 1;
                 }
                 taken[row].push_back({ place.left, place.right });
 
-                place.top = style.top ? geometry.top + inset + row * rowHeight
-                                      : geometry.bottom - inset - row * rowHeight - geometry.textHeight;
-                place.bottom = place.top + geometry.textHeight;
+                place.top = band(style.top, row).top;
+                place.bottom = band(style.top, row).bottom;
                 m_placements.push_back(place);
             }
         }
@@ -121,9 +141,15 @@ namespace gui {
             return true;
         }
         m_pressed = false;
-        if (down && !clicked) { return false; }
+        if (!clicked && (down || m_pressedElsewhere)) {
+            m_pressedElsewhere = down;
+            return false;
+        }
         m_hovered = hit(x, y);
-        if (!m_hovered.layer) { return false; }
+        if (!m_hovered.layer) {
+            m_pressedElsewhere = clicked;
+            return false;
+        }
         if (clicked) {
             m_clicked = m_hovered;
             m_pressed = down;

@@ -11,6 +11,7 @@
 #include <utils/freq_formatting.h>
 #include <gui/gui.h>
 #include <gui/spectrum_labels.h>
+#include <array>
 #include <gui/style.h>
 #include <gui/tuner.h>
 #ifdef __ANDROID__
@@ -1157,6 +1158,12 @@ namespace ImGui {
             vfoSelect = false;
         }
 
+        // What the input can change of the labels' geometry.
+        const auto labelArea = [this] {
+            return std::array<double, 6>{ fftAreaMin.x, fftAreaMin.y, fftAreaMax.x, fftAreaMax.y, lowerFreq(), upperFreq() };
+        };
+        std::array<double, 6> labelsPlacedFor{};
+
         if (ImGui::IsWindowHovered(ImGuiHoveredFlags_None) &&
             !gui::mainWindow.lockWaterfallControls && !vfoSelect)
         {
@@ -1175,6 +1182,7 @@ namespace ImGui {
             onInputProcess.emit(args);
             if (m_labels && !inputHandled) {
                 placeLabels();
+                labelsPlacedFor = labelArea();
                 const ImVec2 mouse = ImGui::GetMousePos();
                 inputHandled = m_labels->pointer(mouse.x, mouse.y, ImGui::IsMouseClicked(ImGuiMouseButton_Left),
                                                  ImGui::IsMouseDown(ImGuiMouseButton_Left));
@@ -1199,7 +1207,8 @@ namespace ImGui {
 
         drawFFT();
         if (m_labels) {
-            placeLabels(); // the input may have moved the view
+            // The input may have moved the view.
+            if (labelsPlacedFor != labelArea()) { placeLabels(); }
             drawLabels();
         }
         if (waterfallVisible) {

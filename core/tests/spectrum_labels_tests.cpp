@@ -97,6 +97,30 @@ namespace {
         expectRows(display, "", "an FFT area lower than a row");
     }
 
+    // In a low area the rows of both sides meet.
+    void lowArea() {
+        SpectrumLabels display;
+        SpectrumLabelLayer bookmarks(SpectrumLabelRank::Bookmarks, display);
+        SpectrumLabelLayer spots(SpectrumLabelRank::Spots, display);
+        gui::SpectrumLabelStyle style;
+        style.rows = 8;
+        spots.setStyle(style);
+        style.top = false;
+        style.rows = 1;
+        bookmarks.setStyle(style);
+        bookmarks.setLabels({ { 1, 5500, "B", 0 } });
+        spots.setLabels({ { 1, 5500, "a", 0 }, { 2, 5500, "b", 0 }, { 3, 5500, "c", 0 }, { 4, 5500, "d", 0 }, { 5, 5700, "e", 0 } });
+        auto geometry = area();
+        geometry.bottom = 100; // four rows from the top; the bookmark at 90 touches the last
+        layout(display, geometry);
+        expectRows(display, "B@90 a@50 b@62 c@74 e@50 ", "rows of both sides");
+
+        geometry.bottom = 120;
+        geometry.bottomInset = 40; // room for two rows above the band plan
+        layout(display, geometry);
+        expectRows(display, "B@70 a@50 e@50 ", "above the band plan of the other side");
+    }
+
     void horizontal() {
         SpectrumLabels display;
         SpectrumLabelLayer layer(SpectrumLabelRank::Spots, display);
@@ -137,6 +161,7 @@ namespace {
         };
 
         expect(!frame(800, 55, true, true) && !frame(600, 55, false, true), "a drag of the spectrum was taken over by a label");
+        expect(!frame(600, 55, false, false), "the spectrum missed the release of its drag");
         expectLog("", "a drag of the spectrum clicked a label");
         expect(frame(600, 55, false, false), "a hovered label leaves the mouse to the spectrum");
         expect(!display.tooltip(), "a tooltip of a layer without one");
@@ -156,6 +181,11 @@ namespace {
         // Released where the waterfall gets no input.
         display.pointerAway(false);
         expect(!frame(800, 55, false, false), "a label kept the mouse after a release elsewhere");
+
+        // The spectrum has not seen this release yet either.
+        frame(800, 55, true, true);
+        display.pointerAway(false);
+        expect(!frame(600, 55, false, false) && frame(600, 55, false, false), "the spectrum missed a release elsewhere");
 
         // Of piled up labels the topmost one.
         gui::SpectrumLabelStyle style;
@@ -245,6 +275,26 @@ namespace {
         frame(beside, false);
         expect(clicks == 1 && vfo.offset() > 100, "a click beside the label did not tune the spectrum");
 
+        // Drag the frequency scale, release over the label, then tap beside it.
+        const ImVec2 scale(beside.x, (waterfall->fftAreaMax.y + ImGui::GetTextLineHeight()));
+        frame(scale, false);
+        frame(scale, true);
+        frame(ImVec2(scale.x + 40, scale.y), true);
+        frame(ImVec2(scale.x + 40, scale.y), true);
+        const double dragged = tuning.centerFrequency() + waterfall->getViewOffset();
+        expect(dragged != 5500, "the frequency scale was not dragged");
+        const auto moved = display.placements().at(0);
+        const ImVec2 onMoved(moved.line, (moved.top + moved.bottom) / 2);
+        frame(onMoved, true);
+        frame(ImVec2(display.placements().at(0).line, onMoved.y), false);
+        frame(ImVec2(display.placements().at(0).line, onMoved.y), false);
+        const double released = tuning.centerFrequency() + waterfall->getViewOffset();
+        const double tuned = vfo.offset();
+        frame(ImVec2(beside.x + 150, beside.y), true);
+        frame(ImVec2(beside.x + 150, beside.y), false);
+        expect(tuning.centerFrequency() + waterfall->getViewOffset() == released, "a click went on with a finished drag");
+        expect(vfo.offset() != tuned && clicks == 1, "a click after a drag did not tune");
+
         bandplan::BandPlan_t plan;
         waterfall->bandplan = &plan;
         waterfall->setBandPlanPos(ImGui::WaterFall::BANDPLAN_POS_TOP);
@@ -261,6 +311,7 @@ int main() {
         frameless_ui::Context context;
         sharedRows();
         fullRows();
+        lowArea();
         horizontal();
         clicks();
         preparation();
