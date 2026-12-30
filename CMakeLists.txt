@@ -401,10 +401,13 @@ if (MSVC)
         COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:sdrpp>/recordings"
         COMMENT "Copying Windows runtime root skeleton")
 
+    # Only sdriak.exe is inspected: the tests beside it may be linked right now.
     add_custom_command(TARGET sdrpp POST_BUILD
         COMMAND ${CMAKE_COMMAND}
             -DRUNTIME_MANIFEST="${_sdrpp_runtime_manifest}"
             -DDST="$<TARGET_FILE_DIR:sdrpp>"
+            -DSEED="$<TARGET_FILE:sdrpp>"
+            -DIMPORT_CACHE="${CMAKE_BINARY_DIR}/runtime_dll_imports"
             -DRUNTIME_DEPENDENCIES_COMMAND="${_sdrpp_dumpbin}"
             -P "${CMAKE_SOURCE_DIR}/cmake/copy_runtime_dlls.cmake"
         COMMENT "Copying linked runtime DLLs")
