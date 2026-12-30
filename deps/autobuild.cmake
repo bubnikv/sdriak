@@ -8,6 +8,7 @@ if (NOT SDRPP_DEPS_PRESET)
     set(SDRPP_DEPS_PRESET "default")
 endif ()
 
+include(${CMAKE_CURRENT_LIST_DIR}/../cmake/sdrpp_deps_marker.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/../cmake/sdrpp_trace_helpers.cmake)
 sdrpp_init_cmake_trace_defaults("${CMAKE_BINARY_DIR}")
 set(SDRPP_TRACE_DEP_ARTIFACTS "OFF" CACHE STRING "Print validated dependency artifacts to the console (ON/all, or comma/semicolon-separated dependency names)")
@@ -113,8 +114,9 @@ endif ()
 set(_deps_install_prefix "${_build_dir}/destdir/usr/local")
 
 # ---------------------------------------------------------------------------
-# Cache short-circuit: if a previous deps build ran to completion AND the
-# recipe contents haven't changed since, skip the sub-build entirely. The
+# Cache short-circuit: if previous deps builds ran to completion, installed
+# every root package this tree needs, AND the recipe contents haven't changed
+# since, skip the sub-build entirely. The
 # marker file lives inside destdir/ so it's covered by any CI cache that
 # restores the install prefix (actions/cache on deps/build-*/destdir/) —
 # but the hash check makes the short-circuit safe against a stale cache
@@ -158,12 +160,11 @@ foreach (_f IN LISTS _recipe_hash_inputs)
         string(APPEND _recipe_hash_concat "${_rel}:${_file_sha}\n")
     endif ()
 endforeach ()
-# Also fold in the resolved dep root set, the build config, and the dep
-# policy overrides — same recipe content with different selection yields a
-# different install prefix and must invalidate.
+# Also fold in the build config and the dep policy overrides — same recipe
+# content with different settings yields a different install prefix and must
+# invalidate. The marker lists the installed root packages beside the hash.
 sdrpp_dep_is_system(fmt _deps_use_system_fmt)
-string(APPEND _recipe_hash_concat
-    "roots:${_dep_root_packages_arg}\n"
+string(CONCAT _recipe_hash_settings
     "config:${_deps_build_config}\n"
     "preset:${SDRPP_DEPS_PRESET}\n"
     "profile:${SDRPP_DEP_PROFILE}\n"
@@ -172,18 +173,20 @@ string(APPEND _recipe_hash_concat
     "force_system:${SDRPP_DEP_FORCE_SYSTEM}\n"
     "force_shared:${SDRPP_DEP_FORCE_SHARED}\n"
     "force_static:${SDRPP_DEP_FORCE_STATIC}\n")
-string(SHA256 _recipe_hash "${_recipe_hash_concat}")
+string(SHA256 _recipe_hash "${_recipe_hash_concat}${_recipe_hash_settings}")
+string(SHA256 _recipe_hash_with_roots
+    "${_recipe_hash_concat}roots:${_dep_root_packages_arg}\n${_recipe_hash_settings}")
 
+sdrpp_read_deps_marker("${_deps_marker}" "${_recipe_hash}" "${_recipe_hash_with_roots}"
+    "${_dep_root_packages_arg}" _deps_missing_roots _deps_installed_roots)
 set(_skip_deps_build FALSE)
-if (EXISTS "${_deps_marker}")
-    file(READ "${_deps_marker}" _stored_hash)
-    string(STRIP "${_stored_hash}" _stored_hash)
-    if ("${_stored_hash}" STREQUAL "${_recipe_hash}")
-        message(STATUS "Dependency install prefix matches current recipe hash; skipping deps build.")
-        set(_skip_deps_build TRUE)
-    else ()
-        message(STATUS "Dependency install prefix exists but hash differs (cache mismatch); rebuilding.")
-    endif ()
+if (NOT _deps_missing_roots)
+    message(STATUS "Dependency install prefix matches current recipe hash; skipping deps build.")
+    set(_skip_deps_build TRUE)
+elseif (_deps_installed_roots)
+    message(STATUS "Dependency install prefix lacks ${_deps_missing_roots}; building.")
+elseif (EXISTS "${_deps_marker}")
+    message(STATUS "Dependency install prefix exists but hash differs (cache mismatch); rebuilding.")
 endif ()
 
 if (NOT _skip_deps_build)
@@ -228,11 +231,10 @@ if (NOT _skip_deps_build)
     if (NOT _deps_build_result EQUAL 0)
         message(FATAL_ERROR "Dependency build failed (see output above)")
     endif ()
-
-    # Record the recipe hash so the next configure can short-circuit.
-    file(MAKE_DIRECTORY "${_deps_install_prefix}/share/sdrpp-deps")
-    file(WRITE "${_deps_marker}" "${_recipe_hash}\n")
 endif ()
+
+# Record what is installed so the next configure can short-circuit.
+sdrpp_write_deps_marker("${_deps_marker}" "${_recipe_hash}" "${_dep_root_packages_arg}" "${_deps_installed_roots}")
 
 # CMAKE_PREFIX_PATH is cached by the parent build. Drop the prior autobuild-owned
 # prefix so reconfigure does not accumulate stale entries, then make this deps

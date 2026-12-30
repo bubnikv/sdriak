@@ -7,6 +7,7 @@ option(OPT_BACKEND_ANDROID "Use the Android backend" OFF)
 option(OPT_BUILD_TESTS "Build SDRIAK tests" OFF)
 if (OPT_BUILD_TESTS)
     enable_testing()
+    add_test(NAME deps_marker_tests COMMAND ${CMAKE_COMMAND} -P "${CMAKE_SOURCE_DIR}/cmake/tests/deps_marker_tests.cmake")
 endif ()
 
 # Dependency build management
