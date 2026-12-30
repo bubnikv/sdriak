@@ -1,0 +1,74 @@
+# Open live checks
+
+Date: 2026-12-30. Status: current.
+
+Changes that are finished in the code and pass the tests, but whose behaviour
+has not been seen on the device, server or system they are for. This is the only
+list of them.
+
+- A change that needs such a check adds an entry here in the same commit.
+- An entry is removed when the behaviour was seen; the commit that removes it
+  says what was seen, where and when. A failed check becomes a bug.
+- Before adding or doing one, look whether normal use has already shown it.
+- Unbuilt features do not belong here; they have their own file in `doc/todo/`.
+
+The entries come from commit messages since 2026-11-15 that say something was
+not tried. No later commit records the check; ordinary use may have covered it.
+
+## Android device
+
+- [ ] **Crash fixes for a lost window, touch event or USB device** (`4da1a5ab`).
+  Unplug a receiver while it plays, and switch apps while touching the screen:
+  no crash.
+- [ ] **EGL surface retries** (`0c9eb138`, `a3b4e016`). Start the app, lock and
+  unlock, switch apps repeatedly: the picture returns each time.
+- [ ] **Activity kept across configuration changes** (`6fcf9265`, `6288439c`).
+  Split screen, folding, dark mode and display size while playing: the audio goes
+  on and the scale is right.
+- [ ] **System proxy** (`117f4b7a`). With a Wi-Fi proxy set, a networked source
+  connects through it.
+- [ ] **Dear ImGui 1.91.9b** (`24ebbe5b`). Menus, text input and gestures work.
+- [ ] **Receiver page in the web browser** (`0327034c`). It opens; also to be
+  seen on Linux and macOS.
+
+## Receiver hardware
+
+- [ ] **Hermes Lite 2: missing, mute or lost device** (`d0e86892`). Play, then
+  disconnect the network cable: playback ends with a reason after about 5 s.
+- [ ] **Spectran V6 over HTTP** (`19dbda7b`). Play confirms IQ although the chunk
+  centre is compared to the exact Hz.
+- [ ] **Dragonlabs, Harogic, KCSDR, SDDC** (`e3f2eea5`, `df9b46cb`). The modules
+  compile where their SDK is present, and the source leaves the menu when the
+  module is removed.
+
+## Live servers
+
+One receiver at a time, with pauses.
+
+- [ ] **UberSDR `pcm_v4` decoder** (`bfb47985`). Compare with upstream's
+  conformance fixtures; this part needs no server.
+- [ ] **SpyServer VFO+FFT mode** (`6dcd8737`). Audio, server waterfall and gain.
+- [ ] **OpenWebRX+ source in the GUI** (`bbb514ae`). Profile change, waterfall,
+  audio; measure the extra latency of the IQ path.
+- [ ] **KiwiSDR server waterfall and IQ window in the GUI** (`194689e0`).
+- [ ] **Remote receiver browser** (`a5ee957f`). Probe and Connect for each source
+  type.
+- [ ] **Clean stop and restart of network sources** (`b5dcbf61`, `7913458d`,
+  `d9273405`). Stop, deselect and Play again: no old audio, no frozen window.
+- [ ] **CONNECT tunnel for SpyServer and SDRIAK server** (`a5e0bf27`). Connect
+  through a real HTTP proxy.
+- [ ] **Proxy mode "system" on Windows** (`f5c595ec`). On a network with a real
+  PAC script or WPAD server.
+- [ ] **Network source against a real sender** (`a4f739e7`). TCP and UDP; stop
+  the sender: TCP reports the lost connection.
+
+## Desktop application
+
+- [ ] **DAB start and reconfiguration** (`c90e8e9e`, `da82c60a`). Enable DAB and
+  play an ensemble; replay the Bayern recording across its reconfiguration.
+- [ ] **Audio NR2** (`54d988f0`). Switch it on during long playback: the delay
+  does not grow.
+- [ ] **rigctl server** (`d6e199bc`). A logging program reads and sets frequency
+  and mode while the GUI is in use.
+- [ ] **Configuration from 1.4.0-rc** (`3657e4b4`). Started on such a
+  configuration, the new network sources and MiriSDR appear in the source menu.

@@ -12,6 +12,10 @@ fork of SDR++. Start here.
   raise a count in `scripts/architecture_baseline.json` to get there without
   asking; lower it with `scripts/check_architecture.py --update`. A bug fix
   comes with a test that fails without it.
+* **Open live checks:** a change that only a device, a live server or the running
+  application can prove gets an entry in
+  [doc/todo/open-checks.md](doc/todo/open-checks.md) in the same commit. Never
+  call it verified until someone has seen it work.
 * **Code and documentation conventions:** [contributing.md](contributing.md).
 * **Documentation layout and index:** [doc/README.md](doc/README.md) — design
   in `doc/design/`, outside research in `doc/research/`, planned work in
