@@ -1,3 +1,6 @@
+# cmake -P does not inherit the policies of the project.
+cmake_minimum_required(VERSION 3.16...3.24)
+
 if (NOT DEFINED RUNTIME_MANIFEST OR NOT DEFINED DST)
     message(FATAL_ERROR "copy_runtime_dlls.cmake requires -DRUNTIME_MANIFEST=<file> and -DDST=<dir>")
 endif ()

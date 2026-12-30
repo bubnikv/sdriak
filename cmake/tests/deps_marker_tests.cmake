@@ -1,5 +1,7 @@
 # When a deps install prefix is good enough for a build tree. Run by CTest:
 # cmake -P deps_marker_tests.cmake
+# cmake -P does not inherit the policies of the project.
+cmake_minimum_required(VERSION 3.16...3.24)
 include("${CMAKE_CURRENT_LIST_DIR}/../sdrpp_deps_marker.cmake")
 
 string(RANDOM LENGTH 12 _nonce)
