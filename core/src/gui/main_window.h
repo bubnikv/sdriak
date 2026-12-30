@@ -71,6 +71,8 @@ public:
         double frameRate = 0.0;
     };
 
+    // The spectrum and the frequency display take no input. draw() resets it in
+    // every frame; PopupDialog and SmGui::BeginPopup() set it while they are open.
     bool lockWaterfallControls = false;
     bool& playButtonLocked = sources::playbackSession().playLocked;
 

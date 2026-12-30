@@ -108,6 +108,9 @@ One receiver at a time, with pauses.
   the Sinks menu, and a selected audio device is kept after a restart. Changing
   the FFT size clears the waterfall and goes on in the new resolution, also after
   a source with a server waterfall was used.
+- [ ] **Dialogs over the spectrum** (`popup_dialog.cpp`). While a bookmark, a
+  frequency offset, SDRplay's AGC parameters or an OpenWebRX profile is edited,
+  clicks, the wheel and the arrow keys do not tune.
 - [ ] **DAB start and reconfiguration** (`c90e8e9e`, `da82c60a`). Enable DAB and
   play an ensemble; replay the Bayern recording across its reconfiguration.
 - [ ] **Audio NR2** (`54d988f0`). Switch it on during long playback: the delay

@@ -1,4 +1,5 @@
 #include "popup_dialog.h"
+#include <gui/gui.h>
 #include <gui/style.h>
 
 void PopupDialog::request() {
@@ -17,6 +18,7 @@ bool PopupDialog::begin(const char* id, ImGuiWindowFlags flags) {
         open = false;
         return false;
     }
+    gui::mainWindow.lockWaterfallControls = true;
     // Sampled before any widget runs: a field being edited when the frame
     // starts still holds the active id here, even if this frame's Escape
     // press deactivates it during the field's own widget call.

@@ -5,12 +5,9 @@
         "core/backends/glfw/backend.cpp": 1,
         "core/src/backend_common.cpp": 2,
         "core/src/core.cpp": 5,
-        "decoder_modules/weather_sat_decoder": 1,
-        "misc_modules/frequency_manager": 4,
-        "misc_modules/scheduler": 1,
+        "misc_modules/frequency_manager": 1,
         "misc_modules/websdr_view": 2,
-        "source_modules/qmx_source": 3,
-        "source_modules/sdrplay_source": 1
+        "source_modules/qmx_source": 3
     },
     "module-waterfall-access": {
         "decoder_modules/dab_decoder": 2,

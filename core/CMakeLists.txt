@@ -128,6 +128,10 @@ if (OPT_BUILD_TESTS AND NOT ANDROID)
     target_link_libraries(tuning_tests PRIVATE sdrpp_core)
     add_test(NAME tuning_tests COMMAND tuning_tests)
 
+    add_executable(popup_dialog_tests tests/popup_dialog_tests.cpp)
+    target_link_libraries(popup_dialog_tests PRIVATE sdrpp_core)
+    add_test(NAME popup_dialog_tests COMMAND popup_dialog_tests)
+
     add_executable(sink_menu_tests tests/sink_menu_tests.cpp)
     target_link_libraries(sink_menu_tests PRIVATE sdrpp_core)
     add_test(NAME sink_menu_tests COMMAND sink_menu_tests)

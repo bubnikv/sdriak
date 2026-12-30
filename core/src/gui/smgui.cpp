@@ -599,7 +599,6 @@ namespace SmGui {
                 i += 2;
             }
             else if (elem.step == DRAW_STEP_BEGIN_POPUP) {
-                gui::mainWindow.lockWaterfallControls = true;
                 const bool open = BeginPopup(elements[i].str.c_str(), elements[i+1].i);
                 i += 2;
                 if (!open) { skipScope(i, DRAW_STEP_BEGIN_POPUP, DRAW_STEP_END_POPUP); }
@@ -1480,7 +1479,11 @@ namespace SmGui {
     }
 
     bool BeginPopup(const char *str_id, ImGuiWindowFlags flags) {
-        if (!serverMode) { return ImGui::BeginPopup(str_id, flags | ImGuiWindowFlags_NoMove); }
+        if (!serverMode) {
+            const bool open = ImGui::BeginPopup(str_id, flags | ImGuiWindowFlags_NoMove);
+            if (open) { gui::mainWindow.lockWaterfallControls = true; }
+            return open;
+        }
         if (rdl) {
             rdl->pushStep(DRAW_STEP_BEGIN_POPUP, false);
             rdl->pushString(str_id);

@@ -8,6 +8,8 @@
 // popup) is detected in begin() and ends the dialog instead of being undone
 // by a re-open on the next frame.
 //
+// While it is open, the spectrum and the frequency display take no input.
+//
 // Usage:
 //     dialog.request();                     // from the triggering button
 //     ...

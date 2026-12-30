@@ -229,8 +229,6 @@ namespace sourcemenu {
     }
 
     void addOffsetDialog() {
-        gui::mainWindow.lockWaterfallControls = true;
-
         const char* id = "Add offset##sdrpp_add_offset_dialog_";
         if (addOffsetDlg.begin(id, ImGuiWindowFlags_NoResize)) {
             ImGui::LeftLabelFill("Name");

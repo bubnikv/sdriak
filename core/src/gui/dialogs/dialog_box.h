@@ -32,7 +32,6 @@ namespace ImGui {
         if (!dlg.isOpen()) { dlg.request(); }
 
         // Draw popup
-        gui::mainWindow.lockWaterfallControls = true;
         std::string idstr = std::string("##") + std::string(id);
         int result = -1;
         if (dlg.begin(id, ImGuiWindowFlags_NoResize)) {

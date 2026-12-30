@@ -215,7 +215,6 @@ public:
         symDiag.draw();
 
         if (showWindow) {
-            gui::mainWindow.lockWaterfallControls = true;
             ImGui::Begin("NOAA HRPT Decoder");
             ImGui::BeginTabBar("NOAAHRPTTabs");
 

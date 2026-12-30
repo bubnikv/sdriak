@@ -67,7 +67,6 @@ private:
 
         // If editing, show menu
         if (!_this->editedTask.empty()) {
-            gui::mainWindow.lockWaterfallControls = true;
             std::string id = "Edit Task##scheduler_edit_task_" + _this->name;
             if (_this->editDialog.begin(id.c_str(), ImGuiWindowFlags_NoResize)) {
                 bool valid = false;

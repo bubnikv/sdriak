@@ -224,8 +224,6 @@ private:
     }
 
     void bookmarkEditDialog() {
-        gui::mainWindow.lockWaterfallControls = true;
-
         std::string id = "Edit##freq_manager_edit_popup_" + name;
         if (editDialog.begin(id.c_str(), ImGuiWindowFlags_NoResize)) {
             char nameBuf[1024];
@@ -386,8 +384,6 @@ private:
     }
 
     void newListDialog() {
-        gui::mainWindow.lockWaterfallControls = true;
-
         float menuWidth = ImGui::GetContentRegionAvail().x;
 
         std::string id = "New##freq_manager_new_popup_" + name;
@@ -443,8 +439,6 @@ private:
     }
 
     void selectListsDialog() {
-        gui::mainWindow.lockWaterfallControls = true;
-
         std::string id = "Select lists##freq_manager_sel_popup_" + name;
         if (selectDialog.begin(id.c_str(), ImGuiWindowFlags_NoResize)) {
             // Copied out so the checkboxes below can write without the lock held.
