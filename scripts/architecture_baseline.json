@@ -18,7 +18,7 @@
         "source_modules/airspyhf_source": 2,
         "source_modules/kiwisdr_source": 3,
         "source_modules/mirisdr_source": 1,
-        "source_modules/openwebrx_source": 7,
+        "source_modules/openwebrx_source": 1,
         "source_modules/qmx_source": 3,
         "source_modules/qmxserver_source": 4,
         "source_modules/rfspace_source": 2,

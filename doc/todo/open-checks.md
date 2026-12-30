@@ -68,8 +68,8 @@ One receiver at a time, with pauses.
   Stop with a local source and with RTL-TCP, the "Starting..." and failure
   notices, Play disabled without a file in File source, `--autostart`, changing
   the source while playing. With SDRIAK Server: Play disabled until connected,
-  Play and Stop, the server stopped while playing. On Android: playback resumes
-  after suspend.
+  Play and Stop, the server stopped while playing. With OpenWebRX+: Play, Stop
+  and the remote browser's Connect. On Android: playback resumes after suspend.
 - [ ] **DAB start and reconfiguration** (`c90e8e9e`, `da82c60a`). Enable DAB and
   play an ensemble; replay the Bayern recording across its reconfiguration.
 - [ ] **Audio NR2** (`54d988f0`). Switch it on during long playback: the delay

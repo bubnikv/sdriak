@@ -19,6 +19,7 @@
 #include <gui/gui.h>
 #include <gui/style.h>
 #include <gui/widgets/popup_dialog.h>
+#include <signal_path/playback_session.h>
 #include <signal_path/signal_path.h>
 #include <signal_path/spectrum_provider.h>
 #include <signal_path/iq_window_policy.h>
@@ -109,7 +110,7 @@ public:
     ~OpenWebRxSourceModule() {
         if (core::args["server"].b()) { return; }
         sigpath::remoteRegistry.unregisterHandler(remote::RemoteKind::OpenWebRX);
-        if (session) { gui::mainWindow.setPlayState(false); }
+        if (session) { sources::playbackSession().stop(); }
         retireSession();
         sigpath::sourceManager.unregisterSource("OpenWebRX+");
     }
@@ -118,7 +119,7 @@ public:
     void shutdownReceiver() { retireSession(); }
     void enable() { enabled = true; }
     void disable() {
-        if (session) { gui::mainWindow.setPlayState(false); }
+        if (session) { sources::playbackSession().stop(); }
         enabled = false;
     }
     bool isEnabled() { return enabled; }
@@ -199,7 +200,7 @@ private:
         const std::string url = entry.target.url();
         std::snprintf(urlBuf, sizeof urlBuf, "%s", url.c_str());
         config.edit().set("url", url);
-        gui::mainWindow.setPlayState(true);
+        sources::playbackSession().play();
     }
 
     static void menuSelected(void* ctx) {
@@ -343,7 +344,7 @@ private:
         if (!iqConfirmed) {
             iqConfirmed = true;
             status = profile.audioCompression == "adpcm" ? "Streaming IQ (4-bit ADPCM)" : "Streaming IQ";
-            gui::mainWindow.confirmPlaybackStarted();
+            sources::playbackSession().confirm();
         }
         if (session->takeProfileChange()) {
             if (!applyProfile(false)) { return; }
@@ -528,7 +529,7 @@ private:
         rememberServer(urlBuf);
         status = "Connecting...";
         session = owrx::Session::open(urlBuf, output, bufferMs);
-        gui::mainWindow.deferPlaybackStart();
+        sources::playbackSession().defer();
     }
 
     static void stop(void* ctx) {
@@ -546,7 +547,7 @@ private:
     }
 
     void failPlayback(std::string reason) {
-        gui::mainWindow.reportPlaybackFailure(reason);
+        sources::playbackSession().fail(reason);
         status = std::move(reason);
     }
 
