@@ -18,6 +18,7 @@
 #include <core.h>
 #include <gui/gui.h>
 #include <gui/style.h>
+#include <gui/tuner.h>
 #include <gui/widgets/popup_dialog.h>
 #include <signal_path/playback_session.h>
 #include <signal_path/signal_path.h>
@@ -278,21 +279,9 @@ private:
     // otherwise VFOs keep their offsets (the band itself moved).
     void moveCentre(double hw, bool keepAbsolute) {
         const double display = hw - sigpath::sourceManager.getTuningOffset();
-        const double old = sigpath::tuningModel.centerFrequency();
-        if (std::fabs(display - old) < 0.5) { return; }
-        // A jump past the span (the first profile of a session) keeps the
-        // offsets: absolute frequencies would all clamp to one edge.
-        if (std::fabs(display - old) > gui::waterfall.getBandwidth()) { keepAbsolute = false; }
-        std::vector<std::pair<std::string, double>> vfos;
-        if (keepAbsolute) {
-            for (auto const& [vfoName, v] : sigpath::tuningModel.vfos()) { vfos.emplace_back(vfoName, old + v->state().centerOffset); }
-        }
-        gui::waterfall.setCenterFrequency(display);
-        for (const auto& [vfoName, f] : vfos) { sigpath::vfoManager.setCenterOffset(vfoName, f - display); }
-        gui::mainWindow.clampVFOsToSpan();
-        // Tells the frequency listeners (rigctl, bookmarks); comes back to
-        // tune() as the centre the source already has.
-        sigpath::sourceManager.tune(display);
+        if (std::fabs(display - sigpath::tuningModel.centerFrequency()) < 0.5) { return; }
+        // Comes back to tune() as the centre the source already has.
+        tuner::moveCenter(display, keepAbsolute);
     }
 
     // The profile combo asks before changing the band for everyone.

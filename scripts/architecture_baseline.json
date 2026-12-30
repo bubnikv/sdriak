@@ -9,7 +9,6 @@
         "misc_modules/frequency_manager": 4,
         "misc_modules/scheduler": 1,
         "misc_modules/websdr_view": 2,
-        "source_modules/openwebrx_source": 1,
         "source_modules/qmx_source": 3,
         "source_modules/sdrplay_source": 1
     },
@@ -21,11 +20,11 @@
         "decoder_modules/pager_decoder": 1,
         "decoder_modules/radio": 2,
         "decoder_modules/ryfi_decoder": 1,
-        "misc_modules/frequency_manager": 21,
+        "misc_modules/frequency_manager": 7,
         "misc_modules/scanner": 4,
         "misc_modules/spots": 6,
         "source_modules/file_source": 2,
-        "source_modules/openwebrx_source": 6,
+        "source_modules/openwebrx_source": 4,
         "source_modules/qmx_source": 4
     },
     "module-without-tests": {

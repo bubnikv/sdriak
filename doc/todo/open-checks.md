@@ -90,6 +90,8 @@ One receiver at a time, with pauses.
   LSB and AM, moves the reception and the bandwidth in the radio menu with it.
   With a QMX, turning its knob, dragging the scale and changing the mode keep
   radio and display together.
+  Recalling a bookmark without a VFO tunes the source. On an OpenWebRX server,
+  changing the profile moves the display to the new band.
 - [ ] **DAB start and reconfiguration** (`c90e8e9e`, `da82c60a`). Enable DAB and
   play an ensemble; replay the Bayern recording across its reconfiguration.
 - [ ] **Audio NR2** (`54d988f0`). Switch it on during long playback: the delay

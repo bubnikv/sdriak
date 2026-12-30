@@ -1,6 +1,7 @@
 #include <signal_path/signal_path.h>
 #include <gui/gui.h>
 #include <gui/tuner.h>
+#include <cmath>
 #include <string>
 
 // For synchronization with hardware radio, where the VFO frequency is locked at a fixed offset from IF center frequency.
@@ -145,6 +146,19 @@ namespace tuner {
     void iqTuning(double freq) {
         gui::waterfall.setCenterFrequency(freq);
         gui::waterfall.centerFreqMoved = true;
+        sigpath::sourceManager.tune(freq);
+    }
+
+    void moveCenter(double freq, bool keepVfoFrequencies) {
+        const double old = sigpath::tuningModel.centerFrequency();
+        gui::waterfall.setCenterFrequency(freq);
+        if (keepVfoFrequencies && std::fabs(freq - old) <= gui::waterfall.getBandwidth()) {
+            for (const auto& [name, vfo] : sigpath::tuningModel.vfos()) {
+                sigpath::vfoManager.setCenterOffset(name, old + vfo->state().centerOffset - freq);
+            }
+        }
+        gui::mainWindow.clampVFOsToSpan();
+        // Also tells the frequency listeners (rigctl, bookmarks).
         sigpath::sourceManager.tune(freq);
     }
 

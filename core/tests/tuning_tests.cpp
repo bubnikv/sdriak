@@ -211,6 +211,32 @@ namespace {
         source().expectTuned({ 7.1e6 }, "IQ only");
     }
 
+    // A source moves the centre: OpenWebRX when it takes over another profile.
+    void movedCentre() {
+        Display display;
+        auto* a = display.add(create("A", WaterfallVFO::REF_LOWER, 10e3));
+        auto* edge = display.add(create("Edge", WaterfallVFO::REF_CENTER, -40e3));
+        const auto expectAt = [&](double centre, double offset, double edgeOffset, const std::string& what) {
+            expectCentre(centre, what);
+            equal(a->getOffset(), offset, what + ", offset");
+            equal(edge->getOffset(), edgeOffset, what + ", offset at the edge");
+            source().expectTuned({ centre }, what);
+            expect(!gui::waterfall.centerFreqMoved, "the source would be tuned a second time");
+        };
+
+        // Both stay on their frequency, except where the span ends.
+        tuner::moveCenter(kCentre + 20e3, true);
+        expectAt(kCentre + 20e3, -10e3, -49e3, "keeping frequencies");
+        tuner::moveCenter(kCentre, true);
+        expectAt(kCentre, 10e3, -29e3, "keeping frequencies, back");
+
+        tuner::moveCenter(kCentre + 20e3, false);
+        expectAt(kCentre + 20e3, 10e3, -29e3, "keeping offsets");
+        // More than the span away.
+        tuner::moveCenter(kCentre + 20e3 + kSpan + 1, true);
+        expectAt(kCentre + 20e3 + kSpan + 1, 10e3, -29e3, "a jump past the span");
+    }
+
     // As with the QMX, which demodulates 12 kHz above the IQ centre.
     void lockedTuning() {
         for (int mode : { (int)tuner::TUNER_MODE_NORMAL, (int)tuner::TUNER_MODE_CENTER }) {
@@ -380,6 +406,7 @@ int main() {
         normalTuning();
         centreTuning();
         iqOnlyTuning();
+        movedCentre();
         lockedTuning();
         reportedFrequency();
         changedSpan();

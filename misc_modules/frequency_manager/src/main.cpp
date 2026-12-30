@@ -98,9 +98,7 @@ public:
 private:
     static void applyBookmark(FrequencyBookmark bm, std::string vfoName) {
         if (vfoName == "") {
-            // TODO: Replace with proper tune call
-            gui::waterfall.setCenterFrequency(bm.frequency);
-            gui::waterfall.centerFreqMoved = true;
+            tuner::tune(tuner::TUNER_MODE_IQ_ONLY, vfoName, bm.frequency);
         }
         else {
             if (core::modComManager.interfaceExists(vfoName)) {
@@ -135,16 +133,16 @@ private:
     void currentBookmarkBwMode(double& bandwidth, int& mode) {
         bandwidth = 0;
         mode = -1;
-        if (gui::waterfall.selectedVFO == "") { return; }
-        bandwidth = sigpath::vfoManager.getBandwidth(gui::waterfall.selectedVFO);
-        if (core::modComManager.getModuleName(gui::waterfall.selectedVFO) == "radio") {
+        if (sigpath::tuningModel.selectedVfo() == "") { return; }
+        bandwidth = sigpath::vfoManager.getBandwidth(sigpath::tuningModel.selectedVfo());
+        if (core::modComManager.getModuleName(sigpath::tuningModel.selectedVfo()) == "radio") {
             // Seeded rather than merely assigned to: callInterface() invokes no
             // handler at all when the interface is not registered, and the radio
             // ignores the command while it has no demodulator selected. Reading
             // an uninitialized `m` in either case stored stack garbage as the
             // bookmark's mode.
             int m = -1;
-            core::modComManager.callInterface(gui::waterfall.selectedVFO, RADIO_IFACE_CMD_GET_MODE, NULL, &m);
+            core::modComManager.callInterface(sigpath::tuningModel.selectedVfo(), RADIO_IFACE_CMD_GET_MODE, NULL, &m);
             mode = m;
         }
     }
@@ -653,9 +651,9 @@ private:
             double bw;
             int mode;
             _this->currentBookmarkBwMode(bw, mode);
-            double freq = (gui::waterfall.selectedVFO == "")
-                              ? gui::waterfall.getCenterFrequency()
-                              : gui::waterfall.getCenterFrequency() + sigpath::vfoManager.getOffset(gui::waterfall.selectedVFO);
+            double freq = (sigpath::tuningModel.selectedVfo() == "")
+                              ? sigpath::tuningModel.centerFrequency()
+                              : sigpath::tuningModel.centerFrequency() + sigpath::vfoManager.getOffset(sigpath::tuningModel.selectedVfo());
             _this->beginCreateBookmark(freq, bw, mode);
         }
 
@@ -735,7 +733,7 @@ private:
                     }
                 }
                 if (ImGui::TableGetHoveredColumn() >= 0 && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-                    applyBookmark(cbm, gui::waterfall.selectedVFO);
+                    applyBookmark(cbm, sigpath::tuningModel.selectedVfo());
                     cbm.selected = true;
                 }
 
@@ -754,7 +752,7 @@ private:
         if (selectedNames.size() != 1 && _this->selectedListName != "") { style::beginDisabled(); }
         if (ImGui::ActionButton(("Apply##_freq_mgr_apply_" + _this->name).c_str())) {
             FrequencyBookmark& bm = _this->bookmarks[selectedNames[0]];
-            applyBookmark(bm, gui::waterfall.selectedVFO);
+            applyBookmark(bm, sigpath::tuningModel.selectedVfo());
             bm.selected = false;
         }
         if (selectedNames.size() != 1 && _this->selectedListName != "") { style::endDisabled(); }
@@ -955,8 +953,8 @@ private:
                 double freq = args.lowFreq + ((double)mp.x - args.fftRectMin.x) * args.pixelToFreqRatio;
 
                 // Snap to the selected VFO's grid when there is one
-                if (const ImGui::WaterfallVFO* sel = gui::waterfall.getSelectedVFO()) {
-                    double snap = sel->snapInterval;
+                if (const auto* sel = sigpath::tuningModel.findVfo(sigpath::tuningModel.selectedVfo())) {
+                    double snap = sel->state().snapInterval;
                     if (snap > 0) { freq = std::round(freq / snap) * snap; }
                 }
 
@@ -1011,7 +1009,7 @@ private:
 
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
             _this->mouseClickedInLabel = true;
-            applyBookmark(hoveredBookmark.bookmark, gui::waterfall.selectedVFO);
+            applyBookmark(hoveredBookmark.bookmark, sigpath::tuningModel.selectedVfo());
 
             // If the clicked bookmark belongs to another list, switch to it
             if (hoveredBookmark.listName != _this->selectedListName) {
