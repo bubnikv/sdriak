@@ -1,5 +1,12 @@
 #include <signal_path/vfo_tuning.h>
 
+void VfoTuning::changed() {
+    m_offset.store(m_state.offset, std::memory_order_relaxed);
+    m_bandwidth.store(m_state.bandwidth, std::memory_order_relaxed);
+    m_reference.store(m_state.reference, std::memory_order_relaxed);
+    ++m_revision;
+}
+
 void VfoTuning::setOffset(double offset) {
     const double bandwidth = m_state.bandwidth;
     m_state.offset = offset;
@@ -19,7 +26,7 @@ void VfoTuning::setOffset(double offset) {
         m_state.lowerOffset = offset - bandwidth;
     }
     m_offsetChanged = true;
-    ++m_revision;
+    changed();
 }
 
 void VfoTuning::setCenterOffset(double offset) {
@@ -30,7 +37,7 @@ void VfoTuning::setCenterOffset(double offset) {
     m_state.offset = m_state.reference == REF_LOWER ? m_state.lowerOffset
                    : m_state.reference == REF_UPPER ? m_state.upperOffset : offset;
     m_offsetChanged = true;
-    ++m_revision;
+    changed();
 }
 
 void VfoTuning::setBandwidth(double bandwidth) {
@@ -51,7 +58,7 @@ void VfoTuning::setBandwidth(double bandwidth) {
         m_offsetChanged = true;
     }
     m_bandwidthChanged = true;
-    ++m_revision;
+    changed();
 }
 
 void VfoTuning::setReference(int reference) {
@@ -69,5 +76,5 @@ void VfoTuning::setBandwidthLimits(double minBandwidth, double maxBandwidth, boo
 void VfoTuning::setOutOfWindow(bool outOfWindow) {
     if (m_state.outOfWindow == outOfWindow) { return; }
     m_state.outOfWindow = outOfWindow;
-    ++m_revision;
+    changed();
 }

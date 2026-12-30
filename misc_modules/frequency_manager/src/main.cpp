@@ -98,7 +98,7 @@ public:
 private:
     static void applyBookmark(FrequencyBookmark bm, std::string vfoName) {
         if (vfoName == "") {
-            tuner::tune(tuner::TUNER_MODE_IQ_ONLY, vfoName, bm.frequency);
+            tuner::requestCenter(bm.frequency);
         }
         else {
             if (core::modComManager.interfaceExists(vfoName)) {

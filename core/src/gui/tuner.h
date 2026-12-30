@@ -14,6 +14,12 @@ namespace tuner {
 
     void tune(int mode, std::string vfoName, double freq);
 
+    // Puts the display's centre at freq like the user dragging the frequency
+    // scale: the main window tunes the source, moves the frequency selector and
+    // saves the frequency in its next frame. The VFOs keep their offsets.
+    // UI thread.
+    void requestCenter(double freq);
+
     // Puts the display's centre, and the source with it, at freq, for a source
     // that decides on its own which band it delivers. The VFOs stay at their
     // absolute frequencies if keepVfoFrequencies, otherwise at their offsets

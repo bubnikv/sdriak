@@ -90,7 +90,7 @@ One receiver at a time, with pauses.
   LSB and AM, moves the reception and the bandwidth in the radio menu with it.
   With a QMX, turning its knob, dragging the scale and changing the mode keep
   radio and display together.
-  Recalling a bookmark without a VFO tunes the source. On an OpenWebRX server,
+  Recalling a bookmark without a VFO tunes the source once. On an OpenWebRX server,
   changing the profile moves the display to the new band.
   VFOs keep their colours after a restart, and the frequency display stops at
   the limits of a source that has them, such as an RTL-SDR.

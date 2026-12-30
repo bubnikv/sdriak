@@ -143,9 +143,13 @@ namespace tuner {
         }
     }
 
-    void iqTuning(double freq) {
+    void requestCenter(double freq) {
         gui::waterfall.setCenterFrequency(freq);
         gui::waterfall.centerFreqMoved = true;
+    }
+
+    void iqTuning(double freq) {
+        requestCenter(freq);
         sigpath::sourceManager.tune(freq);
     }
 

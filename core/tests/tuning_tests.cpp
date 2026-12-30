@@ -9,10 +9,12 @@
 #include <signal_path/signal_path.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <initializer_list>
 #include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -24,7 +26,7 @@ namespace {
     constexpr double kCentre = 7e6;
 
     void equal(double value, double wanted, const std::string& what) {
-        if (std::fabs(value - wanted) > 1e-3) {
+        if (!(std::fabs(value - wanted) <= 1e-3)) { // also NaN
             throw std::runtime_error(what + ": " + std::to_string(value) + ", expected " + std::to_string(wanted));
         }
     }
@@ -210,6 +212,47 @@ namespace {
         // MainWindow then moves the frequency selector and saves the centre.
         expect(gui::waterfall.centerFreqMoved, "IQ only tuning did not report a moved centre");
         source().expectTuned({ 7.1e6 }, "IQ only");
+
+        // As with a dragged scale, the source is left to MainWindow.
+        gui::waterfall.centerFreqMoved = false;
+        tuner::requestCenter(7.2e6);
+        expectCentre(7.2e6, "requested centre");
+        equal(vfo->getOffset(), 10e3, "requested centre, offset");
+        expect(gui::waterfall.centerFreqMoved, "MainWindow does not hear of the requested centre");
+        source().expectTuned({}, "requested centre");
+    }
+
+    // rigctl reads a VFO on its network thread while the user tunes. Whether
+    // that is a data race shows under ThreadSanitizer.
+    void readFromAnotherThread() {
+        Display display;
+        auto* vfo = display.add(create("A"));
+        std::atomic<bool> reading{false}, quit{false}, wrong{false};
+        std::thread reader([&] {
+            while (!quit) {
+                const double offset = sigpath::vfoManager.getOffset("A");
+                const double bandwidth = sigpath::vfoManager.getBandwidth("A");
+                const int reference = sigpath::vfoManager.getReference("A");
+                if (offset < 0 || offset > 1000 || bandwidth < 2000 || bandwidth > 3000 ||
+                    reference < WaterfallVFO::REF_LOWER || reference > WaterfallVFO::REF_UPPER) { wrong = true; }
+                reading = true;
+            }
+        });
+        while (!reading) { std::this_thread::yield(); }
+        for (int i = 0; i <= 1000; i++) {
+            vfo->tuning.setOffset(i);
+            vfo->tuning.setBandwidth(2000 + i);
+            vfo->tuning.setReference(i % 3);
+        }
+        quit = true;
+        reader.join();
+        expect(!wrong, "another thread read a value that was never set");
+        // The last value of every way to change them.
+        vfo->tuning.setReference(WaterfallVFO::REF_LOWER);
+        vfo->tuning.setCenterOffset(5000);
+        equal(sigpath::vfoManager.getOffset("A"), 5000 - 1500, "offset for other threads");
+        equal(sigpath::vfoManager.getBandwidth("A"), 3000, "bandwidth for other threads");
+        equal(sigpath::vfoManager.getReference("A"), WaterfallVFO::REF_LOWER, "reference for other threads");
     }
 
     // A source moves the centre: OpenWebRX when it takes over another profile.
@@ -439,6 +482,7 @@ int main() {
         normalTuning();
         centreTuning();
         iqOnlyTuning();
+        readFromAnotherThread();
         movedCentre();
         lockedTuning();
         reportedFrequency();

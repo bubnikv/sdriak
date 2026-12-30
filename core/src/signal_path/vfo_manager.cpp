@@ -26,7 +26,7 @@ void VFOManager::VFO::setOffset(double offset) {
 }
 
 double VFOManager::VFO::getOffset() {
-    return tuning.state().offset;
+    return tuning.offset();
 }
 
 void VFOManager::VFO::setCenterOffset(double offset) {
@@ -69,11 +69,11 @@ bool VFOManager::VFO::getBandwidthChanged(bool erase) {
 }
 
 double VFOManager::VFO::getBandwidth() {
-    return tuning.state().bandwidth;
+    return tuning.bandwidth();
 }
 
 int VFOManager::VFO::getReference() {
-    return tuning.state().reference;
+    return tuning.reference();
 }
 
 std::string VFOManager::VFO::getName() {
@@ -131,8 +131,7 @@ void VFOManager::setOffset(std::string name, double offset) {
 // The read-only getters below may be called off the UI thread (rigctl's
 // network thread). deleteVFO() erases a VFO from the map under m_vfoMtx before
 // deleting it, so holding the lock keeps the VFO alive for the read. The
-// values themselves are written by the UI thread without the lock; an aligned
-// double or int read is not torn.
+// values themselves are atomic copies, see VfoTuning.
 double VFOManager::getOffset(std::string name) {
     std::lock_guard<std::mutex> lck(m_vfoMtx);
     const auto it = vfos.find(name);
