@@ -12,6 +12,7 @@
 #define HERMES_METIS_TIMEOUT        1000
 #define HERMES_METIS_SIGNATURE      0xEFFE
 #define HERMES_HPSDR_USB_SYNC       0x7F
+#define HERMES_IQ_ENDPOINT          6    // receiver IQ and responses; 4 carries wideband samples
 #define HERMES_I2C_DELAY            50
 #define HERMES_SAMPLES_PER_FRAME    63
 #define HERMES_RX_POLL_MS           100

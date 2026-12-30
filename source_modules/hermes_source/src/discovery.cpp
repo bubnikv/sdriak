@@ -4,7 +4,7 @@ namespace hermes {
     std::vector<Info> discover() {
         // Open a UDP broadcast socket (TODO: Figure out why 255.255.255.255 doesn't work on windows with local = 0.0.0.0)
         auto sock = net::openudp("255.255.255.255", 1024, "0.0.0.0", 0, true);
-        
+
         // Build discovery packet
         uint8_t discoveryPkt[64];
         memset(discoveryPkt, 0, sizeof(discoveryPkt));
@@ -29,7 +29,7 @@ namespace hermes {
             net::Address addr;
             uint8_t resp[1024];
             int len = sock->recv(resp, sizeof(resp), false, HERMES_METIS_TIMEOUT, &addr);
-            
+
             // Give up if timeout or error
             if (len <= 0) { break; }
 
@@ -58,7 +58,7 @@ namespace hermes {
         }
 
         // Close broadcast socket
-        sock->close();        
+        sock->close();
 
         return devices;
     }

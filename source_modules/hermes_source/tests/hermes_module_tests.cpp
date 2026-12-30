@@ -47,6 +47,7 @@ namespace {
         int port = 0;
         std::atomic<bool> muted{false};
         std::atomic<bool> garbled{false}; // sends frames without their sync bytes
+        std::atomic<int> endpoint{HERMES_IQ_ENDPOINT};
         std::atomic<bool> started{false}; // as commanded
 
     private:
@@ -63,6 +64,7 @@ namespace {
                     started = (data[3] & hermes::METIS_CTRL_IQ) != 0;
                     client = from;
                 }
+                iq.endpoint = (uint8_t)endpoint;
                 for (auto& frame : iq.frame) { memset(frame, garbled ? 0 : HERMES_HPSDR_USB_SYNC, 3); }
                 if (started && !muted) { m_socket->send((uint8_t*)&iq, sizeof(iq), &client); }
             }
@@ -119,6 +121,7 @@ namespace {
         device.muted = true;
         expect(!staysPlaying(8s), "still playing 8 s after the device fell silent");
         expect(waitFor(device.started, false), "the device was not told to stop");
+        device.muted = false;
     }
 
     void checkDeviceSendsGarbage(FakeDevice& device) {
@@ -127,6 +130,15 @@ namespace {
         device.garbled = true;
         expect(!staysPlaying(8s), "still playing 8 s after the last valid IQ");
         device.garbled = false;
+    }
+
+    // Like the wideband samples of endpoint 4: not the receiver's IQ.
+    void checkOtherEndpoint(FakeDevice& device) {
+        device.endpoint = 4;
+        gui::mainWindow.setPlayState(true);
+        expect(staysPlaying(1s) && !gui::mainWindow.isPlaying(), "another endpoint was taken for IQ");
+        expect(!staysPlaying(8s), "another endpoint kept Play alive");
+        device.endpoint = HERMES_IQ_ENDPOINT;
     }
 
     void checkDeviceNeverAnswers(FakeDevice& device) {
@@ -194,6 +206,7 @@ int main(int argc, char** argv) {
     if (selected("play")) { failures += report("play and stop", [&] { checkPlayAndStop(device); }); }
     if (selected("lost")) { failures += report("device falls silent", [&] { checkDeviceFallsSilent(device); }); }
     if (selected("garbage")) { failures += report("device sends garbage", [&] { checkDeviceSendsGarbage(device); }); }
+    if (selected("endpoint")) { failures += report("other endpoint", [&] { checkOtherEndpoint(device); }); }
     if (selected("mute")) { failures += report("device never answers", [&] { checkDeviceNeverAnswers(device); }); }
     _DELETE_INSTANCE_(module);
     _END_();

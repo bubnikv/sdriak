@@ -192,9 +192,9 @@ namespace hermes {
             // be decoded from whatever an earlier packet left in rbuf.
             if (len < (int)sizeof(MetisUSBPacket)) { continue; }
 
-            // Ignore anything that's not a USB packet
-            // TODO: Gotta check the endpoint
-            if (htons(pkt->hdr.signature) != HERMES_METIS_SIGNATURE || pkt->hdr.type != METIS_PKT_USB) {
+            // Ignore anything that's not a USB packet with receiver IQ
+            if (htons(pkt->hdr.signature) != HERMES_METIS_SIGNATURE || pkt->hdr.type != METIS_PKT_USB ||
+                pkt->endpoint != HERMES_IQ_ENDPOINT) {
                 continue;
             }
 
