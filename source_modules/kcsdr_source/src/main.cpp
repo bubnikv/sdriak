@@ -13,7 +13,7 @@ SDRPP_MOD_INFO{
     /* Description:     */ "KCSDR Source Module",
     /* Author:          */ "Ryzerth",
     /* Version:         */ 0, 1, 0,
-    /* Max instances    */ -1
+    /* Max instances    */ 1
 };
 
 #define CONCAT(a, b) ((std::string(a) + b).c_str())

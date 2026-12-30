@@ -27,6 +27,7 @@ GUI_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*[<"](?:[^>"]*/)?(?:gui/|im
 WATERFALL = re.compile(r'\bgui::waterfall\b')
 MAIN_WINDOW = re.compile(r'\bgui::mainWindow\b')
 SOURCE_REGISTRATION = re.compile(r'\bregisterSource\s*\(')
+SINGLE_INSTANCE = re.compile(r'\bSDRPP_MOD_INFO\s*\{[^}]*,\s*1\s*\}')
 PRIVATE_PATH = re.compile(r'(?<![\w.:-])private/\w')
 MODULE = re.compile(r'^(\w+_modules/[^/]+)/')
 # Comments, or string literals (kept, so that "//" inside one is not a comment)
@@ -38,6 +39,7 @@ RULES = {
     'module-waterfall-access': 'modules must not use gui::waterfall directly',
     'main-window-access': 'only core/src/gui may use gui::mainWindow; a source reports its play state through sources::PlaybackRequest',
     'source-not-unregistered': 'a module that registers a source must call unregisterSource() in its destructor',
+    'source-instance-limit': 'a module that registers a source must declare 1 as its max instances: a source name has one owner',
     'module-without-tests': 'every module needs a test (add_test() in its CMakeLists.txt)',
     'private-reference': 'public files must not refer to files in the private folder',
 }
@@ -93,6 +95,8 @@ def scan():
             add('module-waterfall-access', module[1], name, code, WATERFALL)
             if 'unregisterSource' not in code:
                 add('source-not-unregistered', module[1], name, code, SOURCE_REGISTRATION)
+            if not SINGLE_INSTANCE.search(code):
+                add('source-instance-limit', module[1], name, code, SOURCE_REGISTRATION)
         if (name.startswith('core/') or module) and not name.startswith('core/src/gui/') and '/tests/' not in name:
             add('main-window-access', module[1] if module else name, name, code, MAIN_WINDOW)
     return found

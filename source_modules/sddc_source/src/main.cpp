@@ -13,7 +13,7 @@ SDRPP_MOD_INFO{
     /* Description:     */ "SDDC Source Module",
     /* Author:          */ "Ryzerth",
     /* Version:         */ 0, 2, 0,
-    /* Max instances    */ -1
+    /* Max instances    */ 1
 };
 
 ConfigManager config;

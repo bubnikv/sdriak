@@ -108,5 +108,6 @@
         "core/src/signal_path/vfo_manager.cpp": 1,
         "core/src/signal_path/vfo_manager.h": 1
     },
+    "source-instance-limit": {},
     "source-not-unregistered": {}
 }
