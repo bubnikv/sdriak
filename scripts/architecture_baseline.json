@@ -12,9 +12,8 @@
     "module-waterfall-access": {
         "decoder_modules/dab_decoder": 2,
         "decoder_modules/radio": 2,
-        "misc_modules/frequency_manager": 7,
+        "misc_modules/frequency_manager": 3,
         "misc_modules/scanner": 4,
-        "misc_modules/spots": 6,
         "source_modules/openwebrx_source": 1,
         "source_modules/qmx_source": 4
     },

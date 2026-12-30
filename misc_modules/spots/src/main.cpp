@@ -3,21 +3,21 @@
 #include <algorithm>
 #include <array>
 #include <condition_variable>
-#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <vector>
 #include <utility>
-#include <utils/freq_formatting.h>
 #include <utils/session_worker.h>
 #include <signal_path/signal_path.h>
 #include <imgui.h>
 #include <module.h>
 #include <gui/gui.h>
+#include <gui/tuner.h>
 #include <gui/style.h>
 #include <core.h>
 #include <config.h>
+#include "spot_labels.h"
 #include "spot_session.h"
 #include "sources/hamqth.h"
 #include "sources/pota.h"
@@ -32,39 +32,12 @@ SDRPP_MOD_INFO{
     /* Max instances    */ -1
 };
 
-bool almost_equal(double a, double b, double epsilon=1.0) {
-    return std::abs(a-b) < epsilon;
-}
-
-std::string format_duration(std::chrono::system_clock::duration duration) {
-    const size_t bufsize = 128;
-    char buf[bufsize];
-    long long sec = std::chrono::duration_cast<std::chrono::seconds>(duration).count();
-    if (sec < 0) { sec = 0; }
-    if (sec < 60) {
-        snprintf(buf, bufsize, "%llds", sec);
-    } else if (sec < 3600) {
-        snprintf(buf, bufsize, "%lldm %02llds", sec/60, sec%60);
-    } else if (sec < 24*3600) {
-        snprintf(buf, bufsize, "%lldh %02lldm", sec/3600, (sec%3600)/60);
-    } else {
-        snprintf(buf, bufsize, "%lldd", sec/(24*3600));
-    }
-    return std::string(buf);
-}
-
 struct SpotSource {
     std::string name;
     std::string label;
     ImU32 color;
     SpotSession::Factory factory;
     bool enabled = false;
-};
-
-struct WaterfallLabel {
-    size_t index;
-    ImVec2 rectMin;
-    ImVec2 rectMax;
 };
 
 namespace {
@@ -119,7 +92,6 @@ class SpotsModule : public ModuleManager::Instance {
 public:
     SpotsModule(std::string name) {
         this->name = name;
-        waterfallLabels.reserve(SpotSession::MaxCandidates);
 
         {
             auto configAccess = config.edit();
@@ -136,19 +108,23 @@ public:
             inst.set("maxSpotLifetime", maxSpotLifetime);
         }
 
-        fftRedrawHandler.ctx = this;
-        fftRedrawHandler.handler = fftRedraw;
-        inputHandler.ctx = this;
-        inputHandler.handler = fftInput;
+        gui::SpectrumLabelStyle style;
+        style.markTuned = true;
+        waterfallLabels.setStyle(style);
+        waterfallLabels.beforeLayout = [this](const gui::SpectrumView& view) { updateLabels(view); };
+        waterfallLabels.onClick = [this](uint64_t id) {
+            if (id >= displayedSpots.size()) { return; }
+            tuner::tune(tuner::TUNER_MODE_NORMAL, sigpath::tuningModel.selectedVfo(), displayedSpots[id].spot.frequency);
+        };
+        waterfallLabels.onTooltip = [this](uint64_t id) {
+            if (id >= displayedSpots.size()) { return gui::SpectrumLabelTooltip{}; }
+            return spotTooltip(displayedSpots[id].spot, std::chrono::system_clock::now());
+        };
 
         gui::menu.registerEntry(name, menuHandler, this, NULL);
-        gui::waterfall.onFFTRedraw.bindHandler(&fftRedrawHandler);
-        gui::waterfall.onInputProcess.bindHandler(&inputHandler);
     }
 
     ~SpotsModule() {
-        gui::waterfall.onFFTRedraw.unbindHandler(&fftRedrawHandler);
-        gui::waterfall.onInputProcess.unbindHandler(&inputHandler);
         gui::menu.removeEntry(name);
         retire();
     }
@@ -187,6 +163,7 @@ public:
     void retire() {
         running = false;
         if (session) { spotRetirement().retire(std::move(session)); }
+        waterfallLabels.setLabels({});
     }
 
     void enable() {
@@ -215,9 +192,24 @@ private:
         if (session) { session->setSources(sourceStates); }
     }
 
-    bool spotVisible(const SpotSession::Entry& entry, std::chrono::system_clock::time_point oldest) const {
-        return spotSources[entry.source].enabled && entry.visibility == sourceStates[entry.source].visibility &&
-               entry.spot.spotTime >= oldest;
+    // In every frame. Asks for the spots of the view and shows those that came.
+    void updateLabels(const gui::SpectrumView& view) {
+        if (!session) { return; }
+        const auto lifetime = std::chrono::minutes(spotLifetime);
+        const SpotSession::ViewRange range{view.low, view.high, lifetime};
+        if ((!lastRange || !(*lastRange == range)) && session->requestView(range)) { lastRange = range; }
+        if (session->takeView(displayedSpots)) { labelsChanged = true; }
+
+        const auto now = std::chrono::system_clock::now();
+        if (!labelsChanged && !(labelExpiry && *labelExpiry < now)) { return; }
+        labelsChanged = false;
+        auto made = makeSpotLabels(displayedSpots, lifetime, now, [this](const SpotSession::Entry& entry) -> std::optional<uint32_t> {
+            const auto& source = spotSources[entry.source];
+            if (!source.enabled || entry.visibility != sourceStates[entry.source].visibility) { return {}; }
+            return source.color;
+        });
+        labelExpiry = made.expiry;
+        waterfallLabels.setLabels(std::move(made.labels));
     }
 
     static void menuHandler(void* ctx) {
@@ -232,6 +224,7 @@ private:
         ImGui::LeftLabel("Spot Lifetime (min)");
         ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
         if (ImGui::SliderInt(("##_spots_spotlifetime_" + _this->name).c_str(), &_this->spotLifetime, 1, _this->maxSpotLifetime)) {
+            _this->labelsChanged = true;
             config.edit().section(_this->name).set("spotLifetime", _this->spotLifetime);
         }
 
@@ -259,6 +252,7 @@ private:
                 std::string colorId = "##_spots_color_" + source.name + _this->name;
                 if (ImGui::ColorEdit4(colorId.c_str(), (float*)&color, ImGuiColorEditFlags_NoInputs)) {
                     source.color = ImGui::ColorConvertFloat4ToU32(color);
+                    _this->labelsChanged = true;
                     config.edit().section(_this->name, "sources", source.name).set("color", source.color);
                 }
 
@@ -267,6 +261,7 @@ private:
                 if (ImGui::Checkbox(enableId.c_str(), &source.enabled)) {
                     config.edit().section(_this->name, "sources", source.name).set("enabled", source.enabled);
                     if (!source.enabled) { ++_this->sourceStates[i].visibility; }
+                    _this->labelsChanged = true;
                     _this->updateSources();
                 }
             }
@@ -293,127 +288,14 @@ private:
         }
     }
 
-    static void fftRedraw(ImGui::WaterFall::FFTRedrawArgs args, void* ctx) {
-        auto& module = *static_cast<SpotsModule*>(ctx);
-        module.waterfallLabels.clear();
-        if (!module.session) { return; }
-
-        const auto lifetime = std::chrono::minutes(module.spotLifetime);
-        const SpotSession::ViewRange range{args.lowFreq, args.highFreq, lifetime};
-        if ((!module.lastRange || !(*module.lastRange == range)) && module.session->requestView(range)) {
-            module.lastRange = range;
-        }
-        module.session->takeView(module.displayedSpots);
-        const auto oldest = std::chrono::system_clock::now() - lifetime;
-
-        std::array<float, 8> laneEnds;
-        laneEnds.fill(-std::numeric_limits<float>::infinity());
-        const float laneHeight = ImGui::GetTextLineHeight() + 2;
-        const double tunedFreq = sigpath::tuningModel.centerFrequency() + sigpath::vfoManager.getOffset(sigpath::tuningModel.selectedVfo());
-        for (size_t i = 0; i < module.displayedSpots.size(); ++i) {
-            const auto& entry = module.displayedSpots[i];
-            const auto& spot = entry.spot;
-            if (!module.spotVisible(entry, oldest) || spot.frequency < range.low || spot.frequency > range.high) { continue; }
-
-            const float x = args.min.x + static_cast<float>(std::round((spot.frequency - range.low) * args.freqToPixelRatio));
-            const ImVec2 nameSize = ImGui::CalcTextSize(spot.label.c_str());
-            const float halfWidth = nameSize.x / 2 + 5;
-            const float left = x - halfWidth;
-            const float right = x + halfWidth;
-            auto lane = std::find_if(laneEnds.begin(), laneEnds.end(), [left](float edge) { return left - 2 >= edge; });
-            if (lane == laneEnds.end()) { continue; }
-            *lane = right;
-            const float y = args.min.y + (lane - laneEnds.begin()) * laneHeight;
-            const ImU32 bgColor = module.spotSources[entry.source].color;
-
-            args.window->DrawList->AddLine(ImVec2(x, y), ImVec2(x, args.max.y), bgColor);
-            const ImVec2 rectMin(left, y);
-            const ImVec2 rectMax(right, y + nameSize.y);
-            const ImVec2 visibleMin(std::clamp(left, args.min.x, args.max.x), rectMin.y);
-            const ImVec2 visibleMax(std::clamp(right, args.min.x, args.max.x), rectMax.y);
-            if (visibleMax.x <= visibleMin.x) { continue; }
-
-            module.waterfallLabels.push_back({i, rectMin, rectMax});
-            if (almost_equal(tunedFreq, spot.frequency)) {
-                args.window->DrawList->AddRectFilledMultiColor(visibleMin, visibleMax, bgColor, bgColor, module.spotBgColorSelected, bgColor);
-            } else {
-                args.window->DrawList->AddRectFilled(visibleMin, visibleMax, bgColor);
-            }
-            args.window->DrawList->AddText(ImVec2(x - nameSize.x / 2, y), module.spotTextColor, spot.label.c_str());
-        }
-    }
-
-    // stuff to check if we click on a label on the waterfall
-    // inspired by freuqency_manager module
-    bool mouseAlreadyDown = false;
-    bool mouseClickedInLabel = false;
-    static void fftInput(ImGui::WaterFall::InputHandlerArgs args, void* ctx) {
-        SpotsModule* _this = (SpotsModule*)ctx;
-        if (_this->mouseClickedInLabel) {
-            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-                _this->mouseClickedInLabel = false;
-            }
-            gui::waterfall.inputHandled = true;
-            return;
-        }
-
-        const Spot* hovered = nullptr;
-        const auto oldest = std::chrono::system_clock::now() - std::chrono::minutes(_this->spotLifetime);
-        for (const auto& label : _this->waterfallLabels) {
-            const auto& entry = _this->displayedSpots[label.index];
-            if (!_this->spotVisible(entry, oldest)) { continue; }
-            const ImVec2 left(std::clamp(label.rectMin.x, args.fftRectMin.x, args.fftRectMax.x), label.rectMin.y);
-            const ImVec2 right(std::clamp(label.rectMax.x, args.fftRectMin.x, args.fftRectMax.x), label.rectMax.y);
-            if (left.x < right.x && ImGui::IsMouseHoveringRect(left, right)) {
-                hovered = &entry.spot;
-                break;
-            }
-        }
-
-        // Check if mouse was already down
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !hovered) {
-            _this->mouseAlreadyDown = true;
-        }
-        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-            _this->mouseAlreadyDown = false;
-            _this->mouseClickedInLabel = false;
-        }
-
-        // If yes, cancel
-        if (_this->mouseAlreadyDown || !hovered) { return; }
-
-        gui::waterfall.inputHandled = true;
-
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-            _this->mouseClickedInLabel = true;
-            tuner::tune(tuner::TUNER_MODE_NORMAL, sigpath::tuningModel.selectedVfo(), hovered->frequency);
-        }
-
-        ImGui::BeginTooltip();
-        ImGui::TextUnformatted(hovered->label.c_str());
-        ImGui::Separator();
-        ImGui::Text("Frequency: %s", utils::formatFreq(hovered->frequency).c_str());
-        ImGui::Text("Location: %s", hovered->location.c_str());
-        ImGui::Text("Spotter: %s", hovered->spotter.c_str());
-        std::string lastSpotted = format_duration(std::chrono::system_clock::now() - hovered->spotTime) + " ago";
-        ImGui::Text("Last spotted: %s", lastSpotted.c_str());
-        ImGui::Text("Comment: %s", hovered->comment.c_str());
-        ImGui::EndTooltip();
-    }
-
     std::string name;
     bool enabled = true;
     bool running = false;
 
     int spotLifetime = 30; // don't display stuff older than this in minutes
     int maxSpotLifetime = 240; // drop spots older than this in minutes
-    ImU32 spotBgColorSelected = IM_COL32(0xFB, 0xAF, 0x00, 255);
-    ImU32 spotTextColor = IM_COL32(0, 0, 0, 255);
 
     bool autoStart = false;
-
-    EventHandler<ImGui::WaterFall::FFTRedrawArgs> fftRedrawHandler;
-    EventHandler<ImGui::WaterFall::InputHandlerArgs> inputHandler;
 
     std::array<SpotSource, SpotSession::SourceCount> spotSources{{
         {"hamqth", "HamQTH ClusterDX", IM_COL32(0x9F, 0xBB, 0xCC, 255), [] { return std::make_unique<HamQTHProvider>(); }},
@@ -425,7 +307,9 @@ private:
     std::unique_ptr<SpotSession> session;
     std::optional<SpotSession::ViewRange> lastRange;
     SpotSession::View displayedSpots;
-    std::vector<WaterfallLabel> waterfallLabels;
+    bool labelsChanged = false; // the settings or displayedSpots
+    std::optional<std::chrono::system_clock::time_point> labelExpiry;
+    gui::SpectrumLabelLayer waterfallLabels{gui::SpectrumLabelRank::Spots};
 };
 
 MOD_EXPORT void _INIT_() {

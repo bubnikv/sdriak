@@ -10,6 +10,7 @@
 #include <utils/flog.h>
 #include <utils/freq_formatting.h>
 #include <gui/gui.h>
+#include <gui/spectrum_labels.h>
 #include <gui/style.h>
 #include <gui/tuner.h>
 #ifdef __ANDROID__
@@ -87,7 +88,8 @@ inline void doZoom(int offset, int width, int inSize, int outSize, const float* 
 }
 
 namespace ImGui {
-    WaterFall::WaterFall(TuningModel* tuning) : m_tuning(tuning ? *tuning : m_ownTuning), selectedVFO(m_tuning.selectedVfo()) {
+    WaterFall::WaterFall(TuningModel* tuning, gui::SpectrumLabels* labels)
+        : m_tuning(tuning ? *tuning : m_ownTuning), m_labels(labels), selectedVFO(m_tuning.selectedVfo()) {
         fftMin = -70.0;
         fftMax = 0.0;
         waterfallMin = -70.0;
@@ -823,6 +825,8 @@ namespace ImGui {
         }
     }
 
+    float WaterFall::bandPlanHeight() const { return ImGui::CalcTextSize("0").y * 2.5f; }
+
     void WaterFall::drawBandPlan() {
         int count = bandplan->bands.size();
         double horizScale = (double)dataWidth / viewBandwidth;
@@ -831,7 +835,7 @@ namespace ImGui {
         bool startVis, endVis;
         uint32_t color, colorTrans;
 
-        float height = ImGui::CalcTextSize("0").y * 2.5f;
+        const float height = bandPlanHeight();
         float bpBottom;
 
         if (bandPlanPos == BANDPLAN_POS_BOTTOM) {
@@ -1042,7 +1046,58 @@ namespace ImGui {
         updateAllVFOs();
     }
 
+    void WaterFall::placeLabels() {
+        gui::SpectrumLabels::Geometry geometry{ fftAreaMin.x, fftAreaMin.y, fftAreaMax.x, fftAreaMax.y };
+        if (bandplan != NULL && bandplanVisible) {
+            (bandPlanPos == BANDPLAN_POS_TOP ? geometry.topInset : geometry.bottomInset) = bandPlanHeight() + 1;
+        }
+        geometry.textHeight = ImGui::GetTextLineHeight();
+        geometry.view = { lowerFreq(), upperFreq() };
+        m_labels->layout(geometry, [](const std::string& text) { return ImGui::CalcTextSize(text.c_str()).x; });
+    }
+
+    void WaterFall::drawLabels() {
+        const ImU32 tunedColor = IM_COL32(0xFB, 0xAF, 0x00, 255);
+        const VfoTuning* selected = m_tuning.findVfo(m_tuning.selectedVfo());
+        const double tuned = getCenterFrequency() + (selected ? selected->offset() : 0.0);
+
+        ImDrawList* list = window->DrawList;
+        list->PushClipRect(fftAreaMin, fftAreaMax, true);
+        for (const auto& place : m_labels->placements()) {
+            const auto& label = place.layer->labels()[place.index];
+            const auto& style = place.layer->style();
+            const ImVec2 min(place.left, place.top);
+            const ImVec2 max(place.right, place.bottom);
+            list->AddLine(ImVec2(place.line, style.top ? place.bottom : fftAreaMin.y),
+                          ImVec2(place.line, style.top ? fftAreaMax.y : place.top), label.color);
+            if (style.filled) {
+                const bool mark = style.markTuned && std::abs(tuned - label.frequency) < 1.0;
+                list->AddRectFilledMultiColor(min, max, label.color, label.color, mark ? tunedColor : label.color, label.color);
+            }
+            list->AddText(ImVec2(place.text, place.top), style.filled ? IM_COL32(0, 0, 0, 255) : label.color, label.text.c_str());
+        }
+        list->PopClipRect();
+    }
+
     void WaterFall::draw() {
+        if (!m_labels) {
+            drawContents();
+            return;
+        }
+        // The layers' callbacks run outside of the locks.
+        m_labels->prepare({ lowerFreq(), upperFreq() });
+        drawContents();
+        m_labels->dispatchClick();
+        if (const auto tooltip = m_labels->tooltip()) {
+            ImGui::BeginTooltip();
+            ImGui::TextUnformatted(tooltip->title.c_str());
+            ImGui::Separator();
+            for (const auto& line : tooltip->lines) { ImGui::TextUnformatted(line.c_str()); }
+            ImGui::EndTooltip();
+        }
+    }
+
+    void WaterFall::drawContents() {
         std::lock_guard<std::recursive_mutex> lock(buf_mtx);
         window = GetCurrentWindow();
 
@@ -1118,6 +1173,12 @@ namespace ImGui {
             args.freqToPixelRatio = (double)dataWidth / viewBandwidth;
             args.pixelToFreqRatio = viewBandwidth / (double)dataWidth;
             onInputProcess.emit(args);
+            if (m_labels && !inputHandled) {
+                placeLabels();
+                const ImVec2 mouse = ImGui::GetMousePos();
+                inputHandled = m_labels->pointer(mouse.x, mouse.y, ImGui::IsMouseClicked(ImGuiMouseButton_Left),
+                                                 ImGui::IsMouseDown(ImGuiMouseButton_Left));
+            }
             if (!inputHandled) { processInputs(fftResizePillVisible, fftResizePillCenter); }
         }
         else {
@@ -1131,11 +1192,16 @@ namespace ImGui {
             mouseInFFT = false;
             mouseInWaterfall = false;
             fftResizePending = false;
+            if (m_labels) { m_labels->pointerAway(ImGui::IsMouseDown(ImGuiMouseButton_Left)); }
         }
 
         updateAllVFOs(true);
 
         drawFFT();
+        if (m_labels) {
+            placeLabels(); // the input may have moved the view
+            drawLabels();
+        }
         if (waterfallVisible) {
             drawWaterfall();
         }

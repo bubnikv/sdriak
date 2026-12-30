@@ -23,15 +23,6 @@ struct WaterfallBookmark {
     std::string bookmarkName;
     ImU32 color;
     FrequencyBookmark bookmark;
-    // Label rectangle cached during FFT redraw, reused for mouse hit-testing.
-    // Set to an empty rect when the label is not drawn.
-    ImVec2 clampedRectMin;
-    ImVec2 clampedRectMax;
-};
-
-struct BookmarkRectangle {
-    double min;
-    double max;
 };
 
 FrequencyBookmark bookmarkFromJson(const json& j);

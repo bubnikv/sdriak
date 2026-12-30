@@ -16,6 +16,10 @@
 
 #define WATERFALL_RESOLUTION 1000000
 
+namespace gui {
+    class SpectrumLabels;
+}
+
 namespace ImGui {
     // How a waterfall shows one VFO of the tuning model.
     class WaterfallVFO {
@@ -85,11 +89,13 @@ namespace ImGui {
     class WaterFall {
         TuningModel m_ownTuning; // before the members that refer to it
         TuningModel& m_tuning;
+        gui::SpectrumLabels* const m_labels;
 
     public:
         // Shows and changes this tuning, which must outlive the widget. Without
-        // one, the widget has its own.
-        explicit WaterFall(TuningModel* tuning = nullptr);
+        // one, the widget has its own. The same for the labels; without them, it
+        // shows none.
+        explicit WaterFall(TuningModel* tuning = nullptr, gui::SpectrumLabels* labels = nullptr);
 
         void init();
 
@@ -245,10 +251,14 @@ namespace ImGui {
         ImVec2 wfMax;
 
     private:
+        void drawContents();
+        void placeLabels();
+        void drawLabels();
         void drawWaterfall();
         void drawFFT();
         void drawVFOs();
         void drawBandPlan();
+        float bandPlanHeight() const;
         void processInputs(bool fftResizePillVisible, const ImVec2& fftResizePillCenter);
         // Pan the view by viewDelta Hz: positive moves the view up in frequency, sliding the
         // spectrum left on screen. Callers negate as their input device requires.

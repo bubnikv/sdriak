@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstring>
 #include "bookmark.h"
+#include "bookmark_labels.h"
 #include "schedule.h"
 
 SDRPP_MOD_INFO{
@@ -65,19 +66,20 @@ public:
         loadByName(selList);
         refreshWaterfallBookmarks();
 
-        fftRedrawHandler.ctx = this;
-        fftRedrawHandler.handler = fftRedraw;
+        waterfallLabels.beforeLayout = [this](const gui::SpectrumView&) { updateLabels(); };
+        waterfallLabels.onClick = [this](uint64_t id) { labelClicked(id); };
+        waterfallLabels.onTooltip = [this](uint64_t id) {
+            return id < waterfallBookmarks.size() ? bookmarkTooltip(waterfallBookmarks[id]) : gui::SpectrumLabelTooltip{};
+        };
         inputHandler.ctx = this;
         inputHandler.handler = fftInput;
 
         gui::menu.registerEntry(name, menuHandler, this, NULL);
-        gui::waterfall.onFFTRedraw.bindHandler(&fftRedrawHandler);
         gui::waterfall.onInputProcess.bindHandler(&inputHandler);
     }
 
     ~FrequencyManagerModule() {
         gui::menu.removeEntry(name);
-        gui::waterfall.onFFTRedraw.unbindHandler(&fftRedrawHandler);
         gui::waterfall.onInputProcess.unbindHandler(&inputHandler);
     }
 
@@ -501,12 +503,11 @@ private:
             for (auto [bookmarkName, bm] : list["bookmarks"].items()) {
                 wbm.bookmarkName = bookmarkName;
                 wbm.bookmark = bookmarkFromJson(bm);
-                wbm.clampedRectMin = ImVec2(-1, -1);
-                wbm.clampedRectMax = ImVec2(-1, -1);
                 waterfallBookmarks.push_back(wbm);
             }
         }
         std::sort(waterfallBookmarks.begin(), waterfallBookmarks.end(), compareWaterfallBookmarks);
+        labelsChanged = true;
     }
 
     void loadFirst() {
@@ -841,98 +842,42 @@ private:
         }
     }
 
-    static void fftRedraw(ImGui::WaterFall::FFTRedrawArgs args, void* ctx) {
-        FrequencyManagerModule* _this = (FrequencyManagerModule*)ctx;
-        if (_this->bookmarkDisplayMode == BOOKMARK_DISP_MODE_OFF) { return; }
+    // In every frame. Shows the changed settings and bookmarks, and the schedule
+    // when the minute changes.
+    void updateLabels() {
+        gui::SpectrumLabelStyle style;
+        style.top = bookmarkDisplayMode != BOOKMARK_DISP_MODE_BOTTOM;
+        style.rows = bookmarkDisplayMode == BOOKMARK_DISP_MODE_OFF ? 0 : std::clamp<int>(bookmarkRows, 0, MAX_ROWS - 1) + 1;
+        style.filled = bookmarkRectangle;
+        style.centered = bookmarkCentered;
+        style.pileUp = !bookmarkNoClutter;
+        waterfallLabels.setStyle(style);
 
-        // Rectangles already placed on each label row, for overlap avoidance
-        std::vector<BookmarkRectangle> rowRects[MAX_ROWS];
-        int lastRow = std::clamp<int>(_this->bookmarkRows, 0, MAX_ROWS - 1);
-
-        int now = getUTCTime();
-        int weekDay = getWeekDay();
-        bool top = (_this->bookmarkDisplayMode == BOOKMARK_DISP_MODE_TOP);
-
-        auto overlapsRow = [](const std::vector<BookmarkRectangle>& row, double minX, double maxX) {
-            for (const auto& r : row) {
-                if (minX <= r.max && maxX >= r.min) { return true; }
-            }
-            return false;
-        };
-
-        for (auto& bm : _this->waterfallBookmarks) {
-            // Invalidate the cached hit-test rectangle; it's set again if the label is drawn
-            bm.clampedRectMin = ImVec2(-1, -1);
-            bm.clampedRectMax = ImVec2(-1, -1);
-
-            if (bm.bookmark.frequency < args.lowFreq || bm.bookmark.frequency > args.highFreq) { continue; }
-
-            double centerXpos = args.min.x + std::round((bm.bookmark.frequency - args.lowFreq) * args.freqToPixelRatio);
-            ImVec2 nameSize = ImGui::CalcTextSize(bm.bookmarkName.c_str());
-
-            double bmMinX, bmMaxX;
-            if (_this->bookmarkCentered) {
-                bmMinX = centerXpos - (nameSize.x / 2) - 5;
-                bmMaxX = centerXpos + (nameSize.x / 2) + 5;
-            }
-            else {
-                bmMinX = centerXpos - 5;
-                bmMaxX = centerXpos + nameSize.x + 5;
-            }
-
-            // Find the first row where the label doesn't overlap an already placed one
-            int row = -1;
-            for (int i = 0; i <= lastRow; i++) {
-                if (!overlapsRow(rowRects[i], bmMinX, bmMaxX)) {
-                    row = i;
-                    break;
-                }
-            }
-            if (row < 0) {
-                // All rows collide: either skip the label or pile it up on the last row
-                if (_this->bookmarkNoClutter) { continue; }
-                row = lastRow;
-            }
-
-            // Skip labels that would end up outside of the FFT area
-            float rowTop = top ? (args.min.y + (nameSize.y * row)) : (args.max.y - (nameSize.y * (row + 1)));
-            float rowBottom = rowTop + nameSize.y;
-            if (top && rowBottom >= args.max.y) { continue; }
-            if (!top && rowTop <= args.min.y) { continue; }
-
-            bm.clampedRectMin = ImVec2(std::clamp<double>(bmMinX, args.min.x, args.max.x), rowTop);
-            bm.clampedRectMax = ImVec2(std::clamp<double>(bmMaxX, args.min.x, args.max.x), rowBottom);
-
-            rowRects[row].push_back(BookmarkRectangle{ bmMinX, bmMaxX });
-
-            ImU32 bookmarkColor = bm.color;
-            if (!bookmarkOnline(bm.bookmark, now, weekDay)) {
-                bookmarkColor = IM_COL32(128, 128, 128, 255);
-            }
-            ImU32 bookmarkTextColor = IM_COL32(0, 0, 0, 255);
-            if (_this->bookmarkRectangle) {
-                args.window->DrawList->AddRectFilled(bm.clampedRectMin, bm.clampedRectMax, bookmarkColor);
-            }
-            else {
-                bookmarkTextColor = bookmarkColor;
-            }
-
-            if (top) {
-                args.window->DrawList->AddLine(ImVec2(centerXpos, rowBottom), ImVec2(centerXpos, args.max.y), bookmarkColor);
-            }
-            else {
-                args.window->DrawList->AddLine(ImVec2(centerXpos, args.min.y), ImVec2(centerXpos, rowTop), bookmarkColor);
-            }
-
-            float textX = _this->bookmarkCentered ? (centerXpos - (nameSize.x / 2)) : (bmMinX + 6);
-            if (textX >= args.min.x && (textX + nameSize.x) <= args.max.x) {
-                args.window->DrawList->AddText(ImVec2(textX, rowTop), bookmarkTextColor, bm.bookmarkName.c_str());
-            }
-        }
+        const std::pair<int, int> time{ getWeekDay(), getUTCTime() };
+        if (!labelsChanged && time == labelTime) { return; }
+        labelsChanged = false;
+        labelTime = time;
+        waterfallLabels.setLabels(makeBookmarkLabels(waterfallBookmarks, time.second, time.first));
     }
 
-    bool mouseAlreadyDown = false;
-    bool mouseClickedInLabel = false;
+    void labelClicked(uint64_t id) {
+        if (id >= waterfallBookmarks.size()) { return; }
+        const WaterfallBookmark clicked = waterfallBookmarks[id];
+        applyBookmark(clicked.bookmark, sigpath::tuningModel.selectedVfo());
+
+        // If the clicked bookmark belongs to another list, switch to it
+        if (clicked.listName != selectedListName) {
+            loadByName(clicked.listName);
+            config.edit().set("selectedList", selectedListName);
+        }
+
+        // Select the clicked bookmark in the manager list
+        for (auto& [bookmarkName, bm] : bookmarks) {
+            bm.selected = (bookmarkName == clicked.bookmarkName);
+        }
+        scrollToClickedBookmark = true;
+    }
+
     static void fftInput(ImGui::WaterFall::InputHandlerArgs args, void* ctx) {
         FrequencyManagerModule* _this = (FrequencyManagerModule*)ctx;
 
@@ -959,93 +904,8 @@ private:
                 _this->ensureMenuExpanded();
 
                 gui::waterfall.inputHandled = true;
-                return;
             }
         }
-
-        if (_this->bookmarkDisplayMode == BOOKMARK_DISP_MODE_OFF) { return; }
-
-        if (_this->mouseClickedInLabel) {
-            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-                _this->mouseClickedInLabel = false;
-            }
-            gui::waterfall.inputHandled = true;
-            return;
-        }
-
-        // Check the label rectangles cached during the FFT redraw for a hovered bookmark
-        bool inALabel = false;
-        WaterfallBookmark hoveredBookmark;
-        std::string hoveredBookmarkName;
-
-        for (auto& bm : _this->waterfallBookmarks) {
-            if (bm.clampedRectMax.x - bm.clampedRectMin.x <= 0) { continue; }
-            if (ImGui::IsMouseHoveringRect(bm.clampedRectMin, bm.clampedRectMax)) {
-                inALabel = true;
-                hoveredBookmark = bm;
-                hoveredBookmarkName = bm.bookmarkName;
-            }
-        }
-
-        // Check if mouse was already down
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !inALabel) {
-            _this->mouseAlreadyDown = true;
-        }
-        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-            _this->mouseAlreadyDown = false;
-            _this->mouseClickedInLabel = false;
-        }
-
-        // If yes, cancel
-        if (_this->mouseAlreadyDown || !inALabel) { return; }
-
-        gui::waterfall.inputHandled = true;
-
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-            _this->mouseClickedInLabel = true;
-            applyBookmark(hoveredBookmark.bookmark, sigpath::tuningModel.selectedVfo());
-
-            // If the clicked bookmark belongs to another list, switch to it
-            if (hoveredBookmark.listName != _this->selectedListName) {
-                _this->loadByName(hoveredBookmark.listName);
-                config.edit().set("selectedList", _this->selectedListName);
-            }
-
-            // Select the clicked bookmark in the manager list
-            for (auto& [name, bm] : _this->bookmarks) {
-                bm.selected = (name == hoveredBookmarkName);
-            }
-            _this->scrollToClickedBookmark = true;
-        }
-
-        ImGui::BeginTooltip();
-        ImGui::TextUnformatted(hoveredBookmarkName.c_str());
-        ImGui::Separator();
-        ImGui::Text("List: %s", hoveredBookmark.listName.c_str());
-        ImGui::Text("Frequency: %s", utils::formatFreq(hoveredBookmark.bookmark.frequency).c_str());
-        ImGui::Text("Bandwidth: %s", utils::formatFreq(hoveredBookmark.bookmark.bandwidth).c_str());
-        ImGui::Text("Mode: %s", radioModeName(hoveredBookmark.bookmark.mode));
-        if (hoveredBookmark.bookmark.startTime != 0 || hoveredBookmark.bookmark.endTime != 0) {
-            ImGui::Text("Time: %04d - %04d UTC", hoveredBookmark.bookmark.startTime, hoveredBookmark.bookmark.endTime);
-        }
-        bool allDays = true;
-        for (int i = 0; i < 7; i++) { allDays &= hoveredBookmark.bookmark.days[i]; }
-        if (!allDays) {
-            const char dayLetters[7] = { 'S', 'M', 'T', 'W', 'T', 'F', 'S' };
-            char bookmarkDays[8];
-            bookmarkDays[7] = 0;
-            for (int i = 0; i < 7; i++) {
-                bookmarkDays[i] = hoveredBookmark.bookmark.days[i] ? dayLetters[i] : '-';
-            }
-            ImGui::Text("Days: %s", bookmarkDays);
-        }
-        if (!hoveredBookmark.bookmark.geoinfo.empty()) {
-            ImGui::Text("Geo info: %s", hoveredBookmark.bookmark.geoinfo.c_str());
-        }
-        if (!hoveredBookmark.bookmark.notes.empty()) {
-            ImGui::Text("Notes: %s", hoveredBookmark.bookmark.notes.c_str());
-        }
-        ImGui::EndTooltip();
     }
 
     json exportedBookmarks;
@@ -1126,7 +986,6 @@ private:
     bool deleteListOpen = false;
     bool deleteBookmarksOpen = false;
 
-    EventHandler<ImGui::WaterFall::FFTRedrawArgs> fftRedrawHandler;
     EventHandler<ImGui::WaterFall::InputHandlerArgs> inputHandler;
 
     std::map<std::string, FrequencyBookmark> bookmarks;
@@ -1149,6 +1008,9 @@ private:
     ImVec4 editedListColor;
 
     std::vector<WaterfallBookmark> waterfallBookmarks;
+    bool labelsChanged = false;           // waterfallBookmarks
+    std::pair<int, int> labelTime{-1, -1}; // day and time they were last shown for
+    gui::SpectrumLabelLayer waterfallLabels{gui::SpectrumLabelRank::Bookmarks};
 
     int bookmarkDisplayMode = 0;
     int bookmarkRows = 0;

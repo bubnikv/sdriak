@@ -111,6 +111,14 @@ One receiver at a time, with pauses.
 - [ ] **Dialogs over the spectrum** (`popup_dialog.cpp`). While a bookmark, a
   frequency offset, SDRplay's AGC parameters or an OpenWebRX profile is edited,
   clicks, the wheel and the arrow keys do not tune.
+- [ ] **Bookmarks and spots on one label layer** (`spectrum_labels.h`). Shown together
+  at the top, they do not cover each other: bookmarks take the first rows. Each display
+  setting of the bookmarks works, and a click selects the bookmark in its list. A
+  right-click still offers a new bookmark. Spots appear at their
+  frequencies, follow panning and zooming, keep clear of the band plan at the top
+  and are cut off at the edges of the FFT. A click tunes the selected VFO once and
+  marks the spot; the tooltip shows it. Dragging the spectrum or a VFO across a
+  spot goes on. On Android, a tap on a spot tunes.
 - [ ] **DAB start and reconfiguration** (`c90e8e9e`, `da82c60a`). Enable DAB and
   play an ensemble; replay the Bayern recording across its reconfiguration.
 - [ ] **Audio NR2** (`54d988f0`). Switch it on during long playback: the delay
