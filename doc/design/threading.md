@@ -79,7 +79,8 @@ GL.
 
 `postAt(when, task)` holds a task back until `when`; the first drain at or after
 that time queues it behind the tasks already waiting. Held tasks have their own
-limit of 1024 and are not counted as pending.
+limit of 1024 and are not counted as pending. `withdraw(id)` removes one before
+its time.
 
 A module uses [`gui::UiTimer`](../../core/src/gui/ui_timer.h), which owns its
 callback: stopping, restarting or destroying the timer cancels the wait.

@@ -37,7 +37,7 @@ namespace sources {
         catch (...) {
             flog::error("Stopping the source failed too");
         }
-        fail(reason);
+        setFailure(attempt, reason);
     }
 
     void PlaybackSession::stop() {
@@ -58,7 +58,14 @@ namespace sources {
     }
 
     void PlaybackSession::fail(std::string reason) {
+        const auto attempt = m_attempt;
         stop();
+        setFailure(attempt, std::move(reason));
+    }
+
+    void PlaybackSession::setFailure(uint64_t attempt, std::string reason) {
+        // Stopping may have started a newer play, which has not failed.
+        if (attempt != m_attempt) { return; }
         m_failure = std::move(reason);
         m_failedAt = Clock::now();
     }

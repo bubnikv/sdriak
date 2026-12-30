@@ -2,6 +2,7 @@
 
 #include <gui/ui_dispatcher.h>
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <utility>
@@ -24,17 +25,24 @@ namespace gui {
             : m_dispatcher(dispatcher), m_callback(std::make_shared<const std::function<void()>>(std::move(callback))) {}
         UiTimer(const UiTimer&) = delete;
         UiTimer& operator=(const UiTimer&) = delete;
+        ~UiTimer() { stop(); }
 
         // Replaces the time of a waiting timer. False if the dispatcher
         // rejects it, as in the headless server; the timer is stopped then.
         bool start(Clock::time_point when) {
-            m_wait = std::make_shared<UiTimer*>(this);
-            if (m_dispatcher.postAt(when, [wait = std::weak_ptr<UiTimer*>(m_wait)] { fire(wait); })) { return true; }
             stop();
-            return false;
+            auto wait = std::make_shared<UiTimer*>(this);
+            m_task = m_dispatcher.postAt(when, [wait = std::weak_ptr<UiTimer*>(wait)] { fire(wait); });
+            if (!m_task) { return false; }
+            m_wait = std::move(wait);
+            return true;
         }
 
-        void stop() { m_wait.reset(); }
+        void stop() {
+            if (!m_wait) { return; }
+            m_wait.reset(); // for a task that is in the queue already
+            m_dispatcher.withdraw(m_task);
+        }
 
     private:
         static void fire(const std::weak_ptr<UiTimer*>& wait) {
@@ -43,12 +51,13 @@ namespace gui {
             if (!current) { return; }
             UiTimer& timer = **current;
             const auto callback = timer.m_callback; // outlives a timer destroyed by it
-            timer.stop();
+            timer.m_wait.reset();
             (*callback)();
         }
 
         UiDispatcher& m_dispatcher;
         const std::shared_ptr<const std::function<void()>> m_callback;
         std::shared_ptr<UiTimer*> m_wait; // held while the timer waits
+        uint64_t m_task = 0;              // of the dispatcher, while m_wait is held
     };
 }

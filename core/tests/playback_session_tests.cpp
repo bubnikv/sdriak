@@ -146,6 +146,25 @@ namespace {
         expect(g.session.failure() == "no device", "the exception replaced the reason of the source");
         expect(g.events == Events{"start", "stop"}, "a failed source was stopped twice");
     }
+
+    // Stopping the failed play starts another one, which goes on.
+    void playAgainWhileFailing() {
+        for (const bool throws : {false, true}) {
+            Fixture f;
+            f.onStart = [&] {
+                if (throws) { throw std::runtime_error("no such device"); }
+                f.session.fail("no device");
+            };
+            f.onStop = [&] {
+                f.onStop = nullptr;
+                f.onStart = nullptr;
+                f.session.play();
+            };
+            f.session.play();
+            expect(f.session.isPlaying() && f.session.failure().empty(), "a failed play ended the next one");
+            expect(f.events == Events{"start", "stop", "start", "playing"}, "the next play was stopped");
+        }
+    }
 }
 
 int main() {
@@ -157,5 +176,6 @@ int main() {
         playAgainWhileStarting();
         startThatThrows();
         startThatThrowsAfterItEnded();
+        playAgainWhileFailing();
     });
 }

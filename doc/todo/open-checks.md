@@ -25,6 +25,10 @@ not tried. No later commit records the check; ordinary use may have covered it.
 - [ ] **Activity kept across configuration changes** (`6fcf9265`, `6288439c`).
   Split screen, folding, dark mode and display size while playing: the audio goes
   on and the scale is right.
+- [ ] **Playback restarted on resume** (`backend.cpp`). Playing, with "Restart Radio
+  on Resume" on: switch apps and return, then the same after the activity was
+  destroyed ("Don't keep activities"): playback goes on both times. Stopped
+  before switching: it stays stopped.
 - [ ] **System proxy** (`117f4b7a`). With a Wi-Fi proxy set, a networked source
   connects through it.
 - [ ] **Dear ImGui 1.91.9b** (`24ebbe5b`). Menus, text input and gestures work.

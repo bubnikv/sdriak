@@ -167,6 +167,8 @@ private:
         if (!client) {
             client = session->client();
             if (!client) { return true; }
+            // The sender may be gone already.
+            if (const auto* reason = client->failureReason()) { return failPlayback(reason); }
             // Playing once connected: the sender may start much later, so
             // there is no deadline for the first IQ.
             playback.startedStreaming();

@@ -272,6 +272,30 @@ namespace {
         dispatcher.close();
         expect(!timer.start(begin + 580ms), "a closed dispatcher accepted a timer");
     }
+
+    // A timer that is started again, stopped or destroyed leaves nothing
+    // behind that would fill the queue until its old time has come.
+    void checkWithdrawnTimers() {
+        const auto begin = testTime = Clock::time_point{};
+        gui::UiDispatcher dispatcher([] { return testTime; });
+        dispatcher.open();
+        int fired = 0;
+        gui::UiTimer timer([&] { ++fired; }, dispatcher), other([&] { ++fired; }, dispatcher);
+        bool accepted = true;
+        for (std::size_t i = 0; i < gui::UiDispatcher::kMaxPendingTasks; ++i) {
+            accepted &= timer.start(begin + 1h);
+            if (i % 2) { timer.stop(); }
+            gui::UiTimer gone([] {}, dispatcher);
+            accepted &= gone.start(begin + 1h);
+        }
+        accepted &= timer.start(begin + 1s) && other.start(begin + 1s);
+        expect(accepted, "withdrawn timers fill the queue");
+        testTime = begin + 1s;
+        dispatcher.drain();
+        expect(fired == 2, "the timers that were left did not fire once each");
+        expect(dispatcher.untilNextDue(2h) == 2h, "a withdrawn timer still wakes the app loop");
+        dispatcher.close();
+    }
 }
 
 int main() {
@@ -283,5 +307,6 @@ int main() {
         checkWakeHandler();
         checkDelayedTasks();
         checkTimer();
+        checkWithdrawnTimers();
     });
 }

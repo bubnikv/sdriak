@@ -9,6 +9,7 @@
 #include <gui/gui.h>
 #include <gui/ui_dispatcher.h>
 #include <module.h>
+#include <signal_path/playback_session.h>
 #include <signal_path/signal_path.h>
 
 #include <cstdint>
@@ -68,6 +69,23 @@ namespace {
         expect(!gui::mainWindow.playbackRequested(), "Stop did not stop");
     }
 
+    // The sender is gone before the app loop hears of the connection.
+    void checkClosedConnection(net::Listener& listener) {
+        int announced = 0;
+        EventHandler<bool> handler{ [](bool, void* ctx) { ++*static_cast<int*>(ctx); }, &announced };
+        auto& changed = sources::playbackSession().onPlayingChanged;
+        play();
+        auto peer = listener.accept(nullptr, 2000);
+        expect(bool(peer), "the module did not connect");
+        peer->close();
+        std::this_thread::sleep_for(300ms);
+        changed.bindHandler(&handler);
+        const bool ended = !staysPlaying(2s);
+        changed.unbindHandler(&handler);
+        expect(ended, "still playing without a sender");
+        expect(announced == 0, "a closed connection was announced as playing");
+    }
+
     void checkRefusedConnection() {
         play();
         expect(!staysPlaying(7s), "playing without a connection");
@@ -120,6 +138,7 @@ int main() {
     auto* module = _CREATE_INSTANCE_("test");
     sigpath::sourceManager.selectSource("Network");
     int failures = report("lost connection", [&] { checkLostConnection(*listener); });
+    failures += report("closed connection", [&] { checkClosedConnection(*listener); });
     listener->stop();
     failures += report("refused connection", checkRefusedConnection);
     _DELETE_INSTANCE_(module);

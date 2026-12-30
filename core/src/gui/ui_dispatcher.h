@@ -70,10 +70,14 @@ namespace gui {
 
         // Any thread. Like post(), but the task joins the queue in the first
         // drain() at or after the given time. It does not count as pending
-        // before that. A task cannot be withdrawn; UiTimer can. It outlives
-        // close(): modules live on when Android restarts the UI, so it runs
-        // after the next open().
-        [[nodiscard]] bool postAt(Clock::time_point when, Task task);
+        // before that. It outlives close(): modules live on when Android
+        // restarts the UI, so it runs after the next open(). Returns the id
+        // for withdraw(), zero if the task was rejected.
+        [[nodiscard]] uint64_t postAt(Clock::time_point when, Task task);
+        // Any thread. Removes a postAt() task that is not due yet. One that has
+        // joined the queue still runs, so the task must check for itself
+        // whether it is wanted, as UiTimer does.
+        void withdraw(uint64_t id);
 
         // App thread. How long the app loop may block without delaying a
         // postAt() task, at most limit. Zero while producers hold the lock.
@@ -101,6 +105,12 @@ namespace gui {
             Task task;
             Clock::time_point queuedAt;
             std::optional<Clock::time_point> due; // from postAt()
+            uint64_t id = 0;                      // from postAt()
+        };
+
+        struct Delayed {
+            uint64_t id;
+            Task task;
         };
 
         // Unlocks, logs and returns false if the task is rejected.
@@ -114,7 +124,8 @@ namespace gui {
         bool m_postingEnabled = false;
         std::atomic<uint64_t> m_generation{0};
         std::deque<Entry> m_tasks;
-        std::multimap<Clock::time_point, Task> m_delayed; // tasks due at the same time stay in order
+        std::multimap<Clock::time_point, Delayed> m_delayed; // tasks due at the same time stay in order
+        uint64_t m_lastDelayedId = 0;
         Task m_wake;
         std::array<std::optional<Clock::time_point>, static_cast<std::size_t>(Rejection::Count)> m_nextRejectionLog{};
         // Queue counters are protected by m_mutex. Execution counters are

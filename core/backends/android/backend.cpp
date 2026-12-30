@@ -17,6 +17,7 @@
 #include <stdint.h>
 #include <algorithm>
 #include <atomic>
+#include <utility>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -61,7 +62,7 @@ namespace backend {
     // EGL and ImGui contexts, so APP_CMD_INIT_WINDOW must not.
     static bool waitingForWindow = false;
     static bool wasPlayingBeforeSuspend = false;
-    static bool resumePending = false; // announced by the render loop
+    static bool resumePending = false; // handled by the render loop
     static bool restartOnResume = true;
     static common::ScaleState scaleState;
     // Sleep-reset heartbeat state — accessed only from the app thread (same thread as render loop).
@@ -219,7 +220,9 @@ namespace backend {
         case APP_CMD_PAUSE:
             flog::warn("APP_CMD_PAUSE");
             handleImGuiAppFocusChange(false);
-            wasPlayingBeforeSuspend = gui::mainWindow.playbackRequested();
+            // A resume that the render loop has not handled yet has not
+            // restarted playback either: keep what the last pause found.
+            if (!resumePending) { wasPlayingBeforeSuspend = gui::mainWindow.playbackRequested(); }
             // Android may kill the process while it is backgrounded. Commit
             // while the radio interface is still alive, then force the config
             // to disk instead of waiting for the auto-save interval.
@@ -237,13 +240,6 @@ namespace backend {
             resumePending = true;
             if (sleepScreenDimmed) {
                 resetSleepToActive();
-            }
-            {
-                bool shouldRestart = wasPlayingBeforeSuspend && restartOnResume;
-                wasPlayingBeforeSuspend = false;
-                if (shouldRestart) {
-                    gui::mainWindow.setPlayState(true);
-                }
             }
             break;
         case APP_CMD_INIT_WINDOW:
@@ -959,9 +955,13 @@ namespace backend {
             }
 
             // Not in the event handler: it also runs before the dispatcher is
-            // open, which would reject the timers started on resume.
+            // open, which would reject the restart of playback and the timers
+            // started on resume.
             if (resumePending) {
                 resumePending = false;
+                if (std::exchange(wasPlayingBeforeSuspend, false) && restartOnResume) {
+                    gui::mainWindow.setPlayState(true);
+                }
                 gui::setAppSuspended(false);
             }
 

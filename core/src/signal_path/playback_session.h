@@ -64,6 +64,7 @@ namespace sources {
 
     private:
         void startThrew(uint64_t attempt, const char* reason);
+        void setFailure(uint64_t attempt, std::string reason);
 
         Receiver& m_receiver;
         std::atomic<State> m_state{State::Stopped};
