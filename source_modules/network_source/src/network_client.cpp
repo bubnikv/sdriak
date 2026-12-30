@@ -117,8 +117,13 @@ namespace network_source {
 
     std::unique_ptr<Session> openSession(Settings settings, std::shared_ptr<Client::Stream> output) {
         return Session::open([settings = std::move(settings), output = std::move(output)](const std::atomic<bool>& cancelled) -> std::unique_ptr<Client> {
-            auto socket = settings.udp ? net::openudp("0.0.0.0", settings.port, settings.host, settings.port, true)
-                                       : net::connect(settings.host, settings.port, CONNECT_TIMEOUT_MS);
+            std::shared_ptr<net::Socket> socket;
+            if (settings.udp) {
+                const auto local = net::resolveAddress(settings.host, settings.port, CONNECT_TIMEOUT_MS);
+                if (cancelled) { return nullptr; }
+                socket = net::openudp(net::Address(net::IP_t{0}, settings.port), local, true);
+            }
+            else { socket = net::connect(settings.host, settings.port, CONNECT_TIMEOUT_MS); }
             if (cancelled) { return nullptr; }
             return std::make_unique<Client>(std::move(socket), settings, *output, cancelled);
         });
