@@ -89,6 +89,9 @@ namespace {
         client.expect("F VFOA 14080000", "RPRT 0");
         ui();
         client.expect("f currVFO", "14080000");
+        client.expect("F 14080000\r", "RPRT 0"); // typed in telnet
+        ui();
+        client.expect("f", "14080000");
         client.expect("V VFOA", "RPRT 0");
         client.expect("V nonsense", "RPRT -1");
     }
@@ -98,6 +101,9 @@ namespace {
         client.expect("F 7000000 1", "RPRT -1");
         client.expect("F abc", "RPRT -1");
         client.expect("F 99999999999999999999", "RPRT -1");
+        for (const char* command : { "F 7020000oops", "F 7020000.5oops", "F 7020000.1.2", "F -7020000", "F .", "F 7e6" }) {
+            client.expect(command, "RPRT -1");
+        }
         client.expect("M USB", "RPRT -1");
         client.expect("M NONSENSE 0", "RPRT -1");
         client.expect("M USB wide", "RPRT -1");

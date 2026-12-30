@@ -13,13 +13,17 @@
 #include <config.h>
 #include <cassert>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstring>
 #include <radio_interface.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <memory>
 #include <optional>
+#include <string_view>
+#include <system_error>
 #include <fmt/format.h>
 #define CONCAT(a, b) ((std::string(a) + b).c_str())
 
@@ -481,6 +485,19 @@ private:
         return list;
     }
 
+    // Whole Hz. Hamlib clients also send decimals ("7074000.000000"), which are
+    // cut off, and telnet ends the line with a carriage return.
+    static std::optional<long long> parseFrequency(std::string_view text) {
+        if (!text.empty() && text.back() == '\r') { text.remove_suffix(1); }
+        long long freq = 0;
+        const char* const end = text.data() + text.size();
+        const auto [rest, error] = std::from_chars(text.data(), end, freq);
+        if (error != std::errc() || text.front() == '-') { return {}; }
+        if (rest != end && *rest != '.') { return {}; }
+        if (!std::all_of(rest == end ? end : rest + 1, end, [](char c) { return c >= '0' && c <= '9'; })) { return {}; }
+        return freq;
+    }
+
     static bool isVfoToken(const std::string& s) {
         return s == "VFO" || s == "VFOA" || s == "VFOB" || s == "VFOC" || s == "currVFO" ||
                s == "Main" || s == "Sub" || s == "MEM" || s == "TX" || s == "RX" || s == "None";
@@ -573,13 +590,13 @@ private:
 
             // Parse frequency and assign it to the VFO. The tune runs on the
             // UI thread; until it has, `f` answers with the requested value.
-            long long freq;
-            try { freq = std::stoll(parts[1]); }
-            catch (const std::exception&) { // not a number, or out of range
+            const auto parsed = parseFrequency(parts[1]);
+            if (!parsed) {
                 resp = "RPRT -1\n";
                 client->write(resp.size(), (uint8_t*)resp.c_str());
                 return;
             }
+            const long long freq = *parsed;
             const uint64_t id = pendingFreq->set(selectedVfo, (double)freq);
             const bool queued = gui::uiDispatcher().post([pending = pendingFreq, vfo = selectedVfo, freq, id] {
                 tuner::tune(tuner::TUNER_MODE_NORMAL, vfo, freq);
