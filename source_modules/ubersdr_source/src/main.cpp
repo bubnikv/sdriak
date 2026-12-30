@@ -8,6 +8,7 @@
 #include <gui/gui.h>
 #include <gui/smgui.h>
 #include <gui/style.h>
+#include <signal_path/playback_session.h>
 #include <signal_path/signal_path.h>
 #include <signal_path/spectrum_provider.h>
 #include <signal_path/iq_window_policy.h>
@@ -140,7 +141,7 @@ public:
     ~UberSDRSourceModule() {
         if (core::args["server"].b()) { return; }
         sigpath::remoteRegistry.unregisterHandler(remote::RemoteKind::UberSDR);
-        if (session) { gui::mainWindow.setPlayState(false); }
+        if (session) { sources::playbackSession().stop(); }
         retireSession();
         sigpath::vfoManager.onVfoDelete.unbindHandler(&vfoDeleteHandler);
         sigpath::sourceManager.unregisterSource("UberSDR");
@@ -154,7 +155,7 @@ public:
     }
     void enable() { enabled = true; }
     void disable() {
-        if (session) { gui::mainWindow.setPlayState(false); }
+        if (session) { sources::playbackSession().stop(); }
         enabled = false;
     }
     bool isEnabled() { return enabled; }
@@ -228,7 +229,7 @@ private:
         const std::string url = normaliseBaseUrl(entry.target.url());
         std::snprintf(urlBuf, sizeof urlBuf, "%s", url.c_str());
         config.edit().set("url", url);
-        gui::mainWindow.setPlayState(true);
+        sources::playbackSession().play();
     }
 
     static void menuSelected(void* ctx) {
@@ -276,7 +277,7 @@ private:
             primary->activate();
             primaryReady = true;
             status = "Connected";
-            gui::mainWindow.confirmPlaybackStarted();
+            sources::playbackSession().confirm();
         }
         serverWaterfallTick();
         if (providerRegistered) {
@@ -598,7 +599,7 @@ private:
     static void start(void* ctx) {
         auto& source = *static_cast<UberSDRSourceModule*>(ctx);
         if (source.session) { return; }
-        gui::mainWindow.deferPlaybackStart();
+        sources::playbackSession().defer();
         source.beginSession();
     }
 
@@ -663,7 +664,7 @@ private:
     }
 
     void failPlayback(std::string reason) {
-        gui::mainWindow.reportPlaybackFailure(reason);
+        sources::playbackSession().fail(reason);
         status = std::move(reason);
     }
 
