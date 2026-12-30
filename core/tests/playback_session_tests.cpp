@@ -21,11 +21,13 @@ namespace {
         }
         void start() override {
             events.push_back("start");
-            if (onStart) { onStart(); }
+            const auto callback = onStart; // it may replace itself
+            if (callback) { callback(); }
         }
         void stop() override {
             events.push_back("stop");
-            if (onStop) { onStop(); }
+            const auto callback = onStop;
+            if (callback) { callback(); }
         }
 
         Events events;
