@@ -42,12 +42,13 @@ namespace dsp {
         static constexpr float kMaxLevel = 4.0f;
         static constexpr float kScale = 32767.0f / kMaxLevel;
         static short toFixed(float sample) {
-            return std::isfinite(sample) ? (short)(std::clamp(sample, -kMaxLevel, kMaxLevel) * kScale) : 0;
+            // Rounded: cutting off the fraction distorts quiet audio.
+            return std::isfinite(sample) ? (short)std::lrintf(std::clamp(sample, -kMaxLevel, kMaxLevel) * kScale) : 0;
         }
 
-        // Falls to a third in about 3 s. Shown in the menu.
-        static constexpr float kPeakDecay = 0.97f;
+        // Falls to a third in 3 s. Shown in the menu.
         std::atomic<float> recentPeak { 0.0f };
+        float peakDecay = 0.0f; // per block, whose duration depends on the rate
 
         // IN-PLACE: safe (readBuf == writeBuf): the input is copied into
         // `buffer` before any output is written. `capacity` is what writeBuf
@@ -68,6 +69,7 @@ namespace dsp {
                     omlsa_mcra.setSampleRate(rate);
                     processIn.assign(omlsa_mcra.blockSize(), 0);
                     processOut.assign(3 * omlsa_mcra.blockSize(), 0);
+                    peakDecay = std::pow(1.0 / 3.0, omlsa_mcra.blockSize() / (3.0 * rate));
                     appliedSampleRate = rate;
                 }
                 buffer.reserve(buffer.size() + count);
@@ -97,7 +99,7 @@ namespace dsp {
                     processIn[q] = toFixed(block[q].l);
                     peak = std::max<int>(peak, std::abs(processIn[q]));
                 }
-                recentPeak = std::max(peak / kScale, recentPeak * kPeakDecay);
+                recentPeak = std::max(peak / kScale, recentPeak * peakDecay);
                 int blockWrote = 0;
                 if (!omlsa_mcra.process(processIn.data(), blockSize, processOut.data(), blockWrote)) {
                     // Not transient, so disable permanently instead of failing on

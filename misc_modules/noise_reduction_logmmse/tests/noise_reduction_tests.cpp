@@ -312,6 +312,60 @@ void testAudioSurvivesHugeSamples() {
     }
 }
 
+// Quiet audio through the conversion to fixed point: it must come out like the
+// same audio at a level where the conversion does not matter.
+void testAudioKeepsQuietSignals() {
+    const auto denoise = [](float level) {
+        dsp::AFNR_OMLSA_MCRA nr;
+        nr.allowed = true;
+        Voice voice;
+        Noise noise;
+        std::vector<dsp::stereo_t> in(4608), out(4 * in.size());
+        std::vector<float> all;
+        for (int block = 0; block < 40; block++) {
+            for (auto& sample : in) { sample.l = sample.r = level * ((float)voice() / 16000.0f + 0.03f * noise()); }
+            int wrote = 0;
+            nr.process(in.data(), (int)in.size(), out.data(), wrote, (int)out.size());
+            for (int i = 0; i < wrote; i++) { all.push_back(out[i].l / level); }
+        }
+        return all;
+    };
+    const auto normal = denoise(1.0f);
+    const auto quiet = denoise(0.001f);
+    expect(normal.size() == quiet.size(), "the level changed the length of the output");
+    double signal = 0.0, error = 0.0;
+    for (size_t i = 0; i < normal.size(); i++) {
+        signal += normal[i] * normal[i];
+        error += (quiet[i] - normal[i]) * (quiet[i] - normal[i]);
+    }
+    const double snr = 10.0 * std::log10(signal / error);
+    // 16.5 dB; 12.9 dB if the fraction is cut off.
+    expect(snr > 14.7, ("Audio NR2 distorts quiet audio: SNR " + std::to_string(snr) + " dB").c_str());
+}
+
+void testAudioPeakMeter() {
+    for (const int rate : { 16000, 24000, 48000, 192000 }) { // smaller blocks below 23 kHz
+        dsp::AFNR_OMLSA_MCRA nr;
+        nr.allowed = true;
+        nr.setAudioSampleRate(rate);
+        std::vector<dsp::stereo_t> in(256, dsp::stereo_t{ 0.0f, 0.0f }), out(32768);
+        int wrote = 0;
+        in[0] = { 1.0f, 1.0f };
+        double seconds = 0.0;
+        const auto feed = [&] {
+            nr.process(in.data(), (int)in.size(), out.data(), wrote, (int)out.size());
+            in[0] = { 0.0f, 0.0f };
+            seconds += (double)in.size() / rate;
+        };
+        while (nr.recentPeak == 0.0f && seconds < 1.0) { feed(); }
+        expect(std::fabs(nr.recentPeak - 1.0f) < 1e-3f, "the peak meter missed full scale");
+        seconds = 0.0;
+        while (nr.recentPeak > 1.0f / 3.0f && seconds < 10.0) { feed(); }
+        const double block = (double)(nr.omlsa_mcra.blockSize() + (int)in.size()) / rate;
+        expect(std::fabs(seconds - 3.0) <= block, ("the peak meter falls in " + std::to_string(seconds) + " s at " + std::to_string(rate) + " Hz").c_str());
+    }
+}
+
 int main() {
     return test_support::run("noise_reduction_tests", [] {
         testOmlsaReducesNoise();
@@ -322,6 +376,8 @@ int main() {
         testCalibrationSkipsInvalidFrames();
         testBasebandSurvivesNaN();
         testAudioSurvivesHugeSamples();
+        testAudioKeepsQuietSignals();
+        testAudioPeakMeter();
         testAudioSurvivesInvalidSamples();
     });
 }
