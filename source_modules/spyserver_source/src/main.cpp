@@ -5,6 +5,7 @@
 #include <signal_path/playback_request.h>
 #include <module.h>
 #include <gui/gui.h>
+#include <gui/vfo_passbands.h>
 #include <gui/main_window.h>
 #include <signal_path/playback_session.h>
 #include <signal_path/signal_path.h>
@@ -724,11 +725,7 @@ private:
     // UI thread, while the provider is registered.
     void placeIQWindow() {
         IQWindowInput in;
-        const std::string& selected = gui::waterfall.selectedVFO;
-        if (const ImGui::WaterfallVFO* sel = gui::waterfall.getSelectedVFO()) { in.passbands.emplace_back(sel->lowerOffset, sel->upperOffset); }
-        for (auto const& [name, vfo] : gui::waterfall.vfos) {
-            if (name != selected) { in.passbands.emplace_back(vfo->lowerOffset, vfo->upperOffset); }
-        }
+        in.passbands = gui::vfoPassbands();
         in.currentOffset = intendedW.load();
         in.width = iqWindowWidth();
         in.margin = 0.1 * in.width;

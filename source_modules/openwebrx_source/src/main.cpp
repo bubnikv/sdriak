@@ -17,6 +17,7 @@
 #include <config.h>
 #include <core.h>
 #include <gui/gui.h>
+#include <gui/vfo_passbands.h>
 #include <gui/style.h>
 #include <gui/widgets/popup_dialog.h>
 #include <signal_path/playback_session.h>
@@ -488,14 +489,7 @@ private:
 
     void placeIQWindow() {
         IQWindowInput in;
-        const std::string& selectedVfo = gui::waterfall.selectedVFO;
-        auto add = [&in](const std::string& vfoName, const ImGui::WaterfallVFO* v) {
-            if (!sigpath::vfoManager.isVFORouted(vfoName)) { in.passbands.emplace_back(v->lowerOffset, v->upperOffset); }
-        };
-        if (const ImGui::WaterfallVFO* sel = gui::waterfall.getSelectedVFO()) { add(selectedVfo, sel); }
-        for (auto const& [vfoName, v] : gui::waterfall.vfos) {
-            if (vfoName != selectedVfo) { add(vfoName, v); }
-        }
+        in.passbands = gui::vfoPassbands();
         in.currentOffset = intendedW;
         in.width = kWindowWidth;
         in.margin = 0.1 * kWindowWidth;

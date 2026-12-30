@@ -29,11 +29,11 @@
         "misc_modules/scheduler": 1,
         "misc_modules/spots": 9,
         "source_modules/file_source": 2,
-        "source_modules/kiwisdr_source": 4,
-        "source_modules/openwebrx_source": 11,
+        "source_modules/kiwisdr_source": 1,
+        "source_modules/openwebrx_source": 8,
         "source_modules/qmx_source": 4,
-        "source_modules/spyserver_source": 4,
-        "source_modules/ubersdr_source": 7
+        "source_modules/spyserver_source": 1,
+        "source_modules/ubersdr_source": 4
     },
     "module-without-tests": {
         "decoder_modules/kg_sstv_decoder": 1,

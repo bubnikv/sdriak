@@ -6,6 +6,7 @@
 #include <config.h>
 #include <core.h>
 #include <gui/gui.h>
+#include <gui/vfo_passbands.h>
 #include <gui/smgui.h>
 #include <gui/style.h>
 #include <signal_path/playback_session.h>
@@ -420,14 +421,7 @@ private:
     // UI thread, while the provider is registered.
     void placeIQWindow() {
         IQWindowInput in;
-        const std::string& selected = gui::waterfall.selectedVFO;
-        auto add = [&in](const std::string& name, const ImGui::WaterfallVFO* v) {
-            if (!sigpath::vfoManager.isVFORouted(name)) { in.passbands.emplace_back(v->lowerOffset, v->upperOffset); }
-        };
-        if (const ImGui::WaterfallVFO* sel = gui::waterfall.getSelectedVFO()) { add(selected, sel); }
-        for (auto const& [name, v] : gui::waterfall.vfos) {
-            if (name != selected) { add(name, v); }
-        }
+        in.passbands = gui::vfoPassbands();
         in.currentOffset = intendedW;
         in.width = iqWindowWidth();
         in.margin = 0.1 * in.width;
