@@ -278,8 +278,8 @@ namespace {
     }
 
     // The receive path sends spectra, which measure the selected VFO's level,
-    // while the user tunes and the meter shows it. Races show under
-    // ThreadSanitizer.
+    // while the user tunes and changes the FFT hold, and the meter shows it.
+    // Races show under ThreadSanitizer.
     void spectrumWhileTuning() {
         Display display;
         display.add(create("A"));
@@ -304,6 +304,8 @@ namespace {
             auto* vfo = display.add(create("B"));
             vfo->setBandwidth(2000 + i % 1000);
             display.remove(vfo);
+            gui::waterfall.setFFTHold(i % 2 == 0);
+            gui::waterfall.setFFTHoldSpeed(0.1f * (i % 5));
             const auto signal = gui::waterfall.selectedVFOSignal();
             const bool valid = std::isfinite(signal.level);
             if (std::isfinite(signal.levelMax) != valid || std::isfinite(signal.snr) != valid) { mixed = true; }
@@ -311,6 +313,7 @@ namespace {
         }
         quit = true;
         receiver.join();
+        gui::waterfall.setFFTHold(false);
         expect(!mixed, "the meter got values of two spectra");
         push(-100);
         const auto signal = gui::waterfall.selectedVFOSignal();

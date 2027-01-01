@@ -1660,6 +1660,7 @@ namespace ImGui {
     }
 
     void WaterFall::setFFTHold(bool hold) {
+        std::lock_guard<std::recursive_mutex> lck(latestFFTMtx);
         fftHold = hold;
         if (fftHold && latestFFTHold) {
             for (int i = 0; i < dataWidth; i++) {
@@ -1669,6 +1670,7 @@ namespace ImGui {
     }
 
     void WaterFall::setFFTHoldSpeed(float speed) {
+        std::lock_guard<std::recursive_mutex> lck(latestFFTMtx);
         fftHoldSpeed = speed;
     }
 
