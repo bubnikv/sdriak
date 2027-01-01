@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 
@@ -71,11 +72,18 @@ public:
     void clearLimits() { m_limits.active = false; }
 
     // Name of the VFO that the user's tuning applies to, empty if there is
-    // none. UI thread only.
+    // none. UI thread only; other threads take a copy.
     const std::string& selectedVfo() const { return m_selectedVfo; }
+    std::string copySelectedVfo() const {
+        std::lock_guard lock(m_selectionMtx);
+        return m_selectedVfo;
+    }
     void selectVfo(const std::string& name) {
         if (name == m_selectedVfo) { return; }
-        m_selectedVfo = name;
+        {
+            std::lock_guard lock(m_selectionMtx);
+            m_selectedVfo = name;
+        }
         m_selectionChanged = true;
     }
     void selectFirstVfo() { selectVfo(m_vfos.empty() ? "" : m_vfos.begin()->first); }
@@ -90,5 +98,6 @@ private:
     Limits m_limits;
     Vfos m_vfos;
     std::string m_selectedVfo;
+    mutable std::mutex m_selectionMtx; // for writing it, and for reading it on other threads
     bool m_selectionChanged = false;
 };

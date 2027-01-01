@@ -2,6 +2,7 @@
 
 void VfoTuning::changed() {
     m_offset.store(m_state.offset, std::memory_order_relaxed);
+    m_centerOffset.store(m_state.centerOffset, std::memory_order_relaxed);
     m_bandwidth.store(m_state.bandwidth, std::memory_order_relaxed);
     m_reference.store(m_state.reference, std::memory_order_relaxed);
     ++m_revision;

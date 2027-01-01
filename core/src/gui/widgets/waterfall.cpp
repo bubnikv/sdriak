@@ -104,8 +104,8 @@ namespace ImGui {
         lastWidgetPos.y = 0;
         lastWidgetSize.x = 0;
         lastWidgetSize.y = 0;
-        latestFFT = dsp::buffer::alloc<float>(dataWidth);
-        latestFFTHold = dsp::buffer::alloc<float>(dataWidth);
+        latestFFT.allocate(dataWidth);
+        latestFFTHold.allocate(dataWidth);
         // Fill with the "hide everything" sentinel so the buffers hold a
         // well-defined value before the first FFT frame / onResize() fill.
         for (int i = 0; i < dataWidth; i++) {
@@ -115,6 +115,10 @@ namespace ImGui {
         viewBandwidth = 1.0;
 
         updatePallette(DEFAULT_COLOR_MAP, 13);
+    }
+
+    WaterFall::~WaterFall() {
+        for (const auto& [name, vfo] : vfos) { delete vfo; }
     }
 
     void WaterFall::init() {
@@ -334,11 +338,13 @@ namespace ImGui {
     }
 
     void WaterFall::addVFO(const std::string& name, VfoTuning& tuning) {
+        std::lock_guard<std::recursive_mutex> lck(buf_mtx);
         removeVFO(name);
         vfos[name] = new WaterfallVFO(tuning);
     }
 
     void WaterFall::removeVFO(const std::string& name) {
+        std::lock_guard<std::recursive_mutex> lck(buf_mtx);
         const auto it = vfos.find(name);
         if (it == vfos.end()) { return; }
         if (relatedVfo == it->second) {
@@ -720,10 +726,13 @@ namespace ImGui {
         if (fftLine == NULL) { return false; }
 
         // Calculate FFT index data
-        double vfoMinSizeFreq = _vfo->centerOffset - _vfo->bandwidth;
-        double vfoMinFreq = _vfo->centerOffset - (_vfo->bandwidth / 2.0);
-        double vfoMaxFreq = _vfo->centerOffset + (_vfo->bandwidth / 2.0);
-        double vfoMaxSizeFreq = _vfo->centerOffset + _vfo->bandwidth;
+        // Not tuning.state(): this is not the UI thread.
+        const double centerOffset = _vfo->tuning.centerOffset();
+        const double bandwidth = _vfo->tuning.bandwidth();
+        double vfoMinSizeFreq = centerOffset - bandwidth;
+        double vfoMinFreq = centerOffset - (bandwidth / 2.0);
+        double vfoMaxFreq = centerOffset + (bandwidth / 2.0);
+        double vfoMaxSizeFreq = centerOffset + bandwidth;
         int vfoMinSideOffset = std::clamp<int>(((vfoMinSizeFreq / (m_tuning.span() / 2.0)) * (double)(rawFFTSize / 2)) + (rawFFTSize / 2), 0, rawFFTSize);
         // Clamped to rawFFTSize - 1: both are used as inclusive indices below,
         // unlike the side offsets which are only exclusive loop bounds.
@@ -962,21 +971,18 @@ namespace ImGui {
         const bool resizePixels = nextHeight > 0 && (widthChanged || heightChanged || !waterfallFb);
 
         // Allocate replacements before publishing either geometry or ring slots.
-        using TraceBuffer = std::unique_ptr<float, decltype(&dsp::buffer::free)>;
-        TraceBuffer nextTrace(nullptr, dsp::buffer::free);
-        TraceBuffer nextHold(nullptr, dsp::buffer::free);
-        TraceBuffer nextSmoothing(nullptr, dsp::buffer::free);
+        dsp::buffer::Buffer<float> nextTrace, nextHold, nextSmoothing;
         std::vector<float> nextScratch;
         std::unique_ptr<uint32_t[]> nextPixels;
         std::vector<uint8_t> nextFreshRows;
         std::vector<TextureRow> nextProjectedRows, nextTextureRows;
         if (widthChanged) {
-            nextTrace.reset(dsp::buffer::alloc<float>(nextWidth));
-            nextHold.reset(dsp::buffer::alloc<float>(nextWidth));
+            nextTrace.allocate(nextWidth);
+            nextHold.allocate(nextWidth);
             std::fill_n(nextTrace.get(), nextWidth, -1000.0f);
             std::fill_n(nextHold.get(), nextWidth, -1000.0f);
             if (fftSmoothing) {
-                nextSmoothing.reset(dsp::buffer::alloc<float>(nextWidth));
+                nextSmoothing.allocate(nextWidth);
                 std::fill_n(nextSmoothing.get(), nextWidth, -1000.0f);
             }
             nextScratch.resize(nextWidth);
@@ -991,9 +997,9 @@ namespace ImGui {
             history.resize(std::max(1, nextHeight));
         }
         if (widthChanged) {
-            nextTrace.reset(std::exchange(latestFFT, nextTrace.release()));
-            nextHold.reset(std::exchange(latestFFTHold, nextHold.release()));
-            nextSmoothing.reset(std::exchange(smoothingBuf, nextSmoothing.release()));
+            std::swap(latestFFT, nextTrace);
+            std::swap(latestFFTHold, nextHold);
+            std::swap(smoothingBuf, nextSmoothing);
             projectionScratch.swap(nextScratch);
             latestFFTTime = {};
         }
@@ -1278,19 +1284,20 @@ namespace ImGui {
             memcpy(latestFFT, smoothingBuf, dataWidth * sizeof(float));
         }
 
-        if (selectedVFO != "" && vfos.size() > 0) {
+        const std::string selected = m_tuning.copySelectedVfo();
+        if (selected != "" && vfos.size() > 0) {
             // Reset the peak hold when the VFO selection changes, so the new
             // VFO doesn't inherit the previous VFO's peak
-            if (selectedVFO != levelHistoryVFO) {
-                levelHistoryVFO = selectedVFO;
+            if (selected != levelHistoryVFO) {
+                levelHistoryVFO = selected;
                 levelHistoryPos = 0;
                 levelHistoryCount = 0;
             }
 
             float newLevel = -INFINITY;
             float newSNR = NAN;
-            WaterfallVFO* const sel = getSelectedVFO();
-            bool infoValid = sel && calculateVFOSignalInfo(latest, sel, newLevel, newSNR);
+            const auto sel = vfos.find(selected);
+            bool infoValid = sel != vfos.end() && calculateVFOSignalInfo(latest, sel->second, newLevel, newSNR);
 
             if (infoValid && std::isfinite(newLevel)) {
                 selectedVFOLevel = newLevel;
@@ -1677,17 +1684,13 @@ namespace ImGui {
         std::lock_guard<std::mutex> lck2(smoothingBufMtx);
         fftSmoothing = enabled;
 
-        // Release first and null immediately: pushFFT() gates on
-        // smoothingBuf != NULL, and dsp::buffer::alloc() throws on OOM, so a
-        // freed-but-not-nulled pointer is a use-after-free waiting to happen.
-        dsp::buffer::free(smoothingBuf);
-        smoothingBuf = NULL;
+        smoothingBuf.release();
 
         // If disabled, stop here
         if (!enabled) { return; }
 
         // Allocate and copy existing FFT into it
-        smoothingBuf = dsp::buffer::alloc<float>(dataWidth);
+        smoothingBuf.allocate(dataWidth);
         if (latestFFT) {
             memcpy(smoothingBuf, latestFFT, dataWidth * sizeof(float));
         }
@@ -1722,7 +1725,7 @@ namespace ImGui {
         if (!bufferLock || latestFFTTime <= after || history.size() <= 0 || dataWidth > capacity) { return 0; }
         std::unique_lock traceLock(latestFFTMtx, std::try_to_lock);
         if (!traceLock || !latestFFT || dataWidth <= 0) { return 0; }
-        std::copy_n(latestFFT, dataWidth, bins);
+        std::copy_n(latestFFT.get(), dataWidth, bins);
         capturedAt = latestFFTTime;
         return dataWidth;
     }

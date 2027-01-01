@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <initializer_list>
 #include <memory>
@@ -276,6 +277,35 @@ namespace {
         equal(sigpath::vfoManager.getReference("A"), WaterfallVFO::REF_LOWER, "reference for other threads");
     }
 
+    // The receive path sends spectra, which measure the selected VFO's level,
+    // while the user tunes. Races show under ThreadSanitizer.
+    void spectrumWhileTuning() {
+        Display display;
+        display.add(create("A"));
+        std::atomic<int> lines{0};
+        std::atomic<bool> quit{false};
+        std::thread receiver([&] {
+            while (!quit) {
+                if (float* line = gui::waterfall.getFFTBuffer()) {
+                    std::fill_n(line, gui::waterfall.getRawFFTSize(), -100.0f);
+                    gui::waterfall.pushFFT();
+                    ++lines;
+                }
+                std::this_thread::sleep_for(std::chrono::microseconds(100));
+            }
+        });
+        for (int i = 0; i < 20 || lines < 20; ++i) {
+            tuner::tune(tuner::TUNER_MODE_NORMAL, "A", kCentre + (i % 50) * 1e3);
+            auto* vfo = display.add(create("B"));
+            vfo->setBandwidth(2000 + i % 1000);
+            display.remove(vfo);
+            std::this_thread::yield();
+        }
+        quit = true;
+        receiver.join();
+        equal(gui::waterfall.selectedVFOLevel, -100, "level of the selected VFO");
+    }
+
     // A source moves the centre: OpenWebRX when it takes over another profile.
     void movedCentre() {
         Display display;
@@ -505,6 +535,7 @@ int main() {
         centreTuning();
         iqOnlyTuning();
         readFromAnotherThread();
+        spectrumWhileTuning();
         fftSize();
         movedCentre();
         lockedTuning();

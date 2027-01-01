@@ -47,6 +47,7 @@ public:
     // Any thread, while the VFO exists. Each value on its own is current; two of
     // them may come from before and after a change.
     double offset() const { return m_offset.load(std::memory_order_relaxed); }
+    double centerOffset() const { return m_centerOffset.load(std::memory_order_relaxed); }
     double bandwidth() const { return m_bandwidth.load(std::memory_order_relaxed); }
     int reference() const { return m_reference.load(std::memory_order_relaxed); }
 
@@ -78,6 +79,7 @@ private:
     VfoState m_state;
     // Copies of m_state for other threads.
     std::atomic<double> m_offset{0.0};
+    std::atomic<double> m_centerOffset{0.0};
     std::atomic<double> m_bandwidth{0.0};
     std::atomic<int> m_reference{REF_CENTER};
     bool m_offsetChanged = false;

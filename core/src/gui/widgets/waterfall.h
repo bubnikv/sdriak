@@ -5,6 +5,7 @@
 #include <mutex>
 #include <cmath>
 #include <functional>
+#include <dsp/buffer/buffer.h>
 #include <gui/widgets/bandplan.h>
 #include <gui/widgets/waterfall_history.h>
 #include <signal_path/tuning_model.h>
@@ -96,6 +97,9 @@ namespace ImGui {
         // one, the widget has its own. The same for the labels; without them, it
         // shows none.
         explicit WaterFall(TuningModel* tuning = nullptr, gui::SpectrumLabels* labels = nullptr);
+        ~WaterFall();
+        WaterFall(const WaterFall&) = delete;
+        WaterFall& operator=(const WaterFall&) = delete;
 
         void init();
 
@@ -190,6 +194,7 @@ namespace ImGui {
         // Shows a VFO of the tuning model until removeVFO().
         void addVFO(const std::string& name, VfoTuning& tuning);
         void removeVFO(const std::string& name);
+        // Changed on the UI thread under buf_mtx, for pushFFT() on another thread.
         std::map<std::string, WaterfallVFO*> vfos;
         // Select with TuningModel::selectVfo().
         const std::string& selectedVFO;
@@ -322,9 +327,9 @@ namespace ImGui {
 
         std::atomic<int> rawFFTSize{0};
         WaterfallHistory history;
-        float* latestFFT = NULL;
-        float* latestFFTHold = NULL;
-        float* smoothingBuf = NULL;
+        dsp::buffer::Buffer<float> latestFFT;
+        dsp::buffer::Buffer<float> latestFFTHold;
+        dsp::buffer::Buffer<float> smoothingBuf;
         std::vector<float> autorangeVals;    // pooled surviving-bin buffer for the range estimators
         std::unique_ptr<uint32_t[]> waterfallFb;
         std::vector<float> projectionScratch;
