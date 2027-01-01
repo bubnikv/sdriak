@@ -187,9 +187,17 @@ namespace ImGui {
         bool mouseInFFT = false;
         bool mouseInWaterfall = false;
 
-        float selectedVFOSNR = 0.0f;
-        float selectedVFOLevel = -INFINITY;    // peak in-bandwidth FFT level of the selected VFO (dBFS)
-        float selectedVFOLevelMax = -INFINITY; // peak hold of selectedVFOLevel over the last few FFT frames
+        // The selected VFO in the latest spectrum; blank without usable data.
+        struct SignalInfo {
+            float level = -INFINITY;    // peak in the passband (dBFS)
+            float levelMax = -INFINITY; // its peak hold over the last few FFT frames
+            float snr = NAN;            // dB
+        };
+        // All of one spectrum. Any thread.
+        SignalInfo selectedVFOSignal() const {
+            std::lock_guard lock(m_signalMtx);
+            return m_signal;
+        }
 
         // Shows a VFO of the tuning model until removeVFO().
         void addVFO(const std::string& name, VfoTuning& tuning);
@@ -374,6 +382,8 @@ namespace ImGui {
         int levelHistoryPos = 0;
         int levelHistoryCount = 0;
         std::string levelHistoryVFO = ""; // VFO the level history belongs to
+        mutable std::mutex m_signalMtx; // only for copying m_signal
+        SignalInfo m_signal;
 
         // UI Select elements
         bool fftResizeSelect = false;

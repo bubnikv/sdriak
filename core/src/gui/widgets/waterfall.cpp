@@ -1299,9 +1299,8 @@ namespace ImGui {
             const auto sel = vfos.find(selected);
             bool infoValid = sel != vfos.end() && calculateVFOSignalInfo(latest, sel->second, newLevel, newSNR);
 
+            SignalInfo signal;
             if (infoValid && std::isfinite(newLevel)) {
-                selectedVFOLevel = newLevel;
-
                 // Rolling window over the last LEVEL_HOLD_FRAMES FFT frames: hold
                 // the peak in-band level, average the out-of-VFO-subband noise
                 // floor over the same window, and report SNR as the held peak
@@ -1317,18 +1316,16 @@ namespace ImGui {
                     maxLevel = std::max<float>(maxLevel, levelHistory[i]);
                     noiseSum += noiseHistory[i];
                 }
-                selectedVFOLevelMax = maxLevel;
-                selectedVFOSNR = maxLevel - (noiseSum / (float)levelHistoryCount);
+                signal = { newLevel, maxLevel, maxLevel - (noiseSum / (float)levelHistoryCount) };
             }
             else {
                 // No usable FFT data: blank the meter instead of showing stale
                 // values, and drop the history so values don't merge across a gap
                 levelHistoryPos = 0;
                 levelHistoryCount = 0;
-                selectedVFOLevel = -INFINITY;
-                selectedVFOLevelMax = -INFINITY;
-                selectedVFOSNR = NAN;
             }
+            std::lock_guard lock(m_signalMtx);
+            m_signal = signal;
         }
 
         // If FFT hold is enabled, update it

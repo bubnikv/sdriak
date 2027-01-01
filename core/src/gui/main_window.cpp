@@ -723,7 +723,8 @@ void MainWindow::draw() {
     centerInRow(ImGui::GetLevelMeterHeight());
     ImGui::SetNextItemWidth(meterDrawWidth);
     if (vfo != NULL) {
-        ImGui::LevelMeter(gui::waterfall.selectedVFOLevel, gui::waterfall.selectedVFOLevelMax, gui::waterfall.selectedVFOSNR);
+        const auto signal = gui::waterfall.selectedVFOSignal();
+        ImGui::LevelMeter(signal.level, signal.levelMax, signal.snr);
     }
     else {
         ImGui::LevelMeter(-INFINITY, -INFINITY, NAN);

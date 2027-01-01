@@ -278,32 +278,47 @@ namespace {
     }
 
     // The receive path sends spectra, which measure the selected VFO's level,
-    // while the user tunes. Races show under ThreadSanitizer.
+    // while the user tunes and the meter shows it. Races show under
+    // ThreadSanitizer.
     void spectrumWhileTuning() {
         Display display;
         display.add(create("A"));
         std::atomic<int> lines{0};
         std::atomic<bool> quit{false};
+        const auto push = [](float level) {
+            if (float* line = gui::waterfall.getFFTBuffer()) {
+                std::fill_n(line, gui::waterfall.getRawFFTSize(), level);
+                gui::waterfall.pushFFT();
+            }
+        };
         std::thread receiver([&] {
             while (!quit) {
-                if (float* line = gui::waterfall.getFFTBuffer()) {
-                    std::fill_n(line, gui::waterfall.getRawFFTSize(), -100.0f);
-                    gui::waterfall.pushFFT();
-                    ++lines;
-                }
+                // Every other line has no data, which blanks the meter.
+                push(++lines % 2 ? -100.0f : -INFINITY);
                 std::this_thread::sleep_for(std::chrono::microseconds(100));
             }
         });
+        bool mixed = false;
         for (int i = 0; i < 20 || lines < 20; ++i) {
             tuner::tune(tuner::TUNER_MODE_NORMAL, "A", kCentre + (i % 50) * 1e3);
             auto* vfo = display.add(create("B"));
             vfo->setBandwidth(2000 + i % 1000);
             display.remove(vfo);
+            const auto signal = gui::waterfall.selectedVFOSignal();
+            const bool valid = std::isfinite(signal.level);
+            if (std::isfinite(signal.levelMax) != valid || std::isfinite(signal.snr) != valid) { mixed = true; }
             std::this_thread::yield();
         }
         quit = true;
         receiver.join();
-        equal(gui::waterfall.selectedVFOLevel, -100, "level of the selected VFO");
+        expect(!mixed, "the meter got values of two spectra");
+        push(-100);
+        const auto signal = gui::waterfall.selectedVFOSignal();
+        equal(signal.level, -100, "level of the selected VFO");
+        equal(signal.levelMax, -100, "peak level of the selected VFO");
+        equal(signal.snr, 0, "SNR of the selected VFO");
+        push(-INFINITY);
+        expect(std::isnan(gui::waterfall.selectedVFOSignal().snr), "a spectrum without data kept the SNR");
     }
 
     // A source moves the centre: OpenWebRX when it takes over another profile.
