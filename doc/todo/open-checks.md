@@ -90,6 +90,8 @@ One receiver at a time, with pauses.
   three with the screen dark. Leaving the app there releases the WebSDR
   receivers at once, and returning reconnects a rig lost meanwhile, also after
   the activity was destroyed ("Don't keep activities").
+  The scanner also goes on with a server waterfall (SpyServer or a local
+  KiwiSDR), window minimized and on Android with the screen dark.
 - [ ] **Tuning model** (`tuning_model.h`). Dragging the frequency scale and the
   zoomed spectrum past its edge, the wheel and arrow keys move scale, spectrum,
   band plan and source together. With two VFOs, a click and Page Up/Down select

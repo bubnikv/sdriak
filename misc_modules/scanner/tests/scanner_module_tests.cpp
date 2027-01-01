@@ -8,6 +8,7 @@
 #include <signal_path/signal_path.h>
 
 #include <iostream>
+#include <optional>
 
 // Defined by the module's main.cpp.
 MOD_EXPORT void _INIT_();
@@ -30,11 +31,43 @@ namespace {
         while (Clock::now() < end) {
             gui::uiDispatcher().drain();
             if (frames) { gui::mainWindow.onFrameDraw.emit({}); }
+            else { gui::mainWindow.serviceSourcesWithoutFrame(); }
             next += 16667us;
             std::this_thread::sleep_until(next);
         }
         return retunes - before;
     }
+
+    // A server supplies the waterfall, with nothing to receive in 0-200 MHz.
+    class ServerSpectrum : public SpectrumProvider {
+    public:
+        ServerSpectrum() {
+            sigpath::iqFrontEnd.setSpectrumProvider(this);
+            m_thread = std::thread([this] {
+                while (!m_stop) {
+                    SpectrumFrame frame;
+                    frame.bins.assign(1024, -140.0f);
+                    frame.spanHz = 200e6;
+                    sigpath::iqFrontEnd.pushSpectrum(std::move(frame));
+                    std::this_thread::sleep_for(50ms);
+                }
+            });
+        }
+        ~ServerSpectrum() override {
+            m_stop = true;
+            m_thread.join();
+            sigpath::iqFrontEnd.setSpectrumProvider(nullptr);
+        }
+        std::string name() const override { return "Test"; }
+        int binCount() const override { return 1024; }
+        std::vector<double> zoomSpans() const override { return { 1e6 }; }
+        void requestSpan(double) override {}
+        bool available() const override { return true; }
+
+    private:
+        std::atomic<bool> m_stop{false};
+        std::thread m_thread;
+    };
 
     void scansWithoutFrames() {
         test_support::TemporaryDirectory root("scanner_module_tests_");
@@ -63,7 +96,7 @@ namespace {
         frameless_ui::showSpan(90000000, 1000000, "Radio");
         {
             frameless_ui::Context context;
-            frameless_ui::EmptySpectrum spectrum;
+            std::optional<frameless_ui::EmptySpectrum> spectrum(std::in_place);
             const auto draw = [] { gui::menu.draw(true); };
             frameless_ui::press("Test", "Start##scanner_start", draw);
 
@@ -78,6 +111,15 @@ namespace {
             expect(count(600ms, false) == 0, "the scanner tuned over the user's pending input");
             gui::freqSelect.frequencyChanged = false;
             expect(count(1s, false) > 0, "the scan did not go on after the user's input");
+
+            spectrum.reset();
+            {
+                ServerSpectrum server;
+                const int withServer = count(3s, false);
+                std::cout << "retunes in 3 s: " << withServer << " without frames, server spectrum\n";
+                expect(withServer >= 6, "the scan stops or is slow without frames on a server spectrum");
+            }
+            spectrum.emplace();
 
             // Android restarts the UI in the same process; that ends a scan.
             gui::uiDispatcher().close();

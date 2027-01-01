@@ -145,7 +145,8 @@ in `MainWindow::draw()` after VFO moves and the re-centring they trigger, so
 sources that follow the VFOs see the frame's final state. A pass without a
 frame (no window, paused or dark rendering, minimized desktop window) runs it
 at the end through `MainWindow::serviceSourcesWithoutFrame()`, so first-IQ
-timeouts, reconnects and worker results do not wait for rendering. Ticks must
+timeouts, reconnects and worker results do not wait for rendering. That call
+also takes the server spectra that are due, which the scanner needs. Ticks must
 not call ImGui or GL. Without a frame, the Android loop runs them at least
 every 250 ms. `onFrameDraw` callbacks still run only with a frame.
 

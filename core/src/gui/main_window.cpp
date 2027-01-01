@@ -380,17 +380,17 @@ void MainWindow::serverZoomTick() {
     if (span > 0.0) { provider->requestSpan(span); }
 }
 
-// UI thread, once per frame: draw a bounded batch of due provider frames
-// line, mapped onto the displayed span [C - S/2, C + S/2]. No provider, no
+// UI thread, once per loop pass: push at most maxFrames due provider frames,
+// mapped onto the displayed span [C - S/2, C + S/2]. No provider, no
 // work.
-static void pumpSpectrumFrames() {
+static void pumpSpectrumFrames(size_t maxFrames) {
     SpectrumProvider* provider = sigpath::iqFrontEnd.spectrumProvider();
     if (!provider) { return; }
 
     static SpectrumFrame frame;
     static std::vector<float> line;
     const auto now = std::chrono::steady_clock::now();
-    for (int i = 0; i < 4 && sigpath::iqFrontEnd.popSpectrum(frame, now); ++i) {
+    for (size_t i = 0; i < maxFrames && sigpath::iqFrontEnd.popSpectrum(frame, now); ++i) {
         int size = provider->binCount();
         if (size <= 0) { size = (int)frame.bins.size(); }
         if (size <= 0) { continue; }
@@ -501,7 +501,7 @@ void MainWindow::draw() {
     sourcesTicked = true;
     spectrumProviderTick();
     serverZoomTick();
-    pumpSpectrumFrames();
+    pumpSpectrumFrames(4);
 
     // Handle selection of another VFO
     if (sigpath::tuningModel.takeSelectionChanged()) {
@@ -1310,7 +1310,13 @@ void MainWindow::setPlayState(bool _playing) {
 }
 
 void MainWindow::serviceSourcesWithoutFrame() {
-    if (!sourcesTicked) { sigpath::sourceManager.uiTick(); }
+    if (!sourcesTicked) {
+        sigpath::sourceManager.uiTick();
+        spectrumProviderTick();
+        // The scanner also needs server spectra without a frame. Take all that
+        // are due: on Android the passes can be 250 ms apart.
+        pumpSpectrumFrames(SpectrumQueue::kSlots);
+    }
     sourcesTicked = false;
 }
 
