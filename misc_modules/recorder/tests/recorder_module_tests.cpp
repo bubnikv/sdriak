@@ -1,5 +1,6 @@
 // What ends up on disk: name, format and content of audio and baseband
 // recordings that another module starts and stops.
+#include "frameless_ui.h"
 #include "test_support.h"
 
 #include <core.h>
@@ -14,6 +15,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <string>
 #include <thread>
@@ -87,6 +89,36 @@ namespace {
         return value;
     }
 
+    // Runs the action while another thread, such as rigctl's, is inside a call
+    // of a module interface and goes on to call the recorder.
+    template <class Action>
+    void duringInterfaceCall(const char* recorder, const std::string& what, Action&& action) {
+        struct Call {
+            const char* recorder;
+            std::promise<void> entered;
+        } call{ recorder, {} };
+        core::modComManager.registerInterface("test", "Caller", [](int, void*, void*, void* ctx) {
+            auto& call = *static_cast<Call*>(ctx);
+            call.entered.set_value();
+            // The action gets to its first lock.
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            mode(call.recorder);
+        }, &call);
+        std::promise<void> done;
+        std::thread watchdog([&, finished = done.get_future()] {
+            if (finished.wait_for(std::chrono::seconds(10)) == std::future_status::ready) { return; }
+            std::cerr << "recorder_module_tests: deadlock: " << what << std::endl;
+            std::_Exit(1);
+        });
+        std::thread caller([] { core::modComManager.callInterface("Caller", 0, nullptr, nullptr); });
+        call.entered.get_future().wait();
+        action();
+        caller.join();
+        done.set_value();
+        watchdog.join();
+        core::modComManager.unregisterInterface("Caller");
+    }
+
     void records() {
         test_support::TemporaryDirectory root("recorder_module_tests_");
         const auto recordings = root.path / "recordings";
@@ -123,7 +155,13 @@ namespace {
 
         // Two recordings of one stream. Before the start nothing is kept.
         send(audio, 0.9f, 0.9f, 2);
-        for (const char* recorder : { "Stereo", "Mono" }) { command(recorder, RECORDER_IFACE_CMD_START); }
+        {
+            frameless_ui::Context context;
+            duringInterfaceCall("Stereo", "Record pressed", [] {
+                frameless_ui::press("Test", "Record##_recorder_rec_Stereo", [] { gui::menu.draw(true); });
+            });
+        }
+        command("Mono", RECORDER_IFACE_CMD_START);
         command("Stereo", RECORDER_IFACE_CMD_SET_MODE, RECORDER_MODE_BASEBAND);
         expect(mode("Stereo") == RECORDER_MODE_AUDIO, "the mode changed during a recording");
         send(audio, 0.5f, 0.25f, 3);
@@ -161,7 +199,8 @@ namespace {
         const auto files = std::distance(std::filesystem::directory_iterator(recordings), {});
         expect(files == 4, "another number of recordings");
 
-        for (auto* recorder : recorders) { _DELETE_INSTANCE_(recorder); }
+        duringInterfaceCall("Stereo", "recorder removed", [&] { _DELETE_INSTANCE_(recorders[0]); });
+        _DELETE_INSTANCE_(recorders[1]);
         sigpath::iqFrontEnd.stop();
         _END_();
         core::configManager.shutdown();

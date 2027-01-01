@@ -6,7 +6,6 @@
 #include <dsp/stream.h>
 #include <dsp/sink/handler_sink.h>
 #include <thread>
-#include <cassert>
 #include <algorithm>
 #include <cstring>
 #include <mutex>
@@ -118,7 +117,8 @@ public:
     }
 
     ~RecorderModule() {
-        std::lock_guard<std::recursive_mutex> lck(recMtx);
+        // Not under recMtx: a caller of the interface holds the manager's lock
+        // and waits for recMtx. After this no call is running or can begin.
         core::modComManager.unregisterInterface(name);
         gui::menu.removeEntry(name);
         stop();
@@ -161,6 +161,8 @@ public:
     }
 
     void start() {
+        // Before recMtx is taken, for the same lock order as in the destructor.
+        const std::string receiverMode = receiverModeName();
         std::lock_guard<std::recursive_mutex> lck(recMtx);
         if (recording) { return; }
 
@@ -196,7 +198,7 @@ public:
         // Open file
         std::string vfoName = (recMode == RECORDER_MODE_AUDIO) ? selectedStreamName : "";
         std::string extension = writer.getFileExtension();
-        std::string expandedPath = expandString(folderSelect.path + "/" + genFileName(nameTemplate, recMode, vfoName) + extension);
+        std::string expandedPath = expandString(folderSelect.path + "/" + genFileName(nameTemplate, vfoName, receiverMode) + extension);
         if (!writer.open(expandedPath)) {
             flog::error("Failed to open file for recording: {0}", expandedPath);
             return;
@@ -489,7 +491,18 @@ private:
         if (dbLvl.r > lvl.r) { lvl.r = dbLvl.r; }
     }
 
-    std::string genFileName(std::string templ, int mode, std::string name) {
+    // The selected stream's radio mode, "Unknown" if it is not a radio.
+    std::string receiverModeName() const {
+        int mode = -1;
+        if (!selectedStreamName.empty() && core::modComManager.getModuleName(selectedStreamName) == "radio") {
+            // mode stays -1 when the radio has no demodulator selected: it
+            // rejects the command in that state, which is not an error.
+            core::modComManager.callInterface(selectedStreamName, RADIO_IFACE_CMD_GET_MODE, NULL, &mode);
+        }
+        return radioModeValid(mode) ? radioModeName(mode) : "Unknown";
+    }
+
+    std::string genFileName(std::string templ, std::string name, const std::string& receiverMode) {
         // Get data
         time_t now = time(0);
         tm* ltm = (timezones[timezoneId] == TIME_ZONE_UTC) ? gmtime(&now) : localtime(&now);
@@ -507,20 +520,7 @@ private:
         const std::string dayStr = fmt::format("{:02d}", ltm->tm_mday);
         const std::string monStr = fmt::format("{:02d}", ltm->tm_mon + 1);
         const std::string yearStr = fmt::format("{:02d}", ltm->tm_year + 1900);
-        const char* modeStr = (recMode == RECORDER_MODE_AUDIO) ? "Unknown" : "IQ";
-        if (core::modComManager.getModuleName(name) == "radio") {
-            int mode = -1;
-            core::modComManager.callInterface(name, RADIO_IFACE_CMD_GET_MODE, NULL, &mode);
-            // mode stays -1 when the radio has no demodulator selected -- it
-            // rejects the command in that state -- which is not an error: the
-            // "Unknown"/"IQ" placeholder is the right answer then. Anything
-            // else is necessarily a real mode, since the radio only ever
-            // reports an ID that instantiateDemod() accepted. The upper bound
-            // is kept anyway so an NDEBUG build writes that placeholder rather
-            // than radioModeName()'s "--" into a filename.
-            assert(mode < _RADIO_IFACE_MODE_COUNT);
-            if (radioModeValid(mode)) { modeStr = radioModeName(mode); }
-        }
+        const std::string modeStr = (recMode == RECORDER_MODE_AUDIO) ? receiverMode : "IQ";
 
         // Replace in template
         templ = std::regex_replace(templ, std::regex("\\$t"), type);
